@@ -100,7 +100,7 @@ export function FullscreenVideoHero({
   }, []);
 
   return (
-    <section className="relative w-full min-h-screen flex flex-col justify-between overflow-hidden text-white bg-[#130e0b]">
+    <section className="relative w-full min-h-[560px] sm:min-h-[650px] lg:min-h-[84vh] flex flex-col justify-between overflow-hidden text-white bg-[#130e0b]">
       {bgMode === 'video' ? (
         <video
           autoPlay
@@ -131,24 +131,24 @@ export function FullscreenVideoHero({
         }}
       />
 
-      <div className="h-24 sm:h-32 shrink-0" />
+      <div className="h-20 sm:h-28 shrink-0" />
 
       <div className="relative z-10 max-w-7xl w-full mx-auto px-4 sm:px-8 py-6 grid lg:grid-cols-12 gap-8 items-center my-auto">
-        <div className="lg:col-span-9 space-y-5">
+        <div className="lg:col-span-9 space-y-5 min-w-0">
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="px-3.5 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-[#0f291c]/80 backdrop-blur-md border border-emerald-400/30 inline-flex items-center gap-1.5">
-              <Zap className="w-3.5 h-3.5 text-emerald-400" /> WAYNEMART INDIA QUICK COMMERCE
+            <span className="px-3.5 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-[#0f291c]/80 backdrop-blur-md border border-emerald-400/30 inline-flex items-center gap-1.5 max-w-full">
+              <Zap className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> WAYNEMART INDIA QUICK COMMERCE
             </span>
             <button
               onClick={onDetectGps}
-              className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-black/50 hover:bg-black/70 backdrop-blur-md border border-white/25 inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-3.5 py-2 min-h-[40px] rounded-full text-xs font-semibold bg-black/50 hover:bg-black/70 backdrop-blur-md border border-white/25 inline-flex items-center gap-1.5 cursor-pointer max-w-full"
             >
-              <Navigation className="w-3.5 h-3.5 text-emerald-400" /> {coordsLabel}
+              <Navigation className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> <span className="truncate">{coordsLabel}</span>
             </button>
           </div>
 
           <div>
-            <h1 className="text-4xl sm:text-6xl xl:text-[68px] font-extrabold tracking-tight leading-[1.03] drop-shadow-lg">
+            <h1 className="fluid-hero-heading font-extrabold tracking-tight drop-shadow-lg">
               Be the next
               <span className="block h-[1.22em] overflow-hidden text-[#34d399] font-editorial italic font-bold">
                 <AnimatePresence mode="wait">
@@ -229,7 +229,7 @@ export function ShopifyHeroSection({
       </section>
 
       <section className="grid lg:grid-cols-12 gap-5 items-stretch">
-        <div className="lg:col-span-6 themed-surface rounded-[30px] p-6 sm:p-8 flex flex-col justify-between space-y-5">
+        <div className="lg:col-span-6 themed-surface rounded-[28px] sm:rounded-[30px] p-5 sm:p-8 flex flex-col justify-between space-y-5 min-w-0">
           <div>
             <span
               className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold text-white mb-3"
@@ -301,7 +301,7 @@ export function ShopifyHeroSection({
         </div>
       </section>
 
-      <section className="rounded-[34px] p-6 sm:p-8 text-white shadow-2xl space-y-6" style={{ backgroundColor: 'var(--bg-noir)' }}>
+      <section className="rounded-[28px] sm:rounded-[34px] p-5 sm:p-8 text-white shadow-2xl space-y-6" style={{ backgroundColor: 'var(--bg-noir)' }}>
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <span className="text-[11px] uppercase tracking-widest text-emerald-300 font-bold">

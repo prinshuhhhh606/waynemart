@@ -564,52 +564,56 @@ export function CartDrawer({
 
                       <div className="space-y-2.5">
                         {bucket.items.map((item) => (
-                          <div key={item._id} className="flex items-center gap-3">
+                          <div key={item._id} className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3">
                             <img
                               src={resolveMediaUrl(item.product.images?.[0]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=300&q=80'}
                               alt={item.product.name}
                               className="w-12 h-12 rounded-xl object-cover shrink-0"
                             />
-                            <div className="flex-1 min-w-0">
+                            <div className="flex-1 min-w-[140px]">
                               <p className="text-xs font-bold truncate">{item.product.name}</p>
                               <p className="text-[11px] opacity-70">
                                 {item.variantLabel || item.product.unitLabel} • ₹{item.priced.unitPrice}
                               </p>
                             </div>
-                            <div className="flex items-center gap-1.5 rounded-full px-2 py-1" style={{ backgroundColor: 'var(--bg-pill-soft)' }}>
-                              <button
-                                onClick={() => updateQty(item.product._id, item.quantity - 1, item.variantLabel)}
-                                className="w-6 h-6 rounded-full bg-white flex items-center justify-center cursor-pointer"
-                              >
-                                {item.quantity === 1 ? <Trash2 className="w-3 h-3 text-red-600" /> : <Minus className="w-3 h-3" />}
-                              </button>
-                              <span className="text-xs font-extrabold px-1.5">{item.quantity}</span>
-                              <button
-                                onClick={() => updateQty(item.product._id, item.quantity + 1, item.variantLabel)}
-                                className="w-6 h-6 rounded-full text-white flex items-center justify-center cursor-pointer"
-                                style={{ backgroundColor: 'var(--bg-accent)' }}
-                              >
-                                <Plus className="w-3 h-3" />
-                              </button>
+                            <div className="flex items-center justify-between sm:justify-end gap-2.5 w-full sm:w-auto">
+                              <div className="flex items-center gap-1.5 rounded-full px-1.5 py-1" style={{ backgroundColor: 'var(--bg-pill-soft)' }}>
+                                <button
+                                  onClick={() => updateQty(item.product._id, item.quantity - 1, item.variantLabel)}
+                                  className="w-8 h-8 rounded-full bg-white flex items-center justify-center cursor-pointer"
+                                  aria-label="Decrease quantity"
+                                >
+                                  {item.quantity === 1 ? <Trash2 className="w-3.5 h-3.5 text-red-600" /> : <Minus className="w-3.5 h-3.5" />}
+                                </button>
+                                <span className="text-xs font-extrabold px-2">{item.quantity}</span>
+                                <button
+                                  onClick={() => updateQty(item.product._id, item.quantity + 1, item.variantLabel)}
+                                  className="w-8 h-8 rounded-full text-white flex items-center justify-center cursor-pointer"
+                                  style={{ backgroundColor: 'var(--bg-accent)' }}
+                                  aria-label="Increase quantity"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                              <div className="text-xs font-extrabold sm:w-16 text-right">₹{item.priced.lineTotal}</div>
                             </div>
-                            <div className="text-xs font-extrabold w-14 text-right">₹{item.priced.lineTotal}</div>
                           </div>
                         ))}
                       </div>
 
                       <div className="pt-2.5 border-t text-xs space-y-1" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-                        <div className="flex justify-between">
+                        <div className="flex flex-wrap justify-between gap-1">
                           <span>Items Subtotal (incl. ₹{bucket.priceSnapshot.gstTotal} GST)</span>
                           <span>₹{bucket.priceSnapshot.itemSubtotal}</span>
                         </div>
-                        <div className="flex justify-between">
+                        <div className="flex flex-wrap justify-between gap-1">
                           <span>Delivery + Handling + Platform Fee</span>
                           <span>
                             ₹{bucket.priceSnapshot.deliveryFee} + ₹{bucket.priceSnapshot.handlingFee} + ₹{bucket.priceSnapshot.platformFee}
                           </span>
                         </div>
                         {bucket.priceSnapshot.couponDiscount > 0 && (
-                          <div className="flex justify-between text-emerald-700 font-semibold">
+                          <div className="flex flex-wrap justify-between gap-1 text-emerald-700 font-semibold">
                             <span>Coupon ({bucket.priceSnapshot.couponCode})</span>
                             <span>-₹{bucket.priceSnapshot.couponDiscount}</span>
                           </div>
@@ -623,20 +627,20 @@ export function CartDrawer({
                   ))}
 
                   <div className="themed-card rounded-[26px] p-4 space-y-3">
-                    <div className="flex gap-2">
+                    <div className="flex flex-col sm:flex-row gap-2">
                       <div className="relative flex-1">
-                        <Tag className="w-4 h-4 absolute left-3 top-2.5 opacity-50" />
+                        <Tag className="w-4 h-4 absolute left-3 top-3 opacity-50" />
                         <input
                           value={couponInput}
                           onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                          placeholder="Promo code (try WAYNEMART20 or EXPRESS50)"
-                          className="w-full pl-9 pr-3 py-2 rounded-full text-xs border outline-none"
+                          placeholder="Promo code (try WAYNEMART20)"
+                          className="w-full pl-9 pr-3 py-2.5 rounded-full text-xs border outline-none min-h-[42px]"
                           style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
                         />
                       </div>
                       <button
                         onClick={() => applyPreferences({ couponCode: couponInput })}
-                        className="px-4 py-2 rounded-full text-xs font-bold text-white cursor-pointer"
+                        className="px-5 py-2.5 rounded-full text-xs font-bold text-white cursor-pointer min-h-[42px]"
                         style={{ backgroundColor: 'var(--bg-accent)' }}
                       >
                         Apply
@@ -698,7 +702,7 @@ export function CartDrawer({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-semibold opacity-75">Repeat Order:</span>
                       {['NONE', 'WEEKLY', 'MONTHLY'].map((freq) => (
                         <button
@@ -784,7 +788,7 @@ export function CartDrawer({
             </div>
 
             {cart && cart.storeBuckets.length > 0 && (
-              <div className="p-5 border-t" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)' }}>
+              <div className="p-4 sm:p-5 safe-pb border-t" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)' }}>
                 <div className="flex items-center justify-between gap-2 mb-3 text-xs">
                   <span className="truncate">
                     Deliver to:{' '}
@@ -802,7 +806,7 @@ export function CartDrawer({
                   whileTap={{ scale: 0.98 }}
                   disabled={loading || !selectedAddress}
                   onClick={handleCheckout}
-                  className="w-full py-4 rounded-full text-sm font-extrabold text-white flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  className="w-full min-h-[48px] py-3.5 rounded-full text-xs sm:text-sm font-extrabold text-white flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   style={{ backgroundColor: 'var(--bg-noir)' }}
                 >
                   {loading

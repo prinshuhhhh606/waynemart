@@ -101,7 +101,13 @@ export function AddressMapPicker({
 
     mapRef.current = map;
 
+    const resizeTimer = setTimeout(() => map.invalidateSize(), 240);
+    const onResize = () => map.invalidateSize();
+    window.addEventListener('resize', onResize);
+
     return () => {
+      clearTimeout(resizeTimer);
+      window.removeEventListener('resize', onResize);
       map.remove();
       mapRef.current = null;
       markerRef.current = null;

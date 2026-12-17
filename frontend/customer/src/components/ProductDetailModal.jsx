@@ -189,7 +189,7 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
                     </p>
 
                     {product.specifications && Object.keys(product.specifications).length > 0 && (
-                      <div className="mt-3 grid grid-cols-2 gap-1.5 text-[11px] p-3 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] p-3 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
                         {Object.entries(product.specifications).map(([specKey, specVal]) => (
                           <div key={specKey} className="flex justify-between gap-2 border-b border-black/5 pb-1">
                             <span className="opacity-65 capitalize">{specKey}</span>

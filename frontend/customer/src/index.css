@@ -61,6 +61,28 @@ body {
   font-family: var(--font-sans);
   transition: background-color 0.45s cubic-bezier(0.22, 1, 0.36, 1), color 0.35s ease;
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+img,
+video,
+canvas,
+svg {
+  max-width: 100%;
+}
+
+.fluid-hero-heading {
+  font-size: clamp(2.15rem, 5.4vw, 4.25rem);
+  line-height: 1.03;
+}
+
+.fluid-footer-brand {
+  font-size: clamp(1.75rem, 5.8vw, 3.35rem);
+  line-height: 0.9;
+}
+
+.safe-pb {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
 }
 
 .font-editorial {

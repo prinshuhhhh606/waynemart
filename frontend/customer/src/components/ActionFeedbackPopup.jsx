@@ -80,7 +80,7 @@ export function ActionFeedbackPopup({ popup, onClose, onPrimaryAction }) {
               </button>
             </div>
 
-            <div className="p-6 space-y-5">
+            <div className="p-4 sm:p-6 space-y-5">
               <div
                 className="p-3.5 rounded-2xl border flex items-center gap-3.5"
                 style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
@@ -122,7 +122,7 @@ export function ActionFeedbackPopup({ popup, onClose, onPrimaryAction }) {
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   onClick={onClose}

@@ -125,7 +125,7 @@ export function EditorialFooter({ onSwitchPortal, onSelectCategory, onScrollTop 
             className="lg:col-span-5 p-6 sm:p-8 flex flex-col justify-between border-b lg:border-b-0 lg:border-r"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
-            <div className="font-extrabold tracking-tight leading-[0.86] uppercase text-4xl sm:text-5xl xl:text-[54px]" style={{ color: 'var(--bg-accent)' }}>
+            <div className="font-extrabold tracking-tight uppercase fluid-footer-brand" style={{ color: 'var(--bg-accent)' }}>
               WAYNEMART
               <br />
               FRESH TODAY

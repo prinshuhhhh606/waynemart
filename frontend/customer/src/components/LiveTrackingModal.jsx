@@ -126,12 +126,12 @@ export function LiveTrackingModal({ orderId, onClose }) {
             animate={{ y: 0, opacity: 1, scale: 1 }}
             exit={{ y: 20, opacity: 0, scale: 0.97 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-4xl rounded-[32px] overflow-hidden shadow-2xl border border-white/20 my-auto max-h-[92vh] flex flex-col"
+            className="w-full max-w-4xl rounded-[24px] sm:rounded-[32px] overflow-hidden shadow-2xl border border-white/20 my-auto max-h-[92vh] flex flex-col"
             style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}
           >
-            <div className="p-5 text-white flex flex-wrap items-center justify-between gap-3" style={{ backgroundColor: 'var(--bg-nav)' }}>
-              <div>
-                <div className="flex items-center gap-2 text-xs">
+            <div className="p-4 sm:p-5 text-white flex flex-wrap items-center justify-between gap-3" style={{ backgroundColor: 'var(--bg-nav)' }}>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs">
                   <span className="font-extrabold">Order #{data?.orderNumber || '...'}</span>
                   <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/25 text-emerald-300 font-bold flex items-center gap-1">
                     <Wifi className="w-3 h-3" /> {socketConnected ? 'LIVE SOCKET' : 'SYNCED'}
@@ -168,21 +168,21 @@ export function LiveTrackingModal({ orderId, onClose }) {
               </div>
             </div>
 
-            <div className="p-5 overflow-y-auto space-y-5">
+            <div className="p-3.5 sm:p-5 overflow-y-auto space-y-5">
               {!data ? (
                 <div className="p-10 text-center text-sm opacity-75">Loading real-time route and GPS telemetry...</div>
               ) : (
                 <div className="grid lg:grid-cols-12 gap-5">
-                  <div className="lg:col-span-7 space-y-3">
+                  <div className="lg:col-span-7 space-y-3 min-w-0">
                     <LiveTrackingMap
                       storeLocation={data.storeLocation}
                       customerLocation={data.customerLocation}
                       riderLocation={data.riderLocation}
                       routePolyline={data.routePolyline || []}
-                      heightClass="h-72 sm:h-80"
+                      heightClass="h-56 sm:h-72 lg:h-80"
                     />
 
-                    <div className="grid grid-cols-3 gap-2.5 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                       <div className="p-3 rounded-2xl border" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
                         <div className="opacity-70 text-[11px]">Remaining Distance</div>
                         <div className="font-extrabold text-sm mt-0.5">
@@ -215,7 +215,7 @@ export function LiveTrackingModal({ orderId, onClose }) {
                   <div className="lg:col-span-5 space-y-4">
                     {data.order?.deliveryPartner ? (
                       <div className="p-4 rounded-2xl border space-y-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
                           <div className="flex items-center gap-3">
                             <div className="w-11 h-11 rounded-full bg-[#16a34a] text-white flex items-center justify-center">
                               <Truck className="w-5 h-5" />
@@ -252,7 +252,7 @@ export function LiveTrackingModal({ orderId, onClose }) {
 
                     {data.order?.deliveryOtp && data.status !== 'DELIVERED' && data.status !== 'CANCELLED' && (
                       <div className="p-4 rounded-2xl border bg-amber-50 border-amber-200 text-amber-950 space-y-2">
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
                           <span className="text-xs font-bold flex items-center gap-1.5">
                             <ShieldCheck className="w-4 h-4" /> Customer Delivery OTP
                           </span>

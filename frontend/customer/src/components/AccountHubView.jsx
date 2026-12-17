@@ -480,15 +480,15 @@ export function AccountHubView({
           ) : (
             <div className="space-y-2.5">
               {wishlist.map((p) => (
-                <div key={p._id} className="p-2.5 rounded-2xl flex items-center justify-between" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                  <div className="flex items-center gap-2.5">
-                    <img src={resolveMediaUrl(p.images?.[0])} alt="" className="w-10 h-10 rounded-xl object-cover" />
-                    <div>
-                      <div className="text-xs font-bold">{p.name}</div>
-                      <div className="text-[11px] opacity-70">₹{p.sellingPrice} • {p.store?.name}</div>
+                <div key={p._id} className="p-2.5 rounded-2xl flex items-center justify-between gap-2" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <img src={resolveMediaUrl(p.images?.[0])} alt="" className="w-10 h-10 rounded-xl object-cover shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold truncate">{p.name}</div>
+                      <div className="text-[11px] opacity-70 truncate">₹{p.sellingPrice} • {p.store?.name}</div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {onToggleWishlist && (
                       <button
                         onClick={async () => {
@@ -557,8 +557,8 @@ export function AccountHubView({
           <div className="space-y-2 max-h-64 overflow-y-auto">
             {tickets.map((t) => (
               <div key={t._id} className="p-3 rounded-2xl border text-xs" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-                <div className="flex justify-between font-bold">
-                  <span>{t.ticketNumber} • {t.subject}</span>
+                <div className="flex flex-wrap justify-between gap-1.5 font-bold">
+                  <span className="min-w-0 break-words">{t.ticketNumber} • {t.subject}</span>
                   <span className="px-2 py-0.5 rounded-full bg-white text-[10px]">{t.status}</span>
                 </div>
                 <p className="opacity-75 mt-1">{t.messages?.[t.messages.length - 1]?.message}</p>

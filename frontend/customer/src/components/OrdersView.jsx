@@ -148,14 +148,14 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="font-editorial text-3xl font-bold">Live Orders &amp; Tracking</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="font-editorial text-2xl sm:text-3xl font-bold">Live Orders &amp; Tracking</h2>
           <p className="text-xs opacity-75">Real-time Socket.IO status updates, OTP handoff &amp; downloadable GST invoices</p>
         </div>
         <button
           onClick={fetchOrders}
-          className="px-4 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 border cursor-pointer"
+          className="px-4 py-2 min-h-[42px] rounded-full text-xs font-bold flex items-center gap-1.5 border cursor-pointer shrink-0"
           style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)' }}
         >
           <RefreshCw className="w-3.5 h-3.5" /> Refresh
@@ -187,9 +187,9 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
                 className="themed-card rounded-[28px] p-5 space-y-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-extrabold text-base">#{order.orderNumber}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                      <span className="font-extrabold text-sm sm:text-base">#{order.orderNumber}</span>
                       <span
                         className="px-3 py-0.5 rounded-full text-[11px] font-bold text-white"
                         style={{
@@ -277,14 +277,14 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
                       className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl"
                       style={{ backgroundColor: 'var(--bg-elevated)' }}
                     >
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
                         <img
                           src={resolveMediaUrl(item.image) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=200&q=80'}
                           alt=""
-                          className="w-10 h-10 rounded-xl object-cover"
+                          className="w-10 h-10 rounded-xl object-cover shrink-0"
                         />
-                        <div>
-                          <p className="text-xs font-bold">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold break-words">
                             {item.name} × {item.quantity}{' '}
                             {item.itemStatus === 'CANCELLED' && <span className="text-red-600">(Cancelled)</span>}
                           </p>

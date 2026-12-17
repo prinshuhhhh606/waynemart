@@ -107,6 +107,9 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   const [notifOpen, setNotifOpen] = useState(false);
   const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [navHidden, setNavHidden] = useState(false);
+  const lastScrollYRef = useRef(0);
 
   const [authOpen, setAuthOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(() => window.location.pathname === '/cart');
@@ -168,6 +171,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
         setCategoryMenuOpen(false);
         setNotifOpen(false);
         setMobileMenuOpen(false);
+        setMobileFilterOpen(false);
       }
     };
     const onDocClick = () => {
@@ -471,17 +475,32 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   };
 
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 56);
+    const onScroll = () => {
+      const y = window.scrollY || 0;
+      setScrolled(y > 56);
+      if (y <= 60 || mobileMenuOpen || categoryMenuOpen || notifOpen || mobileFilterOpen) {
+        setNavHidden(false);
+      } else if (y > lastScrollYRef.current + 10 && y > 120) {
+        setNavHidden(true);
+      } else if (y < lastScrollYRef.current - 6) {
+        setNavHidden(false);
+      }
+      lastScrollYRef.current = y;
+    };
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
-  }, []);
+  }, [mobileMenuOpen, categoryMenuOpen, notifOpen, mobileFilterOpen]);
 
   const featuredStore = useMemo(() => stores[0] || null, [stores]);
   const isTransparentOverHero = tab === 'shop' && !scrolled;
 
   return (
     <div className="min-h-screen">
-      <header className={tab === 'shop' ? 'fixed top-0 inset-x-0 z-40' : 'sticky top-0 z-40'}>
+      <header
+        className={`${tab === 'shop' ? 'fixed top-0 inset-x-0 z-40' : 'sticky top-0 z-40'} transition-transform duration-300 ${
+          navHidden ? '-translate-y-full pointer-events-none' : 'translate-y-0'
+        }`}
+      >
         <div
           className="transition-colors duration-300"
           style={{
@@ -727,7 +746,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen((v) => !v)}
-                className="lg:hidden w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
+                className="lg:hidden w-10 h-10 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
                 aria-label="Open menu"
               >
                 {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
@@ -800,13 +819,26 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                           navigateTab('shop');
                           setTimeout(() => document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' }), 60);
                         }}
-                        className="px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-full text-[11px] font-semibold border cursor-pointer"
                       >
                         {cat.name}
                       </button>
                     ))}
                   </div>
                 </div>
+              )}
+              {!user && (
+                <button
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setAuthRolePreset('CUSTOMER');
+                    setAuthOpen(true);
+                  }}
+                  className="w-full py-2.5 min-h-[44px] rounded-full text-xs font-extrabold text-white cursor-pointer"
+                  style={{ backgroundColor: 'var(--bg-noir)' }}
+                >
+                  Sign In / Create Account
+                </button>
               )}
             </div>
           )}
@@ -917,16 +949,16 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+                      <div className="p-3 sm:p-4 flex-1 flex flex-col justify-between space-y-2.5 min-w-0">
                         <div>
-                          <div className="text-[10px] font-bold uppercase opacity-60">{product.store?.name || product.brand}</div>
-                          <div className="font-bold text-sm truncate">{product.name}</div>
+                          <div className="text-[10px] font-bold uppercase opacity-60 truncate">{product.store?.name || product.brand}</div>
+                          <div className="font-bold text-xs sm:text-sm truncate">{product.name}</div>
                           <div className="text-sm font-extrabold mt-1">₹{product.sellingPrice}</div>
                         </div>
                         <button
                           disabled={product.availableStock <= 0 || pendingActionMap[`cart:${product._id}`]}
                           onClick={() => handleAddToCart(product._id, '', product)}
-                          className="w-full py-2 rounded-full text-xs font-bold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+                          className="w-full py-2 min-h-[40px] rounded-full text-xs font-bold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
                           style={{ backgroundColor: 'var(--bg-noir)' }}
                         >
                           <ShoppingCart className="w-3.5 h-3.5" />
@@ -969,8 +1001,8 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
 
               <section id="live-catalog" className="scroll-mt-24">
                 <div className="themed-card rounded-[28px] p-4 sm:p-5 space-y-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <h2 className="text-lg sm:text-xl font-extrabold flex items-center gap-2 tracking-tight">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <h2 className="text-base sm:text-xl font-extrabold flex items-center gap-2 tracking-tight">
                       <span className="w-7 h-7 rounded-full bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
                         <MapPin className="w-4 h-4" />
                       </span>
@@ -1014,7 +1046,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                             transition={{ delay: idx * 0.05 }}
                             onClick={() => setSelectedStoreId(active ? '' : st._id)}
                             className={`rounded-[18px] overflow-hidden border transition-all cursor-pointer shrink-0 snap-start ${
-                              viewAllStores ? 'w-full' : 'w-[250px] sm:w-[275px]'
+                              viewAllStores ? 'w-full' : 'w-[228px] sm:w-[275px]'
                             }`}
                             style={{
                               backgroundColor: 'var(--bg-elevated)',
@@ -1126,7 +1158,36 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-end gap-2">
+                <div className="md:hidden flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMobileFilterOpen(true)}
+                    className="min-h-[44px] px-4 py-2 rounded-full text-xs font-extrabold border flex items-center gap-2 cursor-pointer"
+                    style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    Filters &amp; Sort
+                    {(activeCategory !== 'ALL' || inStockOnly || minPrice || maxPrice || conditionFilter !== 'ALL') && (
+                      <span className="w-2 h-2 rounded-full bg-emerald-600" />
+                    )}
+                  </button>
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value)}
+                    aria-label="Sort products"
+                    className="min-h-[44px] px-3 py-2 rounded-full text-xs font-bold border outline-none cursor-pointer max-w-[52%]"
+                    style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <option value="popular">Popular Picks</option>
+                    <option value="newest">Newest First</option>
+                    <option value="price_asc">Price: Low → High</option>
+                    <option value="price_desc">Price: High → Low</option>
+                    <option value="discount">Best Discounts</option>
+                    <option value="rating">Top Rated</option>
+                  </select>
+                </div>
+
+                <div className="hidden md:flex flex-wrap items-center justify-end gap-2">
                     <input
                       type="number"
                       min={0}
@@ -1380,25 +1441,138 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
             initial={{ y: 70, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 70, opacity: 0 }}
-            className="fixed bottom-5 inset-x-0 z-40 flex justify-center px-4 pointer-events-none"
+            className="fixed bottom-4 safe-pb inset-x-0 z-40 flex justify-center px-3 pointer-events-none"
           >
             <button
               onClick={() => setCartOpen(true)}
-              className="glass-dock pointer-events-auto text-white px-5 py-3 rounded-full shadow-2xl flex items-center gap-4 cursor-pointer hover:scale-[1.02] transition-transform"
+              className="glass-dock pointer-events-auto text-white px-4 sm:px-5 py-2.5 sm:py-3 rounded-full shadow-2xl flex items-center gap-3 sm:gap-4 cursor-pointer hover:scale-[1.02] transition-transform max-w-[calc(100vw-1.5rem)]"
             >
-              <div className="w-8 h-8 rounded-full bg-white text-black flex items-center justify-center font-extrabold text-xs">
+              <div className="w-8 h-8 rounded-full bg-white text-black flex items-center justify-center font-extrabold text-xs shrink-0">
                 {cart.totalItemsCount}
               </div>
-              <div className="text-left">
-                <div className="text-xs font-extrabold">
-                  Added {cart.totalItemsCount} Item(s) • {cart.storeCount} Store(s)
+              <div className="text-left min-w-0">
+                <div className="text-xs font-extrabold truncate">
+                  {cart.totalItemsCount} Item(s) • {cart.storeCount} Store(s)
                 </div>
-                <div className="text-[10px] text-white/75">
+                <div className="text-[10px] text-white/75 truncate">
                   Total ₹{cart.combinedGrandTotal} • Saved ₹{cart.combinedSavings}
                 </div>
               </div>
-              <span className="px-4 py-1.5 rounded-full text-xs font-extrabold bg-white text-black">View Bag →</span>
+              <span className="px-3.5 py-1.5 rounded-full text-xs font-extrabold bg-white text-black shrink-0 whitespace-nowrap">View Bag →</span>
             </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {mobileFilterOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setMobileFilterOpen(false)}
+            className="fixed inset-0 z-50 md:hidden flex items-end bg-black/55 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ y: '100%' }}
+              animate={{ y: 0 }}
+              exit={{ y: '100%' }}
+              transition={{ type: 'spring', damping: 28, stiffness: 300 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full rounded-t-[28px] p-5 safe-pb space-y-4 max-h-[85vh] overflow-y-auto"
+              style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}
+            >
+              <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
+                <h3 className="font-editorial text-2xl font-bold">Filter &amp; Sort Products</h3>
+                <button
+                  type="button"
+                  onClick={() => setMobileFilterOpen(false)}
+                  className="w-10 h-10 rounded-full flex items-center justify-center bg-black/10 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-[11px] font-bold block mb-1">Min Price (₹)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={minPrice}
+                    onChange={(e) => setMinPrice(e.target.value)}
+                    placeholder="0"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-2xl text-xs border"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold block mb-1">Max Price (₹)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={maxPrice}
+                    onChange={(e) => setMaxPrice(e.target.value)}
+                    placeholder="5000"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-2xl text-xs border"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold block mb-1.5">Condition</label>
+                <div className="flex flex-wrap gap-2">
+                  {['ALL', 'Brand New', 'Like New', 'Excellent', 'Good', 'Refurbished'].map((cond) => (
+                    <button
+                      key={cond}
+                      type="button"
+                      onClick={() => setConditionFilter(cond)}
+                      className="min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold border cursor-pointer"
+                      style={{
+                        backgroundColor: conditionFilter === cond ? 'var(--bg-accent)' : 'var(--bg-elevated)',
+                        color: conditionFilter === cond ? '#fff' : 'var(--text-primary)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      {cond === 'ALL' ? 'All' : cond}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="flex items-center justify-between p-3 rounded-2xl border min-h-[44px] cursor-pointer" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                <span className="text-xs font-bold">In-Stock Products Only</span>
+                <input type="checkbox" checked={inStockOnly} onChange={(e) => setInStockOnly(e.target.checked)} className="w-4 h-4" />
+              </label>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveCategory('ALL');
+                    setSearchQuery('');
+                    setSelectedStoreId('');
+                    setInStockOnly(false);
+                    setMinPrice('');
+                    setMaxPrice('');
+                    setConditionFilter('ALL');
+                    setSortBy('popular');
+                    setMobileFilterOpen(false);
+                  }}
+                  className="min-h-[46px] py-2.5 rounded-full text-xs font-bold border cursor-pointer"
+                  style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                >
+                  Reset All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileFilterOpen(false)}
+                  className="min-h-[46px] py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
+                  style={{ backgroundColor: 'var(--bg-noir)' }}
+                >
+                  Apply Filters
+                </button>
+              </div>
+            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
