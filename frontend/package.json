@@ -1,0 +1,18 @@
+{
+  "name": "waynemart-quickcommerce-frontends",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "npm --prefix customer run dev",
+    "dev:all": "concurrently --kill-others --names \"customer,seller,delivery,admin\" -c \"yellow,green,cyan,magenta\" \"npm --prefix customer run dev\" \"npm --prefix seller run dev\" \"npm --prefix delivery run dev\" \"npm --prefix admin run dev\"",
+    "dev:customer": "npm --prefix customer run dev",
+    "dev:seller": "npm --prefix seller run dev",
+    "dev:delivery": "npm --prefix delivery run dev",
+    "dev:admin": "npm --prefix admin run dev",
+    "build": "npm --prefix customer run build && npm --prefix seller run build && npm --prefix delivery run build && npm --prefix admin run build",
+    "install:all": "npm install && npm --prefix customer install && npm --prefix seller install && npm --prefix delivery install && npm --prefix admin install"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

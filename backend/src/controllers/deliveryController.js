@@ -1,0 +1,532 @@
+const crypto = require('crypto');
+const DeliveryPartner = require('../models/DeliveryPartner');
+const DeliveryAssignment = require('../models/DeliveryAssignment');
+const QuickOrder = require('../models/QuickOrder');
+const FleetVehicle = require('../models/FleetVehicle');
+const Settlement = require('../models/Settlement');
+const User = require('../models/User');
+const { sendSuccess, sendError, presentOrderForRole } = require('../views/apiResponseView');
+const { respondToAssignment } = require('../services/dispatchService');
+const { createLedgerEntry } = require('../services/paymentService');
+const { sendNotification } = require('../services/notificationService');
+const { emitDomainEvent, recordAudit } = require('../services/auditService');
+const { isValidCoordinates, updateOrderTrackingTelemetry } = require('../services/trackingService');
+
+function sha256(val) {
+  return crypto.createHash('sha256').update(String(val)).digest('hex');
+}
+
+let ioInstance = null;
+function setDeliverySocketIo(io) {
+  ioInstance = io;
+}
+
+async function registerDeliveryPartner(req, res, next) {
+  try {
+    const existing = await DeliveryPartner.findOne({ user: req.user._id });
+    if (existing) {
+      return sendError(res, { status: 409, message: 'Delivery profile already exists', code: 'PARTNER_EXISTS' });
+    }
+
+    const {
+      fullName,
+      phone,
+      email,
+      profilePhoto = '',
+      governmentIdType = 'AADHAAR',
+      governmentIdNumber = '',
+      drivingLicenceNumber = '',
+      vehicleType = 'BIKE',
+      vehicleNumber,
+      bankDetails = {},
+      lat = 12.9716,
+      lng = 77.5946,
+    } = req.body;
+
+    const acct = bankDetails.accountNumber || '';
+    const partner = await DeliveryPartner.create({
+      user: req.user._id,
+      fullName: fullName || req.user.name,
+      phone: phone || req.user.phone || '9999999999',
+      email: email || req.user.email,
+      profilePhoto,
+      documents: {
+        governmentIdType,
+        governmentIdNumberMasked: governmentIdNumber ? `XXXX${governmentIdNumber.slice(-4)}` : 'XXXX1234',
+        drivingLicenceNumber,
+        verified: false,
+      },
+      vehicleType,
+      vehicleNumber: vehicleNumber || `KA01SW${Math.floor(1000 + Math.random() * 9000)}`,
+      bankDetails: {
+        accountHolder: bankDetails.accountHolder || req.user.name,
+        accountNumberMasked: acct.length > 4 ? `XXXX${acct.slice(-4)}` : 'XXXX0000',
+        ifscCode: bankDetails.ifscCode || '',
+        upiId: bankDetails.upiId || '',
+      },
+      currentLocation: { type: 'Point', coordinates: [Number(lng), Number(lat)] },
+      locationUpdatedAt: new Date(),
+      status: 'PENDING_VERIFICATION',
+    });
+
+    await FleetVehicle.findOneAndUpdate(
+      { vehicleNumber: partner.vehicleNumber },
+      {
+        $setOnInsert: {
+          vehicleNumber: partner.vehicleNumber,
+          vehicleType: partner.vehicleType,
+          assignedPartner: partner._id,
+          ownershipType: 'PARTNER_OWNED',
+        },
+      },
+      { upsert: true }
+    );
+
+    if (req.user.role === 'CUSTOMER') {
+      await User.findByIdAndUpdate(req.user._id, { role: 'DELIVERY_PARTNER' });
+    }
+
+    await recordAudit({
+      actor: req.user._id,
+      actorRole: 'DELIVERY_PARTNER',
+      action: 'DELIVERY_PARTNER_REGISTERED',
+      resourceType: 'DeliveryPartner',
+      resourceId: partner._id,
+    });
+
+    return sendSuccess(res, {
+      status: 201,
+      message: 'Delivery partner registration submitted for verification',
+      data: partner,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function getDeliveryDashboard(req, res, next) {
+  try {
+    const partner = req.deliveryPartner;
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const weekStart = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+
+    const [offeredAssignments, activeOrders, historyOrders, settlements] = await Promise.all([
+      DeliveryAssignment.find({
+        currentCandidate: partner._id,
+        status: 'OFFERED',
+        currentOfferExpiresAt: { $gt: new Date() },
+      })
+        .populate({ path: 'order', select: 'orderNumber priceSnapshot deliveryAddress items store createdAt' })
+        .populate('store', 'name address location'),
+      QuickOrder.find({
+        deliveryPartner: partner._id,
+        status: { $in: ['READY_FOR_PICKUP', 'PICKED_UP', 'OUT_FOR_DELIVERY'] },
+      })
+        .populate('store', 'name address location phone')
+        .sort({ createdAt: -1 }),
+      QuickOrder.find({
+        deliveryPartner: partner._id,
+        status: { $in: ['DELIVERED', 'CANCELLED'] },
+      })
+        .populate('store', 'name address')
+        .sort({ deliveredAt: -1, createdAt: -1 })
+        .limit(40),
+      Settlement.find({ deliveryPartner: partner._id }).sort({ createdAt: -1 }).limit(10),
+    ]);
+
+    const todayEarnings = historyOrders
+      .filter((o) => o.status === 'DELIVERED' && new Date(o.deliveredAt || o.updatedAt) >= todayStart)
+      .reduce((acc, o) => acc + (o.priceSnapshot?.deliveryFeeEarning || 35), 0);
+
+    const weeklyEarnings = historyOrders
+      .filter((o) => o.status === 'DELIVERED' && new Date(o.deliveredAt || o.updatedAt) >= weekStart)
+      .reduce((acc, o) => acc + (o.priceSnapshot?.deliveryFeeEarning || 35), 0);
+
+    return sendSuccess(res, {
+      data: {
+        partner,
+        kpis: {
+          isOnline: partner.isOnline,
+          availableRequests: offeredAssignments.length,
+          activeDeliveries: activeOrders.length,
+          completedDeliveries: partner.metrics.completedDeliveries,
+          todayEarnings: Number(todayEarnings.toFixed(2)),
+          weeklyEarnings: Number(weeklyEarnings.toFixed(2)),
+          walletBalance: partner.walletBalance,
+          codCollectedPending: partner.codCollectedPending,
+        },
+        availableRequests: offeredAssignments,
+        activeDeliveries: activeOrders.map((o) => presentOrderForRole(o, 'DELIVERY_PARTNER')),
+        deliveryHistory: historyOrders.map((o) => presentOrderForRole(o, 'DELIVERY_PARTNER')),
+        settlements,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function toggleOnlineAndHeartbeat(req, res, next) {
+  try {
+    const partner = req.deliveryPartner;
+    const { isOnline, lat, lng, accuracy, heading, speedKmh, shiftSchedule, gpsPermissionGranted } = req.body;
+
+    if (gpsPermissionGranted === false) {
+      partner.gpsPermissionGranted = false;
+      partner.isOnline = false;
+      await partner.save();
+      return sendError(res, {
+        status: 400,
+        message: 'GPS location permission is required to stay online',
+        code: 'GPS_PERMISSION_REQUIRED',
+      });
+    }
+
+    if (lat !== undefined && lng !== undefined) {
+      const candidateCoords = [Number(lng), Number(lat)];
+      if (!isValidCoordinates(candidateCoords)) {
+        return sendError(res, {
+          status: 400,
+          message: 'Invalid GPS coordinates received',
+          code: 'INVALID_COORDINATES',
+        });
+      }
+      partner.currentLocation = { type: 'Point', coordinates: candidateCoords };
+      partner.locationUpdatedAt = new Date();
+      partner.gpsPermissionGranted = true;
+      if (accuracy !== undefined) partner.lastLocationAccuracy = Number(accuracy);
+      if (heading !== undefined) partner.heading = Number(heading);
+      if (speedKmh !== undefined) partner.speedKmh = Number(speedKmh);
+    } else {
+      partner.locationUpdatedAt = new Date();
+    }
+
+    if (isOnline !== undefined) {
+      if (isOnline && partner.status !== 'ACTIVE') {
+        return sendError(res, {
+          status: 403,
+          message: `Cannot go online while status is ${partner.status}`,
+          code: 'PARTNER_NOT_ACTIVE',
+        });
+      }
+      if (isOnline && !isValidCoordinates(partner.currentLocation?.coordinates)) {
+        return sendError(res, {
+          status: 400,
+          message: 'Valid GPS coordinates are required before going online',
+          code: 'INVALID_COORDINATES',
+        });
+      }
+      partner.isOnline = Boolean(isOnline);
+    }
+
+    if (shiftSchedule) {
+      partner.shiftSchedule = { ...partner.shiftSchedule, ...shiftSchedule };
+    }
+
+    await partner.save();
+
+    // Update live route, distances & ETA for every active order assigned to this rider
+    if (partner.activeOrderIds?.length) {
+      const activeOrders = await QuickOrder.find({
+        _id: { $in: partner.activeOrderIds },
+        status: { $nin: ['DELIVERED', 'CANCELLED', 'REJECTED'] },
+      }).populate('store', 'location name address prepTimeMinutes');
+
+      for (const activeOrder of activeOrders) {
+        await updateOrderTrackingTelemetry({
+          order: activeOrder,
+          riderCoords: partner.currentLocation.coordinates,
+          updatedAt: partner.locationUpdatedAt,
+        }).catch(() => {});
+      }
+    }
+
+    if (ioInstance) {
+      ioInstance.to('admin:ops').emit('fleet:location_update', {
+        partnerId: partner._id,
+        fullName: partner.fullName,
+        isOnline: partner.isOnline,
+        coordinates: partner.currentLocation.coordinates,
+        updatedAt: partner.locationUpdatedAt,
+      });
+    }
+
+    return sendSuccess(res, {
+      message: 'Partner status & GPS updated',
+      data: {
+        isOnline: partner.isOnline,
+        currentLocation: partner.currentLocation,
+        locationUpdatedAt: partner.locationUpdatedAt,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function respondAssignment(req, res, next) {
+  try {
+    const { decision, rejectionReason } = req.body;
+    const result = await respondToAssignment({
+      assignmentId: req.params.assignmentId,
+      partnerId: req.deliveryPartner._id,
+      decision,
+      rejectionReason,
+    });
+    return sendSuccess(res, {
+      message: decision === 'ACCEPT' ? 'Delivery accepted! Navigate to store for pickup.' : 'Delivery offer rejected',
+      data: result,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function verifyPickup(req, res, next) {
+  try {
+    const { otp } = req.body;
+    const order = await QuickOrder.findOne({ _id: req.params.orderId, deliveryPartner: req.deliveryPartner._id });
+    if (!order) {
+      return sendError(res, { status: 404, message: 'Assigned order not found', code: 'ORDER_NOT_FOUND' });
+    }
+    if (['OUT_FOR_DELIVERY', 'DELIVERED'].includes(order.status)) {
+      return sendError(res, { status: 409, message: 'Order pickup already verified', code: 'ALREADY_PICKED_UP' });
+    }
+    if (!otp || !String(otp).trim()) {
+      return sendError(res, { status: 400, message: 'Store pickup OTP is required', code: 'OTP_REQUIRED' });
+    }
+
+    const entered = String(otp).trim();
+    const expectedHash = order.pickupOtpHash || (order.pickupOtp ? sha256(order.pickupOtp) : '');
+    if (expectedHash && sha256(entered) !== expectedHash) {
+      return sendError(res, { status: 400, message: 'Invalid pickup OTP', code: 'INVALID_PICKUP_OTP' });
+    }
+
+    order.status = 'OUT_FOR_DELIVERY';
+    order.fulfilmentStage = 'HANDOVER_DONE';
+    order.pickupVerifiedAt = new Date();
+    if (!order.trackingMeta) order.trackingMeta = {};
+    order.trackingMeta.trackingPhase = 'ON_THE_WAY';
+    order.timeline.push({
+      status: 'PICKED_UP',
+      note: 'Order picked up from store & out for delivery',
+      actorRole: 'DELIVERY_PARTNER',
+      actorId: req.user._id,
+    });
+    await order.save();
+
+    if (req.deliveryPartner.currentLocation?.coordinates) {
+      await updateOrderTrackingTelemetry({
+        order,
+        riderCoords: req.deliveryPartner.currentLocation.coordinates,
+      }).catch(() => {});
+    }
+
+    await emitDomainEvent({
+      eventType: 'ORDER_PICKED_UP',
+      aggregateType: 'QuickOrder',
+      aggregateId: order._id,
+      payload: { partnerId: req.deliveryPartner._id },
+    });
+
+    if (ioInstance) {
+      const payload = {
+        orderId: order._id,
+        status: order.status,
+        pickupVerifiedAt: order.pickupVerifiedAt,
+        trackingMeta: order.trackingMeta,
+      };
+      ioInstance.to(`order:${order._id}`).emit('order:status_updated', payload);
+      ioInstance.to(`order:${order._id}`).emit('ORDER_PICKED_UP', payload);
+      ioInstance.to(`store:${order.store}`).emit('order:updated', payload);
+    }
+
+    sendNotification({
+      recipientId: order.customer,
+      eventType: 'OUT_FOR_DELIVERY',
+      title: `Out for delivery: #${order.orderNumber}`,
+      body: `${req.deliveryPartner.fullName} picked up your order and is on the way. Share Delivery OTP on arrival.`,
+      metadata: { orderId: order._id },
+    }).catch(() => {});
+
+    return sendSuccess(res, {
+      message: 'Pickup verified; order is now OUT_FOR_DELIVERY',
+      data: presentOrderForRole(order, 'DELIVERY_PARTNER'),
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function confirmDelivery(req, res, next) {
+  try {
+    const { otp, deliveryProofImage = '', codCollected = false } = req.body;
+    const partner = req.deliveryPartner;
+    const order = await QuickOrder.findOne({ _id: req.params.orderId, deliveryPartner: partner._id });
+    if (!order) {
+      return sendError(res, { status: 404, message: 'Assigned order not found', code: 'ORDER_NOT_FOUND' });
+    }
+    if (order.status === 'DELIVERED') {
+      return sendError(res, { status: 409, message: 'Order already delivered', code: 'ALREADY_DELIVERED' });
+    }
+    if (!['OUT_FOR_DELIVERY', 'PICKED_UP'].includes(order.status)) {
+      return sendError(res, { status: 400, message: 'Order must be picked up before delivery', code: 'INVALID_STATE' });
+    }
+
+    const requiresOtp = !order.deliveryAddress?.contactlessDelivery;
+    if (requiresOtp) {
+      if ((order.deliveryOtpAttempts || 0) >= 5) {
+        return sendError(res, {
+          status: 429,
+          message: 'Maximum OTP attempts reached. Customer must tap Resend OTP.',
+          code: 'OTP_ATTEMPTS_EXCEEDED',
+        });
+      }
+      if (order.deliveryOtpExpiresAt && Date.now() > new Date(order.deliveryOtpExpiresAt).getTime()) {
+        return sendError(res, {
+          status: 400,
+          message: 'Delivery OTP expired. Ask customer to resend OTP.',
+          code: 'OTP_EXPIRED',
+        });
+      }
+      const entered = String(otp || '').trim();
+      const expectedHash = order.deliveryOtpHash || (order.deliveryOtp ? sha256(order.deliveryOtp) : '');
+      if (!entered || (expectedHash && sha256(entered) !== expectedHash)) {
+        order.deliveryOtpAttempts = (order.deliveryOtpAttempts || 0) + 1;
+        await order.save();
+        return sendError(res, {
+          status: 400,
+          message: `Invalid customer delivery OTP (${5 - order.deliveryOtpAttempts} attempts left)`,
+          code: 'INVALID_DELIVERY_OTP',
+        });
+      }
+    }
+
+    order.status = 'DELIVERED';
+    order.deliveredAt = new Date();
+    order.deliveryProofImage = deliveryProofImage;
+    if (!order.trackingMeta) order.trackingMeta = {};
+    order.trackingMeta.trackingPhase = 'DELIVERED';
+    order.trackingMeta.riderToCustomerKm = 0;
+    order.trackingMeta.riderToCustomerEtaMin = 0;
+    if (order.paymentMethod === 'COD' && codCollected) {
+      order.paymentStatus = 'COD_COLLECTED';
+      partner.codCollectedPending += order.priceSnapshot.grandTotal;
+      await createLedgerEntry({
+        order: order._id,
+        deliveryPartner: partner._id,
+        entryType: 'COD_COLLECTION',
+        direction: 'DEBIT',
+        amount: order.priceSnapshot.grandTotal,
+        description: `COD collected for ${order.orderNumber}`,
+      });
+    }
+
+    order.timeline.push({
+      status: 'DELIVERED',
+      note: 'Order delivered cleanly to customer after OTP verification',
+      actorRole: 'DELIVERY_PARTNER',
+      actorId: req.user._id,
+    });
+    await order.save();
+
+    const earning = order.priceSnapshot?.deliveryFeeEarning || 35;
+    partner.activeOrderCount = Math.max(0, partner.activeOrderCount - 1);
+    partner.activeOrderIds = (partner.activeOrderIds || []).filter((id) => String(id) !== String(order._id));
+    partner.metrics.completedDeliveries += 1;
+    partner.walletBalance += earning;
+    partner.totalEarnings += earning;
+    await partner.save();
+
+    await DeliveryAssignment.findOneAndUpdate({ order: order._id }, { $set: { status: 'COMPLETED' } });
+
+    await createLedgerEntry({
+      order: order._id,
+      deliveryPartner: partner._id,
+      entryType: 'DELIVERY_EARNING',
+      direction: 'CREDIT',
+      amount: earning,
+      description: `Delivery fee earned for ${order.orderNumber}`,
+    });
+
+    await emitDomainEvent({
+      eventType: 'ORDER_DELIVERED',
+      aggregateType: 'QuickOrder',
+      aggregateId: order._id,
+      payload: { partnerId: partner._id, earning },
+    });
+
+    if (ioInstance) {
+      ioInstance.to(`order:${order._id}`).emit('order:status_updated', {
+        orderId: order._id,
+        status: 'DELIVERED',
+        deliveredAt: order.deliveredAt,
+      });
+    }
+
+    sendNotification({
+      recipientId: order.customer,
+      eventType: 'ORDER_DELIVERED',
+      title: `Delivered: #${order.orderNumber}`,
+      body: 'Your WayneMart order has arrived! Rate your store & delivery experience.',
+      metadata: { orderId: order._id },
+    }).catch(() => {});
+
+    return sendSuccess(res, {
+      message: `Delivery completed! ₹${earning} added to partner wallet.`,
+      data: { order: presentOrderForRole(order, 'DELIVERY_PARTNER'), earning },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function reportDeliveryIssue(req, res, next) {
+  try {
+    const { reason, notes = '', action = 'ISSUE' } = req.body;
+    const partner = req.deliveryPartner;
+    const order = await QuickOrder.findOne({ _id: req.params.orderId, deliveryPartner: partner._id });
+    if (!order) return sendError(res, { status: 404, message: 'Order not found', code: 'ORDER_NOT_FOUND' });
+
+    await DeliveryAssignment.findOneAndUpdate(
+      { order: order._id },
+      {
+        $set: {
+          status: action === 'RETURN_TO_STORE' ? 'RETURN_TO_STORE' : 'FAILED',
+          issueReport: { reported: true, reason, notes, reportedAt: new Date() },
+        },
+      }
+    );
+
+    if (action === 'RETURN_TO_STORE') {
+      order.dispatchStatus = 'FAILED_RETURN_TO_STORE';
+      partner.activeOrderCount = Math.max(0, partner.activeOrderCount - 1);
+      partner.activeOrderIds = (partner.activeOrderIds || []).filter((id) => String(id) !== String(order._id));
+      await partner.save();
+    }
+
+    order.timeline.push({
+      status: action === 'RETURN_TO_STORE' ? 'RETURN_TO_STORE' : 'DELIVERY_ISSUE',
+      note: `${reason}: ${notes}`,
+      actorRole: 'DELIVERY_PARTNER',
+      actorId: req.user._id,
+    });
+    await order.save();
+
+    return sendSuccess(res, { message: 'Delivery issue logged and escalated to Ops Admin', data: order });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+module.exports = {
+  setDeliverySocketIo,
+  registerDeliveryPartner,
+  getDeliveryDashboard,
+  toggleOnlineAndHeartbeat,
+  respondAssignment,
+  verifyPickup,
+  confirmDelivery,
+  reportDeliveryIssue,
+};

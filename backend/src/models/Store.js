@@ -1,0 +1,135 @@
+const mongoose = require('mongoose');
+
+const operatingHourSchema = new mongoose.Schema(
+  {
+    day: {
+      type: String,
+      enum: ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'],
+      required: true,
+    },
+    openTime: { type: String, default: '07:00' },
+    closeTime: { type: String, default: '23:00' },
+    isClosed: { type: Boolean, default: false },
+  },
+  { _id: false }
+);
+
+const storeStaffSchema = new mongoose.Schema(
+  {
+    user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    role: { type: String, enum: ['MANAGER', 'PICKER', 'PACKER', 'INVENTORY_CLERK'], default: 'PICKER' },
+    permissions: [{ type: String }],
+    isActive: { type: Boolean, default: true },
+  },
+  { _id: true }
+);
+
+const storeSchema = new mongoose.Schema(
+  {
+    owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    parentStore: { type: mongoose.Schema.Types.ObjectId, ref: 'Store', default: null },
+    branchCode: { type: String, trim: true },
+    storeType: { type: String, enum: ['SELLER_STORE', 'DARK_STORE', 'FULFILMENT_CENTRE'], default: 'SELLER_STORE' },
+    name: { type: String, required: true, trim: true },
+    slug: { type: String, unique: true, lowercase: true, trim: true },
+    description: { type: String, default: '' },
+    logo: { type: String, default: '' },
+    bannerImage: { type: String, default: '' },
+    storeCategory: {
+      type: String,
+      enum: [
+        'Groceries',
+        'Fruits & Vegetables',
+        'Dairy & Bakery',
+        'Snacks & Beverages',
+        'Personal Care',
+        'Household Essentials',
+        'Medicines',
+        'Multi-Category',
+      ],
+      default: 'Multi-Category',
+    },
+    supportsMedicines: { type: Boolean, default: false },
+    drugLicenseNumber: { type: String, default: '' },
+
+    ownerDetails: {
+      fullName: { type: String, required: true },
+      phone: { type: String, required: true },
+      email: { type: String, required: true },
+      mobileVerified: { type: Boolean, default: false },
+      emailVerified: { type: Boolean, default: false },
+    },
+
+    address: {
+      line1: { type: String, required: true },
+      line2: { type: String, default: '' },
+      city: { type: String, required: true },
+      state: { type: String, default: 'Karnataka' },
+      pincode: { type: String, required: true },
+    },
+    cityZone: { type: mongoose.Schema.Types.ObjectId, ref: 'CityZone' },
+    location: {
+      type: { type: String, enum: ['Point'], default: 'Point' },
+      coordinates: { type: [Number], required: true }, // [lng, lat]
+    },
+    serviceRadiusKm: { type: Number, default: 6, min: 1, max: 25 },
+
+    documents: {
+      gstNumber: { type: String, default: '' },
+      panNumber: { type: String, default: '' },
+      fssaiLicense: { type: String, default: '' },
+      documentUrls: [{ name: String, url: String, verified: { type: Boolean, default: false } }],
+    },
+    bankDetails: {
+      accountHolder: { type: String, default: '', select: false },
+      accountNumberMasked: { type: String, default: '' },
+      accountNumberEncrypted: { type: String, default: '', select: false },
+      ifscCode: { type: String, default: '', select: false },
+      upiId: { type: String, default: '', select: false },
+    },
+
+    status: {
+      type: String,
+      enum: ['PENDING_APPROVAL', 'ACTIVE', 'REJECTED', 'SUSPENDED'],
+      default: 'PENDING_APPROVAL',
+      index: true,
+    },
+    rejectionReason: { type: String, default: '' },
+    isPaused: { type: Boolean, default: false },
+    pauseReason: { type: String, default: '' },
+    operatingHours: {
+      type: [operatingHourSchema],
+      default: () => [
+        { day: 'MON' },
+        { day: 'TUE' },
+        { day: 'WED' },
+        { day: 'THU' },
+        { day: 'FRI' },
+        { day: 'SAT' },
+        { day: 'SUN' },
+      ],
+    },
+    prepTimeMinutes: { type: Number, default: 8, min: 2, max: 60 },
+    deliveryTimeMinutes: { type: Number, default: 14, min: 5, max: 120 },
+    minOrderValue: { type: Number, default: 99, min: 0 },
+    maxConcurrentOrders: { type: Number, default: 40, min: 1 },
+    currentActiveOrders: { type: Number, default: 0, min: 0 },
+
+    commissionConfig: {
+      type: { type: String, enum: ['PERCENTAGE', 'FIXED', 'HYBRID'], default: 'PERCENTAGE' },
+      percentage: { type: Number, default: 12 },
+      fixedFee: { type: Number, default: 0 },
+    },
+
+    staff: [storeStaffSchema],
+    ratingAverage: { type: Number, default: 4.6, min: 0, max: 5 },
+    ratingCount: { type: Number, default: 0 },
+    totalOrdersCompleted: { type: Number, default: 0 },
+  },
+  { timestamps: true }
+);
+
+storeSchema.index({ location: '2dsphere' });
+storeSchema.index({ status: 1, 'address.city': 1, storeCategory: 1 });
+
+module.exports = mongoose.model('Store', storeSchema);

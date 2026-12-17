@@ -1,0 +1,118 @@
+const mongoose = require('mongoose');
+
+const variantSchema = new mongoose.Schema(
+  {
+    label: { type: String, required: true }, // e.g., "500 ml", "1 kg"
+    weightGrams: { type: Number, default: 500 },
+    sku: { type: String, required: true },
+    barcode: { type: String, default: '' },
+    mrp: { type: Number, required: true, min: 0 },
+    sellingPrice: { type: Number, required: true, min: 0 },
+    stock: { type: Number, default: 0, min: 0 },
+  },
+  { _id: true }
+);
+
+const productSchema = new mongoose.Schema(
+  {
+    store: { type: mongoose.Schema.Types.ObjectId, ref: 'Store', required: true, index: true },
+    globalProduct: { type: mongoose.Schema.Types.ObjectId, ref: 'GlobalProduct', default: null },
+    name: { type: String, required: true, trim: true },
+    brand: { type: String, trim: true, default: 'Local Fresh' },
+    description: { type: String, default: '' },
+    category: {
+      type: String,
+      enum: [
+        'Groceries',
+        'Fruits & Vegetables',
+        'Dairy & Bakery',
+        'Snacks & Beverages',
+        'Personal Care',
+        'Household Essentials',
+        'Medicines',
+        'Mobiles',
+        'Laptops',
+        'Electronics',
+        'Fashion',
+        'Furniture',
+        'Cars',
+        'Bikes',
+      ],
+      required: true,
+      index: true,
+    },
+    subcategory: { type: String, trim: true, default: 'General' },
+    modelName: { type: String, trim: true, default: '' },
+    condition: {
+      type: String,
+      enum: ['BRAND_NEW', 'LIKE_NEW', 'EXCELLENT', 'GOOD', 'FAIR', 'FOR_PARTS'],
+      default: 'BRAND_NEW',
+    },
+    productType: { type: String, enum: ['NEW', 'USED', 'REFURBISHED'], default: 'NEW' },
+    defectNotes: { type: String, default: '' },
+    specifications: { type: Map, of: String, default: {} },
+    videoUrl: { type: String, default: '' },
+    images: [{ type: String }],
+    sellingPrice: { type: Number, required: true, min: 0 },
+    mrp: { type: Number, required: true, min: 0 },
+    minNegotiablePrice: { type: Number, default: 0, min: 0 },
+    acceptOffers: { type: Boolean, default: false },
+    discountPercent: { type: Number, default: 0, min: 0, max: 95 },
+    gstPercent: { type: Number, default: 5, min: 0, max: 28 },
+    sku: { type: String, required: true, trim: true },
+    barcode: { type: String, trim: true, default: '' },
+    unitLabel: { type: String, default: '1 unit' },
+    weightGrams: { type: Number, default: 500 },
+    variants: [variantSchema],
+
+    availableStock: { type: Number, required: true, default: 0, min: 0 },
+    reservedStock: { type: Number, default: 0, min: 0 },
+    minStockAlert: { type: Number, default: 10, min: 0 },
+    isAvailable: { type: Boolean, default: true },
+    isOutOfStock: { type: Boolean, default: false },
+    approvalStatus: {
+      type: String,
+      enum: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'PAUSED', 'SUSPENDED'],
+      default: 'APPROVED',
+      index: true,
+    },
+    moderationReason: { type: String, default: '' },
+    pickupLocation: {
+      state: { type: String, default: 'Karnataka' },
+      city: { type: String, default: 'Bengaluru' },
+      area: { type: String, default: '' },
+      pincode: { type: String, default: '' },
+      address: { type: String, default: '' },
+    },
+    deliveryPreferences: {
+      sellerPickupAvailable: { type: Boolean, default: true },
+      customerPickupAvailable: { type: Boolean, default: false },
+      platformDeliveryAvailable: { type: Boolean, default: true },
+      dimensions: { type: String, default: '' },
+      fragile: { type: Boolean, default: false },
+    },
+    viewsCount: { type: Number, default: 0 },
+    expiryDate: { type: Date, default: null },
+    batchNumber: { type: String, default: '' },
+    tags: [{ type: String }],
+    frequentlyBoughtWith: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Product' }],
+    ratingAverage: { type: Number, default: 4.5, min: 0, max: 5 },
+    ratingCount: { type: Number, default: 0 },
+    totalSold: { type: Number, default: 0 },
+  },
+  { timestamps: true }
+);
+
+productSchema.index({ store: 1, sku: 1 }, { unique: true });
+productSchema.index({ store: 1, category: 1, isAvailable: 1 });
+productSchema.index({ name: 'text', description: 'text', brand: 'text', tags: 'text' });
+
+productSchema.pre('save', function syncDerivedFields(next) {
+  if (this.mrp > 0 && this.sellingPrice <= this.mrp) {
+    this.discountPercent = Math.round(((this.mrp - this.sellingPrice) / this.mrp) * 100);
+  }
+  this.isOutOfStock = this.availableStock <= 0;
+  return next();
+});
+
+module.exports = mongoose.model('Product', productSchema);

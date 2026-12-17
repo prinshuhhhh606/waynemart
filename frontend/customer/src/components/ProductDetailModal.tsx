@@ -1,0 +1,321 @@
+import React, { useEffect, useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { X, Star, Heart, Plus, ShoppingBag, Store, Sparkles, Check, Share2, Zap, Eye } from 'lucide-react';
+import { api } from '../lib/api';
+import { ProductItem } from '../types';
+
+interface Props {
+  productId: string | null;
+  onClose: () => void;
+  onAddToCart: (productId: string, variantLabel?: string) => void | Promise<void>;
+  onBuyNow?: (product: ProductItem, variantLabel?: string) => void | Promise<void>;
+  wishlistIds: string[];
+  onToggleWishlist: (productId: string) => void | Promise<void>;
+}
+
+export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, wishlistIds, onToggleWishlist }: Props) {
+  const [loading, setLoading] = useState(false);
+  const [product, setProduct] = useState<ProductItem | null>(null);
+  const [similar, setSimilar] = useState<ProductItem[]>([]);
+  const [reviews, setReviews] = useState<Array<{ _id: string; rating: number; comment: string; customer?: { name: string } }>>([]);
+  const [activeImage, setActiveImage] = useState(0);
+  const [selectedVariant, setSelectedVariant] = useState<string>('');
+  const [justAdded, setJustAdded] = useState(false);
+  const [sharedCopied, setSharedCopied] = useState(false);
+
+  useEffect(() => {
+    if (!productId) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [productId, onClose]);
+
+  const handleShare = async () => {
+    if (!product) return;
+    const shareUrl = `${window.location.origin}/?product=${product._id}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: product.name, text: `Check out ${product.name} on WayneMart`, url: shareUrl });
+      } else {
+        await navigator.clipboard.writeText(shareUrl);
+        setSharedCopied(true);
+        setTimeout(() => setSharedCopied(false), 2000);
+      }
+    } catch {
+      // Cancelled share dialog
+    }
+  };
+
+  useEffect(() => {
+    if (!productId) return;
+    setLoading(true);
+    setActiveImage(0);
+    api
+      .get(`/quick-commerce/products/${productId}`)
+      .then((res) => {
+        const p: ProductItem = res.data.data.product;
+        setProduct(p);
+        setSelectedVariant(p.variants?.[0]?.label || p.unitLabel);
+        setSimilar(res.data.data.outOfStockOrSimilarRecommendations || []);
+        setReviews(res.data.data.reviews || []);
+      })
+      .finally(() => setLoading(false));
+  }, [productId]);
+
+  const handleAdd = () => {
+    if (!product) return;
+    onAddToCart(product._id, selectedVariant);
+    setJustAdded(true);
+    setTimeout(() => setJustAdded(false), 1200);
+  };
+
+  return (
+    <AnimatePresence>
+      {productId && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          onClick={onClose}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-6 overflow-y-auto"
+        >
+          <motion.div
+            initial={{ y: 30, opacity: 0, scale: 0.97 }}
+            animate={{ y: 0, opacity: 1, scale: 1 }}
+            exit={{ y: 20, opacity: 0, scale: 0.97 }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl rounded-[32px] overflow-hidden shadow-2xl border border-white/15 my-auto"
+            style={{ backgroundColor: 'var(--bg-card)' }}
+          >
+            {loading || !product ? (
+              <div className="p-16 text-center text-sm opacity-70">Loading product craftsmanship...</div>
+            ) : (
+              <div className="grid md:grid-cols-2">
+                {/* Left Gallery */}
+                <div className="relative p-5 flex flex-col justify-between" style={{ backgroundColor: 'var(--bg-noir)' }}>
+                  <div className="flex items-center justify-between text-white">
+                    <span className="px-3 py-1 rounded-full text-[11px] font-bold bg-white/15 backdrop-blur">
+                      {product.category}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={handleShare}
+                        title="Share product"
+                        className="w-9 h-9 rounded-full bg-white/15 flex items-center justify-center hover:bg-white/25 cursor-pointer"
+                      >
+                        {sharedCopied ? <Check className="w-4 h-4 text-emerald-400" /> : <Share2 className="w-4 h-4" />}
+                      </button>
+                      <button
+                        onClick={() => onToggleWishlist(product._id)}
+                        className="w-9 h-9 rounded-full bg-white/15 flex items-center justify-center hover:bg-white/25 cursor-pointer"
+                      >
+                        <Heart
+                          className="w-4 h-4"
+                          fill={wishlistIds.includes(product._id) ? '#ef4444' : 'none'}
+                          stroke={wishlistIds.includes(product._id) ? '#ef4444' : '#ffffff'}
+                        />
+                      </button>
+                      <button
+                        onClick={onClose}
+                        className="w-9 h-9 rounded-full bg-white/15 flex items-center justify-center hover:bg-white/25 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <motion.img
+                    key={activeImage}
+                    initial={{ opacity: 0.6, scale: 0.97 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    src={product.images?.[activeImage] || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=800&q=80'}
+                    alt={product.name}
+                    className="w-full h-64 sm:h-72 object-cover rounded-3xl my-4 border border-white/10"
+                  />
+
+                  {product.images?.length > 1 && (
+                    <div className="flex gap-2 justify-center">
+                      {product.images.map((img, i) => (
+                        <button
+                          key={i}
+                          onClick={() => setActiveImage(i)}
+                          className={`w-12 h-12 rounded-xl overflow-hidden border-2 cursor-pointer ${
+                            activeImage === i ? 'border-white' : 'border-transparent opacity-60'
+                          }`}
+                        >
+                          <img src={img} alt="" className="w-full h-full object-cover" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Right Info */}
+                <div className="p-6 flex flex-col justify-between max-h-[82vh] overflow-y-auto">
+                  <div>
+                    <div className="flex items-center justify-between text-xs mb-2" style={{ color: 'var(--text-muted)' }}>
+                      <span className="inline-flex items-center gap-1 font-semibold">
+                        <Store className="w-3.5 h-3.5" /> {product.store?.name}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-bold text-amber-600">
+                        <Star className="w-3.5 h-3.5 fill-amber-500" /> {product.ratingAverage?.toFixed(1)} ({product.ratingCount})
+                      </span>
+                    </div>
+
+                    <h2 className="font-editorial text-2xl sm:text-3xl font-bold leading-tight">{product.name}</h2>
+                    <p className="text-xs font-semibold uppercase tracking-wider mt-1 opacity-65 flex flex-wrap items-center gap-2">
+                      <span>{product.brand} • SKU {product.sku}</span>
+                      {product.condition && <span className="px-2 py-0.5 rounded-full bg-black/10">{product.condition}</span>}
+                      {typeof product.viewsCount === 'number' && (
+                        <span className="inline-flex items-center gap-1"><Eye className="w-3 h-3" /> {product.viewsCount}</span>
+                      )}
+                    </p>
+
+                    <p className="text-sm mt-3 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                      {product.description}
+                    </p>
+
+                    {product.specifications && Object.keys(product.specifications).length > 0 && (
+                      <div className="mt-3 grid grid-cols-2 gap-1.5 text-[11px] p-3 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                        {Object.entries(product.specifications).map(([specKey, specVal]) => (
+                          <div key={specKey} className="flex justify-between gap-2 border-b border-black/5 pb-1">
+                            <span className="opacity-65 capitalize">{specKey}</span>
+                            <span className="font-bold truncate">{String(specVal)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Variants */}
+                    {product.variants && product.variants.length > 0 && (
+                      <div className="mt-4">
+                        <p className="text-xs font-bold uppercase tracking-wider mb-2 opacity-70">Select Pack / Weight</p>
+                        <div className="flex flex-wrap gap-2">
+                          {product.variants.map((v) => (
+                            <button
+                              key={v.sku}
+                              onClick={() => setSelectedVariant(v.label)}
+                              className="px-3.5 py-1.5 rounded-full text-xs font-bold border transition-all cursor-pointer"
+                              style={{
+                                backgroundColor: selectedVariant === v.label ? 'var(--bg-accent)' : 'var(--bg-elevated)',
+                                color: selectedVariant === v.label ? 'var(--text-on-accent)' : 'var(--text-primary)',
+                                borderColor: 'var(--border-subtle)',
+                              }}
+                            >
+                              {v.label} • ₹{v.sellingPrice}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Real-time inventory indicator */}
+                    <div className="mt-4 flex items-center justify-between p-3 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      <div>
+                        <div className="text-xl font-extrabold">
+                          ₹{product.sellingPrice}{' '}
+                          {product.mrp > product.sellingPrice && (
+                            <span className="text-xs line-through opacity-50 font-normal">₹{product.mrp}</span>
+                          )}
+                        </div>
+                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          Inclusive of {product.gstPercent}% GST • {product.unitLabel}
+                        </div>
+                      </div>
+                      <span
+                        className="px-3 py-1 rounded-full text-xs font-bold text-white"
+                        style={{ backgroundColor: product.availableStock > 0 ? 'var(--botanical)' : '#b91c1c' }}
+                      >
+                        {product.availableStock > 0 ? `${product.availableStock} In Stock` : 'Out of Stock'}
+                      </span>
+                    </div>
+
+                    {/* Reviews */}
+                    {reviews.length > 0 && (
+                      <div className="mt-4">
+                        <p className="text-xs font-bold uppercase tracking-wider mb-2 opacity-70">Verified Customer Reviews</p>
+                        <div className="space-y-2">
+                          {reviews.slice(0, 2).map((r) => (
+                            <div key={r._id} className="p-2.5 rounded-xl text-xs" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                              <div className="flex justify-between font-bold">
+                                <span>{r.customer?.name || 'Customer'}</span>
+                                <span>★ {r.rating}/5</span>
+                              </div>
+                              {r.comment && <p className="mt-0.5 opacity-80">{r.comment}</p>}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Out-of-stock / Similar Recommendations */}
+                    {similar.length > 0 && (
+                      <div className="mt-4">
+                        <p className="text-xs font-bold uppercase tracking-wider mb-2 opacity-70 flex items-center gap-1">
+                          <Sparkles className="w-3.5 h-3.5" /> Pairs Well / Alternatives
+                        </p>
+                        <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
+                          {similar.slice(0, 4).map((alt) => (
+                            <div
+                              key={alt._id}
+                              className="min-w-[140px] p-2 rounded-2xl border flex items-center justify-between gap-2"
+                              style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-[11px] font-bold truncate">{alt.name}</div>
+                                <div className="text-[10px] opacity-70">₹{alt.sellingPrice}</div>
+                              </div>
+                              <button
+                                onClick={() => onAddToCart(alt._id)}
+                                className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-white cursor-pointer"
+                                style={{ backgroundColor: 'var(--bg-accent)' }}
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <motion.button
+                      whileTap={{ scale: 0.97 }}
+                      disabled={product.availableStock <= 0}
+                      onClick={handleAdd}
+                      className="w-full py-3.5 rounded-full text-sm font-bold flex items-center justify-center gap-2 text-white cursor-pointer disabled:opacity-40"
+                      style={{ backgroundColor: 'var(--bg-noir)' }}
+                    >
+                      {justAdded ? <Check className="w-4 h-4 text-emerald-400" /> : <ShoppingBag className="w-4 h-4" />}
+                      {product.availableStock <= 0 ? 'Out of Stock' : justAdded ? 'Added!' : `Add to Cart • ₹${product.sellingPrice}`}
+                    </motion.button>
+                    {onBuyNow && (
+                      <motion.button
+                        whileTap={{ scale: 0.97 }}
+                        disabled={product.availableStock <= 0}
+                        onClick={() => onBuyNow(product, selectedVariant)}
+                        className="w-full py-3.5 rounded-full text-sm font-bold flex items-center justify-center gap-2 text-white cursor-pointer disabled:opacity-40"
+                        style={{ backgroundColor: 'var(--bg-accent)' }}
+                      >
+                        <Zap className="w-4 h-4" />
+                        Buy Now Express
+                      </motion.button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}

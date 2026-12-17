@@ -1,0 +1,394 @@
+const crypto = require('crypto');
+const { runWithTransaction } = require('../config/db');
+const Cart = require('../models/Cart');
+const Store = require('../models/Store');
+const Product = require('../models/Product');
+const QuickOrder = require('../models/QuickOrder');
+const Coupon = require('../models/Coupon');
+const Payment = require('../models/Payment');
+const User = require('../models/User');
+const { calculateStoreOrderPricing, haversineDistanceKm } = require('./pricingService');
+const { reserveStockAtomic, restoreStockAtomic } = require('./inventoryService');
+const { createGatewayOrder, captureOrderPayment, processOrderRefund, createLedgerEntry } = require('./paymentService');
+const { sendNotification } = require('./notificationService');
+const { emitDomainEvent } = require('./auditService');
+
+function generateOtp() {
+  return String(crypto.randomInt(1000, 9999));
+}
+
+function hashOtp(otp) {
+  return crypto.createHash('sha256').update(String(otp)).digest('hex');
+}
+
+function generateOrderNumber() {
+  return `SWY-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+}
+
+/**
+ * Multi-store checkout: splits cart by store, validates serviceability & min order value,
+ * atomically reserves stock, prevents duplicate submission via idempotencyKey,
+ * and creates Payment + Ledger + Notifications.
+ */
+async function checkoutMultiStoreCart({
+  user,
+  addressId,
+  customAddress,
+  paymentMethod = 'RAZORPAY',
+  idempotencyKey,
+  deliveryType = 'EXPRESS',
+  preferredVehicleType = 'ANY',
+  scheduledSlot = '',
+  contactlessDelivery = false,
+  deliveryInstructions = '',
+  couponCode = '',
+  useWalletBalance = false,
+  subscriptionFrequency = 'NONE',
+}) {
+  const effectiveKey = idempotencyKey || `IDEM-${user._id}-${Date.now()}`;
+
+  // Idempotency check: prevent duplicate order creation / double charging
+  const existingOrders = await QuickOrder.find({ idempotencyKey: effectiveKey, customer: user._id });
+  if (existingOrders.length > 0) {
+    const existingPayment = await Payment.findOne({ idempotencyKey: effectiveKey });
+    return {
+      checkoutGroupId: existingOrders[0].checkoutGroupId,
+      orders: existingOrders,
+      payment: existingPayment,
+      duplicatePrevented: true,
+    };
+  }
+
+  const cart = await Cart.findOne({ user: user._id });
+  if (!cart || !cart.items.length) {
+    const err = new Error('Your cart is empty');
+    err.status = 400;
+    throw err;
+  }
+
+  let deliveryAddress = customAddress;
+  if (!deliveryAddress && addressId) {
+    deliveryAddress = user.addresses.id(addressId);
+  }
+  if (!deliveryAddress) {
+    deliveryAddress = user.addresses.find((a) => a.isDefault) || user.addresses[0];
+  }
+  if (!deliveryAddress) {
+    const err = new Error('Please select or add a delivery address before checkout');
+    err.status = 400;
+    throw err;
+  }
+
+  const deliveryCoords = deliveryAddress.location?.coordinates || [77.5946, 12.9716];
+
+  // Group cart items by store
+  const storeGroups = new Map();
+  for (const item of cart.items) {
+    const key = String(item.store);
+    if (!storeGroups.has(key)) storeGroups.set(key, []);
+    storeGroups.get(key).push(item);
+  }
+
+  const checkoutGroupId = `GRP-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const createdOrders = [];
+  let totalPayableAcrossStores = 0;
+  let remainingWallet = useWalletBalance ? Number(user.walletBalance || 0) : 0;
+
+  await runWithTransaction(async (session) => {
+    for (const [storeId, groupItems] of storeGroups.entries()) {
+      const store = await Store.findById(storeId).session(session);
+      if (!store || store.status !== 'ACTIVE') {
+        const err = new Error(`Store ${store?.name || storeId} is currently unavailable`);
+        err.status = 400;
+        throw err;
+      }
+      if (store.isPaused) {
+        const err = new Error(`${store.name} is temporarily paused: ${store.pauseReason || 'High demand'}`);
+        err.status = 400;
+        throw err;
+      }
+
+      const distanceKm = haversineDistanceKm(store.location.coordinates, deliveryCoords);
+      if (distanceKm > store.serviceRadiusKm + 2) {
+        const err = new Error(`${store.name} does not deliver to your selected address (${distanceKm} km away)`);
+        err.status = 400;
+        err.code = 'NON_SERVICEABLE_ADDRESS';
+        throw err;
+      }
+
+      const itemsWithProducts = [];
+      for (const ci of groupItems) {
+        const product = await Product.findOne({ _id: ci.product, store: store._id }).session(session);
+        if (!product || !product.isAvailable) {
+          const err = new Error(`Product ${product?.name || ci.product} is unavailable`);
+          err.status = 409;
+          throw err;
+        }
+        itemsWithProducts.push({ product, quantity: ci.quantity, variantLabel: ci.variantLabel });
+      }
+
+      const pricing = await calculateStoreOrderPricing({
+        store,
+        itemsWithProducts,
+        deliveryCoords,
+        deliveryType,
+        couponCode: couponCode || cart.couponCode,
+        user,
+        walletToUse: remainingWallet,
+      });
+
+      if (pricing.priceSnapshot.itemSubtotal < store.minOrderValue) {
+        const err = new Error(`${store.name} requires a minimum order of ₹${store.minOrderValue}`);
+        err.status = 400;
+        throw err;
+      }
+
+      remainingWallet = Math.max(0, remainingWallet - pricing.priceSnapshot.walletUsed);
+
+      const pickupOtpCode = generateOtp();
+      const deliveryOtpCode = generateOtp();
+      const estimatedMinutes = deliveryType === 'SCHEDULED' ? 60 : store.prepTimeMinutes + Math.max(6, Math.round(distanceKm * 2.5));
+      const orderPayload = {
+        orderNumber: generateOrderNumber(),
+        checkoutGroupId,
+        idempotencyKey: effectiveKey,
+        customer: user._id,
+        store: store._id,
+        items: pricing.pricedItems,
+        deliveryAddress: {
+          recipientName: deliveryAddress.recipientName || user.name,
+          phone: deliveryAddress.phone || user.phone || '9999999999',
+          line1: deliveryAddress.line1,
+          line2: deliveryAddress.line2 || '',
+          landmark: deliveryAddress.landmark || '',
+          city: deliveryAddress.city,
+          state: deliveryAddress.state || 'Karnataka',
+          pincode: deliveryAddress.pincode,
+          instructions: deliveryInstructions || deliveryAddress.deliveryInstructions || '',
+          contactlessDelivery: Boolean(contactlessDelivery || deliveryAddress.contactlessPreferred),
+          location: { type: 'Point', coordinates: deliveryCoords },
+        },
+        deliveryType,
+        preferredVehicleType: preferredVehicleType || 'ANY',
+        scheduledSlot,
+        estimatedMinutes,
+        estimatedDeliveryAt: new Date(Date.now() + estimatedMinutes * 60 * 1000),
+        trackingMeta: {
+          trackingPhase: 'ORDER_PLACED',
+          expectedArrivalAt: new Date(Date.now() + estimatedMinutes * 60 * 1000),
+        },
+        priceSnapshot: pricing.priceSnapshot,
+        paymentMethod,
+        paymentStatus: paymentMethod === 'COD' ? 'COD_PENDING' : pricing.priceSnapshot.grandTotal === 0 ? 'PAID' : 'PENDING',
+        status: 'PLACED',
+        pickupOtp: pickupOtpCode,
+        pickupOtpHash: hashOtp(pickupOtpCode),
+        deliveryOtp: deliveryOtpCode,
+        deliveryOtpHash: hashOtp(deliveryOtpCode),
+        deliveryOtpExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        subscription: {
+          isRecurring: subscriptionFrequency !== 'NONE',
+          frequency: subscriptionFrequency,
+          nextRunAt: subscriptionFrequency !== 'NONE' ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) : null,
+        },
+        timeline: [
+          {
+            status: 'PLACED',
+            note: `Order placed (${store.name})`,
+            actorRole: 'CUSTOMER',
+            actorId: user._id,
+          },
+        ],
+      };
+
+      const [order] = await QuickOrder.create([orderPayload], { session });
+
+      // Atomic stock reservation for every item
+      for (const item of pricing.pricedItems) {
+        await reserveStockAtomic({
+          storeId: store._id,
+          productId: item.product,
+          quantity: item.quantity,
+          orderId: order._id,
+          userId: user._id,
+          session,
+        });
+      }
+
+      if (pricing.couponApplied) {
+        await Coupon.findByIdAndUpdate(
+          pricing.couponApplied._id,
+          { $inc: { usedCount: 1, campaignSpent: pricing.priceSnapshot.couponDiscount } },
+          { session }
+        );
+      }
+
+      if (pricing.priceSnapshot.walletUsed > 0) {
+        await User.findByIdAndUpdate(user._id, { $inc: { walletBalance: -pricing.priceSnapshot.walletUsed } }, { session });
+        await createLedgerEntry(
+          {
+            order: order._id,
+            customer: user._id,
+            entryType: 'WALLET_DEBIT',
+            direction: 'DEBIT',
+            amount: pricing.priceSnapshot.walletUsed,
+            description: `Wallet applied to ${order.orderNumber}`,
+          },
+          session
+        );
+      }
+
+      await emitDomainEvent({
+        eventType: 'ORDER_CREATED',
+        aggregateType: 'QuickOrder',
+        aggregateId: order._id,
+        payload: { orderNumber: order.orderNumber, storeId: store._id, total: pricing.priceSnapshot.grandTotal },
+        session,
+      });
+
+      totalPayableAcrossStores += pricing.priceSnapshot.grandTotal;
+      createdOrders.push(order);
+    }
+
+    // Create unified Payment record for the checkout group
+    const payment = await createGatewayOrder({
+      checkoutGroupId,
+      orderIds: createdOrders.map((o) => o._id),
+      customerId: user._id,
+      amount: Number(totalPayableAcrossStores.toFixed(2)),
+      paymentMethod,
+      idempotencyKey: effectiveKey,
+    });
+
+    for (const ord of createdOrders) {
+      ord.paymentRef = payment._id;
+      await ord.save({ session });
+    }
+
+    if (paymentMethod === 'COD' || totalPayableAcrossStores === 0) {
+      if (totalPayableAcrossStores === 0) {
+        await captureOrderPayment({ payment, gatewayPaymentId: 'WALLET_FULL', signature: 'WALLET', session });
+      }
+      // Clear cart immediately for COD / full-wallet; for online gateway, cleared on checkout & verified
+    }
+
+    cart.items = [];
+    cart.couponCode = '';
+    await cart.save({ session });
+  });
+
+  // Loyalty points reward (1 pt per ₹50)
+  const earnedPoints = Math.floor(totalPayableAcrossStores / 50);
+  if (earnedPoints > 0) {
+    await User.findByIdAndUpdate(user._id, { $inc: { loyaltyPoints: earnedPoints } });
+  }
+
+  // Notify customer & each seller
+  for (const ord of createdOrders) {
+    const store = await Store.findById(ord.store).select('owner name').lean();
+    sendNotification({
+      recipientId: user._id,
+      eventType: 'ORDER_PLACED',
+      title: `Order #${ord.orderNumber} placed`,
+      body: `Your order with ${store?.name} (₹${ord.priceSnapshot.grandTotal}) is awaiting store confirmation.`,
+      metadata: { orderId: ord._id },
+    }).catch(() => {});
+
+    if (store?.owner) {
+      sendNotification({
+        recipientId: store.owner,
+        eventType: 'NEW_SELLER_ORDER',
+        title: `New Order #${ord.orderNumber}`,
+        body: `${ord.items.length} item(s) • ₹${ord.priceSnapshot.grandTotal} • ${ord.paymentMethod}`,
+        metadata: { orderId: ord._id, storeId: store._id },
+      }).catch(() => {});
+    }
+  }
+
+  const payment = await Payment.findOne({ checkoutGroupId });
+  return { checkoutGroupId, orders: createdOrders, payment, duplicatePrevented: false };
+}
+
+/**
+ * Partial item or full order cancellation according to business rules.
+ */
+async function cancelOrderOrItems({ order, user, itemIds = [], reason = 'Cancelled by customer' }) {
+  const nonCancellableStatuses = ['PICKED_UP', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED', 'REFUNDED'];
+  if (nonCancellableStatuses.includes(order.status) && !['ADMIN', 'SUPER_ADMIN', 'SUPPORT_ADMIN'].includes(user.role)) {
+    const err = new Error(`Order cannot be cancelled once status is ${order.status}`);
+    err.status = 400;
+    throw err;
+  }
+
+  const fromReserved = order.paymentStatus === 'PENDING' && order.paymentMethod !== 'COD';
+
+  if (itemIds.length > 0 && itemIds.length < order.items.filter((i) => i.itemStatus === 'ACTIVE').length) {
+    // Partial item cancellation
+    let refundDelta = 0;
+    for (const item of order.items) {
+      if (itemIds.includes(String(item._id)) && item.itemStatus === 'ACTIVE') {
+        item.itemStatus = 'CANCELLED';
+        item.cancelledQuantity = item.quantity;
+        refundDelta += item.lineTotal;
+
+        await restoreStockAtomic({
+          storeId: order.store,
+          productId: item.product,
+          quantity: item.quantity,
+          fromReserved,
+          reason: `Partial cancellation: ${reason}`,
+          orderId: order._id,
+          userId: user._id,
+        });
+      }
+    }
+    order.timeline.push({
+      status: 'PARTIAL_CANCELLATION',
+      note: `Cancelled ${itemIds.length} item(s): ${reason}`,
+      actorRole: user.role,
+      actorId: user._id,
+    });
+    await order.save();
+
+    if (order.paymentStatus === 'PAID' && refundDelta > 0) {
+      await processOrderRefund({ order, amount: refundDelta, reason, refundToWallet: true });
+    }
+    return order;
+  }
+
+  // Full order cancellation
+  order.status = 'CANCELLED';
+  order.cancellationReason = reason;
+  order.timeline.push({ status: 'CANCELLED', note: reason, actorRole: user.role, actorId: user._id });
+  await order.save();
+
+  for (const item of order.items) {
+    if (item.itemStatus === 'ACTIVE') {
+      item.itemStatus = 'CANCELLED';
+      await restoreStockAtomic({
+        storeId: order.store,
+        productId: item.product,
+        quantity: item.quantity,
+        fromReserved,
+        reason,
+        orderId: order._id,
+        userId: user._id,
+      });
+    }
+  }
+  await order.save();
+
+  if (order.paymentStatus === 'PAID') {
+    await processOrderRefund({ order, amount: order.priceSnapshot.grandTotal, reason, refundToWallet: true });
+  }
+
+  return order;
+}
+
+module.exports = {
+  checkoutMultiStoreCart,
+  cancelOrderOrItems,
+  generateOrderNumber,
+  generateOtp,
+  hashOtp,
+};

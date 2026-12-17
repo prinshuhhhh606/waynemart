@@ -1,0 +1,56 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+:root,
+[data-theme="mocha"] {
+  --bg-canvas: #f3eae0;
+  --bg-elevated: #faf6f0;
+  --bg-card: #ffffff;
+  --bg-nav: #3a2218;
+  --bg-accent: #4e2f21;
+  --bg-pill-soft: #eadbc8;
+  --bg-noir: #161210;
+  --botanical: #4e7b31;
+  --text-primary: #2b1810;
+  --text-muted: #6e5649;
+  --text-on-nav: #f7efe5;
+  --text-on-accent: #ffffff;
+  --border-subtle: rgba(78, 47, 33, 0.14);
+  --shadow-card: 0 18px 40px -18px rgba(58, 34, 24, 0.22);
+  --font-serif: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+}
+
+[data-theme="velvet"] {
+  --bg-canvas: #b4a188;
+  --bg-elevated: #eae0d0;
+  --bg-card: #f3ebdd;
+  --bg-nav: #5a1119;
+  --bg-accent: #5a1119;
+  --bg-pill-soft: #dfd2be;
+  --bg-noir: #2b090d;
+  --botanical: #3a6b2d;
+  --text-primary: #241314;
+  --text-muted: #58433b;
+  --text-on-nav: #f3ebd9;
+  --text-on-accent: #f7efe5;
+  --border-subtle: rgba(90, 17, 25, 0.2);
+  --shadow-card: 0 20px 44px -18px rgba(43, 9, 13, 0.28);
+  --font-serif: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  transition: background-color 0.45s ease, color 0.35s ease;
+}
+
+.font-editorial { font-family: var(--font-serif); }
+.themed-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-card);
+}

@@ -1,0 +1,33 @@
+const path = require('path');
+const dotenv = require('dotenv');
+
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+
+const env = {
+  nodeEnv: process.env.NODE_ENV || 'development',
+  port: Number(process.env.PORT || 5000),
+  mongodbUri: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/waynemart_quickcommerce',
+  jwtSecret: process.env.JWT_SECRET || 'waynemart_qc_access_secret_dev_2026',
+  jwtRefreshSecret: process.env.JWT_REFRESH_SECRET || 'waynemart_qc_refresh_secret_dev_2026',
+  jwtExpiresIn: process.env.JWT_EXPIRES_IN || '2h',
+  jwtRefreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '30d',
+  corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:5174,http://localhost:5175,http://localhost:5176')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean),
+  razorpayKeyId: process.env.RAZORPAY_KEY_ID || '',
+  razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || '',
+  razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || 'waynemart_webhook_secret_dev',
+  googleMapsApiKey: process.env.GOOGLE_MAPS_API_KEY || '',
+  redisUrl: process.env.REDIS_URL || '',
+  firebaseServiceAccount: process.env.FIREBASE_SERVICE_ACCOUNT || '',
+  defaultCommissionPercent: Number(process.env.DEFAULT_COMMISSION_PERCENT || 12),
+  defaultPlatformFee: Number(process.env.DEFAULT_PLATFORM_FEE || 9),
+  defaultHandlingFee: Number(process.env.DEFAULT_HANDLING_FEE || 5),
+  defaultDeliveryFee: Number(process.env.DEFAULT_DELIVERY_FEE || 29),
+  freeDeliveryThreshold: Number(process.env.FREE_DELIVERY_THRESHOLD || 499),
+  dispatchAcceptTimeoutSeconds: Number(process.env.DISPATCH_ACCEPT_TIMEOUT_SECONDS || 25),
+  dispatchMaxRadiusKm: Number(process.env.DISPATCH_MAX_RADIUS_KM || 10),
+};
+
+module.exports = env;

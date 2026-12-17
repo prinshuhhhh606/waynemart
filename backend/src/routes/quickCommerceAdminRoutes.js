@@ -1,0 +1,32 @@
+const express = require('express');
+const adminController = require('../controllers/quickCommerceAdminController');
+const { authenticate } = require('../middleware/authenticate');
+const { authorizeRole } = require('../middleware/authorizeRole');
+
+const router = express.Router();
+
+router.use(authenticate, authorizeRole('ADMIN'));
+router.get('/overview', adminController.getOverview);
+router.get('/users', adminController.listUsers);
+router.patch('/users/:userId/status', adminController.updateUserStatus);
+router.get('/products', adminController.listAllProductsForModeration);
+router.patch('/products/:productId/moderation', adminController.moderateProduct);
+router.get('/sellers', adminController.listSellers);
+router.patch('/sellers/:storeId/status', adminController.updateSellerStatus);
+router.get('/sellers/:storeId/inventory', adminController.getStoreInventoryForAdmin);
+router.get('/delivery-partners', adminController.listDeliveryPartners);
+router.patch('/delivery-partners/:partnerId/status', adminController.updateDeliveryPartnerStatus);
+router.get('/orders', adminController.listAllOrders);
+router.get('/zones', adminController.manageZones);
+router.post('/zones', adminController.manageZones);
+router.get('/catalogue', adminController.manageGlobalCatalogue);
+router.post('/catalogue', adminController.manageGlobalCatalogue);
+router.get('/coupons', adminController.manageCoupons);
+router.post('/coupons', adminController.manageCoupons);
+router.get('/config', adminController.getOrUpdatePlatformConfig);
+router.patch('/config', adminController.getOrUpdatePlatformConfig);
+router.get('/staff', adminController.manageAdminStaff);
+router.post('/staff', adminController.manageAdminStaff);
+router.get('/audit-fraud', adminController.getAuditAndFraudAlerts);
+
+module.exports = router;
