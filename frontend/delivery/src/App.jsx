@@ -516,12 +516,12 @@ function DeliveryPartnerApp() {
 
   return (
     <div className="min-h-screen pb-16 max-w-2xl mx-auto px-3 sm:px-5 pt-3">
-      <nav className="rounded-full px-4 py-2.5 flex items-center justify-between gap-2 shadow-xl mb-4" style={{ backgroundColor: 'var(--bg-nav)', color: 'var(--text-on-nav)' }}>
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center"><Bike className="w-4 h-4" /></div>
-          <div>
-            <div className="font-editorial text-lg font-bold leading-none">WAYNEMART RIDER</div>
-            <div className="text-[10px] opacity-75">{partner?.vehicleNumber || 'Fleet Onboarding'}</div>
+      <nav className="rounded-3xl sm:rounded-full px-3.5 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-xl mb-4" style={{ backgroundColor: 'var(--bg-nav)', color: 'var(--text-on-nav)' }}>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center shrink-0"><Bike className="w-4 h-4" /></div>
+          <div className="min-w-0">
+            <div className="font-editorial text-base sm:text-lg font-bold leading-none truncate">WAYNEMART RIDER</div>
+            <div className="text-[10px] opacity-75 truncate">{partner?.vehicleNumber || 'Fleet Onboarding'}</div>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -559,7 +559,7 @@ function DeliveryPartnerApp() {
         <form onSubmit={handleRegisterPartner} className="themed-card rounded-[28px] p-6 space-y-3">
           <h2 className="font-editorial text-2xl font-bold">Complete Delivery KYC &amp; Vehicle Onboarding</h2>
           <input required placeholder="Full Legal Name" value={regForm.fullName} onChange={(e) => setRegForm({ ...regForm, fullName: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl text-xs border" />
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <select value={regForm.vehicleType} onChange={(e) => setRegForm({ ...regForm, vehicleType: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border">
               <option value="EV_SCOOTER">EV Scooter</option>
               <option value="BIKE">Motorbike</option>
@@ -579,7 +579,7 @@ function DeliveryPartnerApp() {
       ) : (
         <div className="space-y-4">
           <div className="rounded-[28px] p-5 text-white shadow-xl space-y-3" style={{ background: 'linear-gradient(135deg, var(--bg-noir) 0%, var(--bg-nav) 100%)' }}>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs uppercase tracking-widest opacity-75">{partner?.status}</span>
@@ -636,7 +636,7 @@ function DeliveryPartnerApp() {
             ))}
           </div>
 
-          <div className="flex gap-2 p-1 rounded-full" style={{ backgroundColor: 'var(--bg-card)' }}>
+          <div className="flex flex-wrap sm:flex-nowrap gap-1.5 sm:gap-2 p-1 rounded-2xl sm:rounded-full" style={{ backgroundColor: 'var(--bg-card)' }}>
             {[
               { id: 'duty', label: `Active (${offers.length + activeOrders.length})`, icon: Navigation },
               { id: 'history', label: 'History', icon: History },
@@ -771,16 +771,16 @@ function DeliveryPartnerApp() {
                     </div>
 
                     {ord.status === 'READY_FOR_PICKUP' ? (
-                      <div className="flex gap-2">
+                      <div className="flex flex-col sm:flex-row gap-2">
                         <input
                           placeholder="Enter Store Pickup OTP *"
                           value={otpInputs[`pickup_${ord._id}`] || ''}
                           onChange={(e) => setOtpInputs({ ...otpInputs, [`pickup_${ord._id}`]: e.target.value })}
-                          className="flex-1 px-3.5 py-2 rounded-full text-xs border"
+                          className="flex-1 px-3.5 py-2.5 rounded-full text-xs border"
                         />
                         <button
                           onClick={() => handlePickup(ord._id)}
-                          className="px-4 py-2 rounded-full text-xs font-extrabold text-white cursor-pointer"
+                          className="w-full sm:w-auto px-4 py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
                           style={{ backgroundColor: 'var(--bg-noir)' }}
                         >
                           Verify Pickup
@@ -798,16 +798,16 @@ function DeliveryPartnerApp() {
                             Confirm Cash Collected: ₹{ord.priceSnapshot.grandTotal}
                           </label>
                         )}
-                        <div className="flex gap-2">
+                        <div className="flex flex-col sm:flex-row gap-2">
                           <input
                             placeholder={ord.deliveryAddress?.contactlessDelivery ? 'Contactless drop (no OTP needed)' : 'Enter 4-digit Customer OTP *'}
                             value={otpInputs[`deliver_${ord._id}`] || ''}
                             onChange={(e) => setOtpInputs({ ...otpInputs, [`deliver_${ord._id}`]: e.target.value })}
-                            className="flex-1 px-3.5 py-2 rounded-full text-xs border"
+                            className="flex-1 px-3.5 py-2.5 rounded-full text-xs border"
                           />
                           <button
                             onClick={() => handleDeliver(ord)}
-                            className="px-4 py-2 rounded-full text-xs font-extrabold text-white cursor-pointer"
+                            className="w-full sm:w-auto px-4 py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
                             style={{ backgroundColor: 'var(--botanical)' }}
                           >
                             {ord.paymentMethod === 'COD' ? `Collect ₹${ord.priceSnapshot.grandTotal} & Deliver` : 'Complete Delivery'}

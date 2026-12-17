@@ -273,7 +273,7 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
             exit={{ y: 20, opacity: 0, scale: 0.96 }}
             transition={{ type: 'spring', damping: 24, stiffness: 320 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-[30px] overflow-hidden shadow-2xl border border-white/15 my-auto"
+            className="w-full max-w-md max-h-[92vh] overflow-y-auto rounded-[30px] shadow-2xl border border-white/15 my-auto"
             style={{ backgroundColor: 'var(--bg-card)' }}
           >
             <div className="relative p-6 pb-8 text-white" style={{ background: 'linear-gradient(135deg, var(--bg-noir) 0%, var(--bg-nav) 100%)' }}>
@@ -303,7 +303,7 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
             <form onSubmit={handleSubmit} className="p-6 -mt-4 rounded-t-[26px] space-y-3.5" style={{ backgroundColor: 'var(--bg-card)' }}>
               <div>
                 <div className="text-[11px] font-bold uppercase tracking-wider opacity-65 mb-1.5">Select Account Role</div>
-                <div className="grid grid-cols-4 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   {ROLE_OPTIONS.map((opt) => {
                     const Icon = opt.icon;
                     const active = selectedRole === opt.id;
@@ -470,12 +470,12 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
                     placeholder="Store / Brand Name"
                     className="w-full px-3 py-2 rounded-xl text-xs border bg-white"
                   />
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input
                       value={storeAddress}
                       onChange={(e) => setStoreAddress(e.target.value)}
                       placeholder="Shop / Street Address"
-                      className="px-3 py-2 rounded-xl text-xs border bg-white col-span-2"
+                      className="px-3 py-2 rounded-xl text-xs border bg-white sm:col-span-2"
                     />
                     <input
                       value={storeCity}
@@ -494,7 +494,7 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
                       value={storePincode}
                       onChange={(e) => setStorePincode(e.target.value.replace(/\D/g, ''))}
                       placeholder="6-Digit PIN Code"
-                      className="px-3 py-2 rounded-xl text-xs border bg-white col-span-2"
+                      className="px-3 py-2 rounded-xl text-xs border bg-white sm:col-span-2"
                     />
                   </div>
                 </div>
@@ -503,7 +503,7 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
               {mode === 'register' && selectedRole === 'DELIVERY_PARTNER' && (
                 <div className="p-3 rounded-2xl space-y-2 border" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
                   <div className="text-[11px] font-bold uppercase opacity-70">Rider Vehicle Setup (Optional)</div>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <select
                       value={vehicleType}
                       onChange={(e) => setVehicleType(e.target.value)}

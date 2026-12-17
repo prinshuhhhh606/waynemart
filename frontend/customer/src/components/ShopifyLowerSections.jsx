@@ -166,7 +166,7 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
               Every checkout validates live inventory atomically so stock never oversells, splits orders store-wise, verifies Razorpay HMAC signatures, and auto-dispatches the nearest rider.
             </p>
 
-            <div className="grid grid-cols-3 gap-3 pt-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
               {[
                 { num: '11m', label: 'Avg Express ETA' },
                 { num: '100%', label: 'Atomic Stock Lock' },

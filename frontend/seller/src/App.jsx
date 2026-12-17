@@ -896,7 +896,7 @@ function SellerConsole() {
                 <select value={authForm.storeCategory} onChange={(e) => setAuthForm({ ...authForm, storeCategory: e.target.value })} className="w-full px-3 py-2 rounded-xl text-xs border">
                   {['Multi-Category', ...ALL_CATEGORIES].map((c) => <option key={c}>{c}</option>)}
                 </select>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input required placeholder="Shop / Building No. *" value={authForm.shopNumber} onChange={(e) => setAuthForm({ ...authForm, shopNumber: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
                   <input required placeholder="Street *" value={authForm.street} onChange={(e) => setAuthForm({ ...authForm, street: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
                   <input required placeholder="Area / Locality *" value={authForm.area} onChange={(e) => setAuthForm({ ...authForm, area: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
@@ -952,31 +952,31 @@ function SellerConsole() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="sticky top-0 z-40 px-4 py-2.5 flex items-center justify-between gap-3 text-white shadow-lg" style={{ backgroundColor: 'var(--bg-nav)' }}>
-        <div className="flex items-center gap-3">
+      <header className="sticky top-0 z-40 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-white shadow-lg" style={{ backgroundColor: 'var(--bg-nav)' }}>
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             onClick={() => setMobileNavOpen((v) => !v)}
-            className="lg:hidden w-9 h-9 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
+            className="lg:hidden w-9 h-9 rounded-full bg-white/15 flex items-center justify-center cursor-pointer shrink-0"
           >
             {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
           <button
             onClick={() => setSidebarCollapsed((c) => !c)}
-            className="hidden lg:flex w-8 h-8 rounded-full bg-white/15 items-center justify-center cursor-pointer"
+            className="hidden lg:flex w-8 h-8 rounded-full bg-white/15 items-center justify-center cursor-pointer shrink-0"
             title="Toggle Sidebar"
           >
             {sidebarCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
           </button>
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center"><Store className="w-4 h-4" /></div>
-            <div>
-              <div className="font-editorial text-lg font-bold leading-none">WAYNEMART SELLER STUDIO</div>
-              <div className="text-[10px] opacity-75">{activeStore?.name || 'Store Onboarding'}</div>
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center shrink-0"><Store className="w-4 h-4" /></div>
+            <div className="min-w-0">
+              <div className="font-editorial text-base sm:text-lg font-bold leading-none truncate">WAYNEMART SELLER</div>
+              <div className="text-[10px] opacity-75 truncate">{activeStore?.name || 'Store Onboarding'}</div>
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
           {stores.length > 0 && (
             <select
               value={activeStoreId}
@@ -984,7 +984,7 @@ function SellerConsole() {
                 setActiveStoreId(e.target.value);
                 loadSellerData(e.target.value);
               }}
-              className="px-3 py-1 rounded-full text-xs font-bold text-black bg-white/95 outline-none"
+              className="max-w-[130px] sm:max-w-[220px] truncate px-2.5 sm:px-3 py-1 rounded-full text-xs font-bold text-black bg-white/95 outline-none"
             >
               {stores.map((s) => (
                 <option key={s._id} value={s._id}>{s.name} ({s.status})</option>
@@ -1050,7 +1050,7 @@ function SellerConsole() {
 
         {mobileNavOpen && (
           <div className="lg:hidden fixed inset-0 top-14 z-40 bg-black/45" onClick={() => setMobileNavOpen(false)}>
-            <div className="w-64 h-full p-4 space-y-1.5" style={{ backgroundColor: 'var(--bg-card)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="w-64 max-w-[82vw] h-full p-4 space-y-1.5 overflow-y-auto" style={{ backgroundColor: 'var(--bg-card)' }} onClick={(e) => e.stopPropagation()}>
               {navItems.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -1165,7 +1165,7 @@ function SellerConsole() {
                       Live Dispatch Map
                     </button>
                   </div>
-                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                     <button onClick={() => setTab('orders')} className="p-3 rounded-2xl text-left border cursor-pointer" style={{ backgroundColor: 'var(--bg-elevated)' }}>
                       <div className="font-bold">Incoming Orders</div>
                       <div className="opacity-70">{kpis.pendingOrders ?? 0} awaiting action</div>
@@ -1302,7 +1302,7 @@ function SellerConsole() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                 {[
                   { label: 'Active Pipeline', val: liveStats.activeDeliveries || 0 },
                   { label: '10KM Searching', val: liveStats.ridersSearching || 0 },
@@ -1454,7 +1454,7 @@ function SellerConsole() {
               </div>
 
               <div className="themed-card rounded-[24px] p-3.5 flex flex-wrap gap-2.5 items-center">
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-full border flex-1 min-w-[200px]">
+                <div className="flex items-center gap-2 px-3 py-1.5 rounded-full border flex-1 min-w-[160px] w-full sm:w-auto">
                   <Search className="w-3.5 h-3.5 opacity-60" />
                   <input
                     value={prodSearch}
@@ -1852,8 +1852,8 @@ function SellerConsole() {
                     <p className="text-[11px] opacity-75">
                       Changing an active store&apos;s address or GPS coordinates triggers Admin re-verification before going live again.
                     </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <input required placeholder="Store Name *" value={storeAddressForm.name} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, name: e.target.value })} className="col-span-2 px-3 py-2 rounded-xl text-xs border" />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input required placeholder="Store Name *" value={storeAddressForm.name} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, name: e.target.value })} className="sm:col-span-2 px-3 py-2 rounded-xl text-xs border" />
                       <input required placeholder="Owner Full Name *" value={storeAddressForm.ownerName} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, ownerName: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
                       <input required placeholder="Store Phone *" value={storeAddressForm.storePhone} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, storePhone: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
                       <input required placeholder="Shop / Building No. *" value={storeAddressForm.shopNumber} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, shopNumber: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
@@ -1891,14 +1891,14 @@ function SellerConsole() {
               <form onSubmit={handleRegisterStore} className="themed-card rounded-[28px] p-6 space-y-3 h-fit">
                 <h2 className="font-editorial text-2xl font-bold">Register New Store / Branch</h2>
                 <input required placeholder="Store / Brand Name *" value={storeReg.name} onChange={(e) => setStoreReg({ ...storeReg, name: e.target.value })} className="w-full px-4 py-2.5 rounded-xl text-xs border" />
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input required placeholder="Owner Full Name *" value={storeReg.ownerName} onChange={(e) => setStoreReg({ ...storeReg, ownerName: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
                   <input required placeholder="Store Phone *" value={storeReg.storePhone} onChange={(e) => setStoreReg({ ...storeReg, storePhone: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
                 </div>
                 <select value={storeReg.storeCategory} onChange={(e) => setStoreReg({ ...storeReg, storeCategory: e.target.value })} className="w-full px-4 py-2 rounded-xl text-xs border">
                   {['Multi-Category', ...ALL_CATEGORIES].map((c) => <option key={c}>{c}</option>)}
                 </select>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input required placeholder="Shop / Building No. *" value={storeReg.shopNumber} onChange={(e) => setStoreReg({ ...storeReg, shopNumber: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
                   <input required placeholder="Street *" value={storeReg.street} onChange={(e) => setStoreReg({ ...storeReg, street: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
                   <input required placeholder="Area / Locality *" value={storeReg.area} onChange={(e) => setStoreReg({ ...storeReg, area: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
@@ -1909,7 +1909,7 @@ function SellerConsole() {
                   <input placeholder="GST Number" value={storeReg.gstNumber} onChange={(e) => setStoreReg({ ...storeReg, gstNumber: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
                   <input placeholder="FSSAI License" value={storeReg.fssaiLicense} onChange={(e) => setStoreReg({ ...storeReg, fssaiLicense: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
                   <input placeholder="Bank Account Number" value={storeReg.accountNumber} onChange={(e) => setStoreReg({ ...storeReg, accountNumber: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
-                  <input placeholder="IFSC Code" value={storeReg.ifscCode} onChange={(e) => setStoreReg({ ...storeReg, ifscCode: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border col-span-2" />
+                  <input placeholder="IFSC Code" value={storeReg.ifscCode} onChange={(e) => setStoreReg({ ...storeReg, ifscCode: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border sm:col-span-2" />
                 </div>
                 <AddressMapPicker
                   heightClass="h-44"

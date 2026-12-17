@@ -131,7 +131,7 @@ export function FullscreenVideoHero({
         }}
       />
 
-      <div className="h-28 sm:h-32 shrink-0" />
+      <div className="h-24 sm:h-32 shrink-0" />
 
       <div className="relative z-10 max-w-7xl w-full mx-auto px-4 sm:px-8 py-6 grid lg:grid-cols-12 gap-8 items-center my-auto">
         <div className="lg:col-span-9 space-y-5">
@@ -148,7 +148,7 @@ export function FullscreenVideoHero({
           </div>
 
           <div>
-            <h1 className="text-5xl sm:text-6xl xl:text-[68px] font-extrabold tracking-tight leading-[1.03] drop-shadow-lg">
+            <h1 className="text-4xl sm:text-6xl xl:text-[68px] font-extrabold tracking-tight leading-[1.03] drop-shadow-lg">
               Be the next
               <span className="block h-[1.22em] overflow-hidden text-[#34d399] font-editorial italic font-bold">
                 <AnimatePresence mode="wait">

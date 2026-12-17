@@ -424,7 +424,7 @@ export function CartDrawer({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <input
                             required
                             placeholder="Full Name *"
@@ -481,7 +481,7 @@ export function CartDrawer({
                             className="px-3 py-1.5 rounded-xl text-xs border bg-white"
                           />
                         </div>
-                        <div className="grid grid-cols-2 gap-2 items-center">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
                           <input
                             required
                             maxLength={6}
@@ -728,7 +728,7 @@ export function CartDrawer({
                       <div className="text-[11px] font-bold uppercase tracking-wider opacity-70 mb-1.5 flex items-center gap-1.5">
                         <Bike className="w-3.5 h-3.5" /> Preferred Delivery Vehicle
                       </div>
-                      <div className="grid grid-cols-5 gap-1.5">
+                      <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
                         {[
                           { id: 'ANY', label: 'Fastest' },
                           { id: 'EV_SCOOTER', label: 'EV' },
@@ -753,7 +753,7 @@ export function CartDrawer({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-4 gap-1.5 pt-1">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1">
                       {[
                         { id: 'RAZORPAY', label: 'Razorpay', icon: ShieldCheck },
                         { id: 'UPI', label: 'UPI', icon: Wallet },

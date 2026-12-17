@@ -357,7 +357,7 @@ export function AccountHubView({
 
             {addrError && <div className="p-2.5 rounded-xl bg-red-100 text-red-800 text-xs font-semibold">{addrError}</div>}
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <input
                 required
                 placeholder="Full Name *"

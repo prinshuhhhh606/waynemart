@@ -37,8 +37,11 @@
   --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
 }
 
+html,
 body {
   margin: 0;
+  max-width: 100%;
+  overflow-x: hidden;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);

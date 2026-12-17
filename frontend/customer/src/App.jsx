@@ -491,9 +491,9 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
         >
           {portalBar}
         </div>
-        <div className="px-3 sm:px-6 pt-2.5">
+        <div className="px-2.5 sm:px-6 pt-2.5">
           <nav
-            className="max-w-[1440px] mx-auto rounded-full px-4 sm:px-5 py-2 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 xl:gap-4 shadow-2xl border transition-all duration-400"
+            className="max-w-[1440px] mx-auto rounded-full px-3 sm:px-5 py-2 flex items-center justify-between gap-1.5 sm:gap-2 xl:gap-4 shadow-2xl border transition-all duration-400"
             style={{
               backgroundColor: isTransparentOverHero
                 ? theme === 'mocha'
@@ -505,18 +505,18 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
               color: 'var(--text-on-nav)',
             }}
           >
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 min-w-0">
               <button
                 onClick={() => navigateTab('shop')}
-                className="w-9 h-9 rounded-full flex items-center justify-center font-editorial text-lg font-bold border border-white/30 shadow-inner cursor-pointer shrink-0"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center font-editorial text-base sm:text-lg font-bold border border-white/30 shadow-inner cursor-pointer shrink-0"
                 style={{ background: 'linear-gradient(135deg, #4e2f21 0%, #24140d 100%)', color: '#f3eae0' }}
                 title="WayneMart Home"
               >
                 W
               </button>
-              <button onClick={() => navigateTab('shop')} className="text-left whitespace-nowrap cursor-pointer">
-                <div className="font-editorial text-lg sm:text-xl font-bold tracking-wider leading-none">WAYNEMART</div>
-                <div className="text-[8px] opacity-75 tracking-[0.16em] uppercase mt-0.5">Quick Commerce Atelier</div>
+              <button onClick={() => navigateTab('shop')} className="text-left whitespace-nowrap cursor-pointer min-w-0">
+                <div className="font-editorial text-base sm:text-xl font-bold tracking-wider leading-none truncate">WAYNEMART</div>
+                <div className="hidden sm:block text-[8px] opacity-75 tracking-[0.16em] uppercase mt-0.5">Quick Commerce Atelier</div>
               </button>
             </div>
 
@@ -674,7 +674,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                   </button>
                   {notifOpen && (
                     <div
-                      className="absolute right-0 top-full mt-3 w-72 rounded-2xl p-3 shadow-2xl border z-50"
+                      className="absolute right-0 top-full mt-3 w-72 max-w-[calc(100vw-2rem)] rounded-2xl p-3 shadow-2xl border z-50"
                       style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                     >
                       <div className="text-xs font-extrabold mb-2 flex justify-between">
@@ -703,10 +703,11 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                   )}
                   <button
                     onClick={handleLogout}
-                    className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                    className="px-2.5 sm:px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                     title="Logout"
                   >
-                    <LogOut className="w-3.5 h-3.5" /> Logout
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Logout</span>
                   </button>
                 </div>
               ) : (
@@ -736,18 +737,28 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
 
           {mobileMenuOpen && (
             <div
-              className="lg:hidden max-w-md mx-auto mt-2 rounded-3xl p-4 shadow-2xl border space-y-2"
+              className="lg:hidden max-w-md mx-auto mt-2 rounded-3xl p-4 shadow-2xl border space-y-3 max-h-[75vh] overflow-y-auto"
               style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
             >
-              <div className="flex items-center gap-2 bg-black/5 rounded-full px-3 py-2">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  navigateTab('shop');
+                  setTimeout(() => document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' }), 60);
+                }}
+                className="flex items-center gap-2 bg-black/5 rounded-full px-3 py-2"
+              >
                 <Search className="w-3.5 h-3.5 opacity-60" />
                 <input
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search products..."
-                  className="bg-transparent text-xs outline-none flex-1"
+                  className="bg-transparent text-xs outline-none flex-1 min-w-0"
                 />
-              </div>
+                <button type="submit" className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-black/10 cursor-pointer">
+                  Go
+                </button>
+              </form>
               <div className="grid grid-cols-2 gap-2">
                 {['shop', 'orders', 'wishlist', 'account'].map((t) => (
                   <button
@@ -767,6 +778,36 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                   </button>
                 ))}
               </div>
+              {categories.length > 0 && (
+                <div className="pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="text-[10px] font-bold uppercase opacity-60 mb-1.5">Browse Aisles</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      onClick={() => {
+                        setActiveCategory('ALL');
+                        navigateTab('shop');
+                        setTimeout(() => document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' }), 60);
+                      }}
+                      className="px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer"
+                    >
+                      All
+                    </button>
+                    {categories.map((cat) => (
+                      <button
+                        key={cat.id}
+                        onClick={() => {
+                          setActiveCategory(cat.id);
+                          navigateTab('shop');
+                          setTimeout(() => document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' }), 60);
+                        }}
+                        className="px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer"
+                      >
+                        {cat.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -856,7 +897,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
                   {wishlistProducts.map((product) => (
                     <div key={product._id} className="themed-card rounded-[26px] overflow-hidden flex flex-col justify-between">
                       <div className="relative cursor-pointer" onClick={() => setDetailProductId(product._id)}>
@@ -1170,9 +1211,9 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                 </div>
 
                 {loadingProducts ? (
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
                     {[1, 2, 3, 4].map((i) => (
-                      <div key={i} className="themed-card rounded-[26px] h-72 animate-pulse" />
+                      <div key={i} className="themed-card rounded-[24px] sm:rounded-[26px] h-72 animate-pulse" />
                     ))}
                   </div>
                 ) : products.length === 0 ? (
@@ -1182,7 +1223,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                     <p className="text-xs opacity-70 mt-1">Try clearing filters or searching another keyword.</p>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
                     {products.map((product, index) => {
                       const wished = user?.wishlist?.includes(product._id) || false;
                       const added = justAddedMap[product._id];
@@ -1193,7 +1234,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                           animate={{ opacity: 1, y: 0 }}
                           transition={{ delay: Math.min(index * 0.03, 0.3) }}
                           whileHover={{ y: -4 }}
-                          className="themed-card rounded-[28px] overflow-hidden flex flex-col justify-between group"
+                          className="themed-card rounded-[24px] sm:rounded-[28px] overflow-hidden flex flex-col justify-between group min-w-0"
                         >
                           <div className="relative cursor-pointer" onClick={() => setDetailProductId(product._id)}>
                             <img
@@ -1202,7 +1243,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                                 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80'
                               }
                               alt={product.name}
-                              className="w-full h-44 object-cover group-hover:scale-105 transition-transform duration-500"
+                              className="w-full h-36 sm:h-44 object-cover group-hover:scale-105 transition-transform duration-500"
                             />
                             <div className="absolute inset-x-2.5 top-2.5 flex items-center justify-between">
                               {product.discountPercent > 0 ? (
@@ -1235,18 +1276,18 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                             </span>
                           </div>
 
-                          <div className="p-4 flex-1 flex flex-col justify-between">
-                            <div onClick={() => setDetailProductId(product._id)} className="cursor-pointer">
+                          <div className="p-3 sm:p-4 flex-1 flex flex-col justify-between min-w-0">
+                            <div onClick={() => setDetailProductId(product._id)} className="cursor-pointer min-w-0">
                               <div className="text-[10px] font-bold uppercase tracking-wider opacity-60 truncate">
                                 {product.store?.name || product.brand}
                               </div>
-                              <h3 className="font-bold text-sm mt-0.5 line-clamp-2 leading-snug">{product.name}</h3>
+                              <h3 className="font-bold text-xs sm:text-sm mt-0.5 line-clamp-2 leading-snug">{product.name}</h3>
                               <p className="text-[11px] opacity-70 mt-1">{product.unitLabel}</p>
                             </div>
 
-                            <div className="flex items-center justify-between mt-3 pt-2.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                              <div>
-                                <span className="font-extrabold text-base">₹{product.sellingPrice}</span>
+                            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mt-3 pt-2.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                              <div className="whitespace-nowrap">
+                                <span className="font-extrabold text-sm sm:text-base">₹{product.sellingPrice}</span>
                                 {product.mrp > product.sellingPrice && (
                                   <span className="text-[11px] line-through opacity-50 ml-1.5">₹{product.mrp}</span>
                                 )}
@@ -1256,7 +1297,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                                 whileTap={{ scale: 0.94 }}
                                 disabled={product.availableStock <= 0 || pendingActionMap[`cart:${product._id}`]}
                                 onClick={() => handleAddToCart(product._id, '', product)}
-                                className="px-3.5 py-2 rounded-full text-xs font-extrabold text-white inline-flex items-center gap-1.5 shadow-md cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                                className="w-full sm:w-auto px-3 sm:px-3.5 py-2 rounded-full text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5 shadow-md cursor-pointer disabled:opacity-40 whitespace-nowrap"
                                 style={{ backgroundColor: added ? 'var(--botanical)' : 'var(--bg-noir)' }}
                                 title="Add to cart"
                               >

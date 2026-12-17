@@ -87,7 +87,7 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
             animate={{ y: 0, opacity: 1, scale: 1 }}
             exit={{ y: 20, opacity: 0, scale: 0.97 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-3xl rounded-[32px] overflow-hidden shadow-2xl border border-white/15 my-auto"
+            className="w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-[32px] shadow-2xl border border-white/15 my-auto"
             style={{ backgroundColor: 'var(--bg-card)' }}
           >
             {loading ? (
@@ -164,7 +164,7 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
                   )}
                 </div>
 
-                <div className="p-6 flex flex-col justify-between max-h-[82vh] overflow-y-auto">
+                <div className="p-5 sm:p-6 flex flex-col justify-between md:max-h-[82vh] md:overflow-y-auto">
                   <div>
                     <div className="flex items-center justify-between text-xs mb-2" style={{ color: 'var(--text-muted)' }}>
                       <span className="inline-flex items-center gap-1 font-semibold">

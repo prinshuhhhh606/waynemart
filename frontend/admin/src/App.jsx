@@ -517,19 +517,19 @@ function AdminCommandCenter() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="sticky top-0 z-40 px-4 py-2.5 flex items-center justify-between gap-3 text-white shadow-lg" style={{ backgroundColor: 'var(--bg-nav)' }}>
-        <div className="flex items-center gap-3">
-          <button onClick={() => setMobileNavOpen((v) => !v)} className="lg:hidden w-9 h-9 rounded-full bg-white/15 flex items-center justify-center cursor-pointer">
+      <header className="sticky top-0 z-40 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-white shadow-lg" style={{ backgroundColor: 'var(--bg-nav)' }}>
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          <button onClick={() => setMobileNavOpen((v) => !v)} className="lg:hidden w-9 h-9 rounded-full bg-white/15 flex items-center justify-center cursor-pointer shrink-0">
             {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
-          <button onClick={() => setSidebarCollapsed((c) => !c)} className="hidden lg:flex w-8 h-8 rounded-full bg-white/15 items-center justify-center cursor-pointer">
+          <button onClick={() => setSidebarCollapsed((c) => !c)} className="hidden lg:flex w-8 h-8 rounded-full bg-white/15 items-center justify-center cursor-pointer shrink-0">
             {sidebarCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
           </button>
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center"><ShieldCheck className="w-4 h-4" /></div>
-            <div>
-              <div className="font-editorial text-lg font-bold leading-none">WAYNEMART COMMAND</div>
-              <div className="text-[10px] opacity-75">{user.role} • {config?.dispatchRadiusKm ?? 10} KM Auto-Dispatch</div>
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center shrink-0"><ShieldCheck className="w-4 h-4" /></div>
+            <div className="min-w-0">
+              <div className="font-editorial text-base sm:text-lg font-bold leading-none truncate">WAYNEMART COMMAND</div>
+              <div className="hidden sm:block text-[10px] opacity-75 truncate">{user.role} • {config?.dispatchRadiusKm ?? 10} KM Auto-Dispatch</div>
             </div>
           </div>
         </div>
@@ -592,7 +592,7 @@ function AdminCommandCenter() {
 
         {mobileNavOpen && (
           <div className="lg:hidden fixed inset-0 top-14 z-40 bg-black/45" onClick={() => setMobileNavOpen(false)}>
-            <div className="w-64 h-full p-4 space-y-1.5" style={{ backgroundColor: 'var(--bg-card)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="w-64 max-w-[82vw] h-full p-4 space-y-1.5 overflow-y-auto" style={{ backgroundColor: 'var(--bg-card)' }} onClick={(e) => e.stopPropagation()}>
               {navItems.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -998,8 +998,8 @@ function AdminCommandCenter() {
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-editorial text-3xl font-bold">Platform Orders Monitor</h2>
-                <div className="flex gap-2">
-                  <input value={orderSearch} onChange={(e) => setOrderSearch(e.target.value)} placeholder="Search Order #" className="px-4 py-2 rounded-full text-xs border bg-white" />
+                <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+                  <input value={orderSearch} onChange={(e) => setOrderSearch(e.target.value)} placeholder="Search Order #" className="flex-1 sm:flex-none px-4 py-2 rounded-full text-xs border bg-white min-w-0" />
                   <button onClick={loadAll} className="px-4 py-2 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>
                     Search
                   </button>
@@ -1036,8 +1036,8 @@ function AdminCommandCenter() {
                 {(dispatchData.unassignedOrders || []).map((o) => (
                   <div key={o._id} className="p-3 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-xs" style={{ backgroundColor: 'var(--bg-elevated)' }}>
                     <span><strong>#{o.orderNumber}</strong> • {o.store?.name} • {o.dispatchStatus}</span>
-                    <div className="flex items-center gap-2">
-                      <select value={manualAssignPartner[o._id] || ''} onChange={(e) => setManualAssignPartner({ ...manualAssignPartner, [o._id]: e.target.value })} className="px-3 py-1.5 rounded-full border bg-white text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select value={manualAssignPartner[o._id] || ''} onChange={(e) => setManualAssignPartner({ ...manualAssignPartner, [o._id]: e.target.value })} className="max-w-full px-3 py-1.5 rounded-full border bg-white text-xs">
                         <option value="">Select Rider...</option>
                         {(dispatchData.activePartners || []).map((p) => (
                           <option key={p._id} value={p._id}>{p.fullName} ({p.isOnline ? 'Online' : 'Offline'})</option>
