@@ -5,6 +5,7 @@ const CityZone = require('../models/CityZone');
 const PlatformConfig = require('../models/PlatformConfig');
 const { sendSuccess, sendError } = require('../views/apiResponseView');
 const { haversineDistanceKm } = require('../services/pricingService');
+const { PUBLIC_PRODUCT_FILTER, isProductPubliclyVisible, getActiveStoreIds } = require('../services/productVisibilityService');
 const { cacheGet, cacheSet } = require('../config/redis');
 
 const QUICK_CATEGORIES = [
@@ -99,11 +100,18 @@ async function getProducts(req, res, next) {
       limit = 24,
     } = req.query;
 
-    const filter = { isAvailable: true, approvalStatus: 'APPROVED' };
+    const filter = { ...PUBLIC_PRODUCT_FILTER };
     if (storeId) {
+      const storeActive = await Store.exists({ _id: storeId, status: 'ACTIVE', isPaused: false });
+      if (!storeActive) {
+        return sendSuccess(res, {
+          data: [],
+          meta: { total: 0, page: Number(page), limit: Number(limit), totalPages: 0 },
+        });
+      }
       filter.store = storeId;
     } else {
-      const activeStoreIds = await Store.find({ status: 'ACTIVE', isPaused: false }).distinct('_id');
+      const activeStoreIds = await getActiveStoreIds();
       filter.store = { $in: activeStoreIds };
     }
     if (category && category !== 'ALL') filter.category = category;
@@ -171,33 +179,41 @@ async function getProducts(req, res, next) {
 
 async function getProductDetails(req, res, next) {
   try {
-    const product = await Product.findByIdAndUpdate(
-      req.params.id,
-      { $inc: { viewsCount: 1 } },
-      { new: true }
-    )
-      .populate('store', 'name slug address deliveryTimeMinutes prepTimeMinutes ratingAverage isPaused minOrderValue')
-      .populate('frequentlyBoughtWith', 'name images sellingPrice mrp unitLabel availableStock store');
+    const product = await Product.findById(req.params.id)
+      .populate('store', 'name slug address deliveryTimeMinutes prepTimeMinutes ratingAverage isPaused status minOrderValue')
+      .populate('frequentlyBoughtWith', 'name images sellingPrice mrp unitLabel availableStock store approvalStatus publicationStatus isPublished isAvailable');
 
-    if (!product) {
-      return sendError(res, { status: 404, message: 'Product not found', code: 'PRODUCT_NOT_FOUND' });
+    if (!isProductPubliclyVisible(product, product?.store)) {
+      return sendError(res, { status: 404, message: 'Product is not available or pending Admin approval', code: 'PRODUCT_NOT_FOUND' });
     }
+
+    await Product.updateOne({ _id: product._id }, { $inc: { viewsCount: 1 } });
+    product.viewsCount = (product.viewsCount || 0) + 1;
+
+    const activeStoreIds = await getActiveStoreIds();
+    const publicFrequentlyBought = (product.frequentlyBoughtWith || []).filter((item) =>
+      isProductPubliclyVisible(item)
+    );
+    product.frequentlyBoughtWith = publicFrequentlyBought;
 
     const [reviews, recommendations, sameProductOtherSellers] = await Promise.all([
       Review.find({ product: product._id }).populate('customer', 'name').sort({ createdAt: -1 }).limit(10),
       Product.find({
         category: product.category,
         _id: { $ne: product._id },
-        isAvailable: true,
+        store: { $in: activeStoreIds },
+        ...PUBLIC_PRODUCT_FILTER,
         availableStock: { $gt: 0 },
       })
         .populate('store', 'name deliveryTimeMinutes')
         .limit(6),
       product.globalProduct
-        ? Product.find({ globalProduct: product.globalProduct, _id: { $ne: product._id }, isAvailable: true }).populate(
-            'store',
-            'name deliveryTimeMinutes'
-          )
+        ? Product.find({
+            globalProduct: product.globalProduct,
+            _id: { $ne: product._id },
+            store: { $in: activeStoreIds },
+            ...PUBLIC_PRODUCT_FILTER,
+          }).populate('store', 'name deliveryTimeMinutes')
         : [],
     ]);
 

@@ -1417,15 +1417,54 @@
           }
         },
         {
-          "name": "List Store Products for Moderation",
+          "name": "List Store Products for Moderation & Dashboard Counts",
           "request": {
             "method": "GET",
             "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
-            "url": "{{baseUrl}}/admin/products?status=PENDING_APPROVAL"
+            "url": "{{baseUrl}}/admin/products?approvalStatus=PENDING"
           }
         },
         {
-          "name": "Approve / Reject / Suspend Product Listing",
+          "name": "Get Product Approval & Moderation History",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/products/history"
+          }
+        },
+        {
+          "name": "Get Admin Complete Product Review Details",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/products/{{productId}}"
+          }
+        },
+        {
+          "name": "Approve & Publish Product (Atomic Admin)",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/products/{{productId}}/approve"
+          }
+        },
+        {
+          "name": "Reject Product with Mandatory Reason (Atomic Admin)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Image does not match product packaging or MRP is missing.\"\n}"
+            },
+            "url": "{{baseUrl}}/admin/products/{{productId}}/reject"
+          }
+        },
+        {
+          "name": "Moderate Product (Approve / Reject / Suspend)",
           "request": {
             "method": "PATCH",
             "header": [

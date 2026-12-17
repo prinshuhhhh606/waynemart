@@ -72,11 +72,32 @@ const productSchema = new mongoose.Schema(
     isOutOfStock: { type: Boolean, default: false },
     approvalStatus: {
       type: String,
-      enum: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'PAUSED', 'SUSPENDED'],
-      default: 'APPROVED',
+      enum: ['DRAFT', 'PENDING', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'PAUSED', 'SUSPENDED'],
+      default: 'PENDING',
       index: true,
     },
+    publicationStatus: {
+      type: String,
+      enum: ['UNPUBLISHED', 'PUBLISHED'],
+      default: 'UNPUBLISHED',
+      index: true,
+    },
+    isPublished: { type: Boolean, default: false, index: true },
+    submittedAt: { type: Date, default: null },
+    approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    approvedAt: { type: Date, default: null },
+    rejectedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    rejectedAt: { type: Date, default: null },
     moderationReason: { type: String, default: '' },
+    moderationHistory: [
+      {
+        status: { type: String, required: true },
+        reason: { type: String, default: '' },
+        actor: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        actorRole: { type: String, default: '' },
+        at: { type: Date, default: Date.now },
+      },
+    ],
     pickupLocation: {
       state: { type: String, default: 'Karnataka' },
       city: { type: String, default: 'Bengaluru' },
@@ -105,6 +126,7 @@ const productSchema = new mongoose.Schema(
 
 productSchema.index({ store: 1, sku: 1 }, { unique: true });
 productSchema.index({ store: 1, category: 1, isAvailable: 1 });
+productSchema.index({ approvalStatus: 1, publicationStatus: 1, isPublished: 1, isAvailable: 1 });
 productSchema.index({ name: 'text', description: 'text', brand: 'text', tags: 'text' });
 
 productSchema.pre('save', function syncDerivedFields(next) {

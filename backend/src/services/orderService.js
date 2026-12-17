@@ -12,6 +12,7 @@ const { reserveStockAtomic, restoreStockAtomic } = require('./inventoryService')
 const { createGatewayOrder, captureOrderPayment, processOrderRefund, createLedgerEntry } = require('./paymentService');
 const { sendNotification } = require('./notificationService');
 const { emitDomainEvent } = require('./auditService');
+const { isProductPubliclyVisible } = require('./productVisibilityService');
 
 function generateOtp() {
   return String(crypto.randomInt(1000, 9999));
@@ -119,8 +120,8 @@ async function checkoutMultiStoreCart({
       const itemsWithProducts = [];
       for (const ci of groupItems) {
         const product = await Product.findOne({ _id: ci.product, store: store._id }).session(session);
-        if (!product || !product.isAvailable) {
-          const err = new Error(`Product ${product?.name || ci.product} is unavailable`);
+        if (!isProductPubliclyVisible(product, store)) {
+          const err = new Error(`Product ${product?.name || ci.product} is unavailable or pending approval`);
           err.status = 409;
           throw err;
         }

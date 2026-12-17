@@ -9,6 +9,7 @@ const { renderOrderInvoiceHtml } = require('../views/invoiceView');
 const { checkoutMultiStoreCart, cancelOrderOrItems, generateOtp, hashOtp } = require('../services/orderService');
 const { getOrderTrackingSnapshot } = require('../services/trackingService');
 const { sendNotification } = require('../services/notificationService');
+const { isProductPubliclyVisible } = require('../services/productVisibilityService');
 
 async function checkout(req, res, next) {
   try {
@@ -114,8 +115,8 @@ async function reorder(req, res, next) {
     const skipped = [];
 
     for (const item of order.items) {
-      const product = await Product.findById(item.product);
-      if (!product || !product.isAvailable || product.availableStock < 1) {
+      const product = await Product.findById(item.product).populate('store', 'status isPaused');
+      if (!isProductPubliclyVisible(product, product?.store) || product.availableStock < 1) {
         skipped.push(item.name);
         continue;
       }

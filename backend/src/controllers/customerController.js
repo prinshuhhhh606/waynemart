@@ -5,6 +5,7 @@ const Membership = require('../models/Membership');
 const QuickOrder = require('../models/QuickOrder');
 const { sendSuccess, sendError, presentUser } = require('../views/apiResponseView');
 const { createLedgerEntry } = require('../services/paymentService');
+const { PUBLIC_PRODUCT_FILTER, isProductPubliclyVisible, getActiveStoreIds } = require('../services/productVisibilityService');
 
 async function addAddress(req, res, next) {
   try {
@@ -59,10 +60,19 @@ async function toggleWishlist(req, res, next) {
     if (exists) {
       user.wishlist = user.wishlist.filter((id) => String(id) !== productId);
     } else {
+      const targetProd = await Product.findById(productId).populate('store', 'status isPaused');
+      if (!isProductPubliclyVisible(targetProd, targetProd?.store)) {
+        return sendError(res, { status: 404, message: 'Product not available for wishlist', code: 'PRODUCT_UNAVAILABLE' });
+      }
       user.wishlist.push(productId);
     }
     await user.save();
-    const populated = await Product.find({ _id: { $in: user.wishlist } }).populate('store', 'name slug');
+    const activeStoreIds = await getActiveStoreIds();
+    const populated = await Product.find({
+      _id: { $in: user.wishlist },
+      store: { $in: activeStoreIds },
+      ...PUBLIC_PRODUCT_FILTER,
+    }).populate('store', 'name slug');
     return sendSuccess(res, {
       message: exists ? 'Removed from wishlist' : 'Added to wishlist',
       data: { wishlistIds: user.wishlist, products: populated },
@@ -76,9 +86,10 @@ async function getWishlist(req, res, next) {
   try {
     const user = await User.findById(req.user._id).populate({
       path: 'wishlist',
-      populate: { path: 'store', select: 'name deliveryTimeMinutes status' },
+      populate: { path: 'store', select: 'name deliveryTimeMinutes status isPaused' },
     });
-    return sendSuccess(res, { data: user.wishlist || [] });
+    const visibleWishlist = (user.wishlist || []).filter((p) => isProductPubliclyVisible(p, p?.store));
+    return sendSuccess(res, { data: visibleWishlist });
   } catch (err) {
     return next(err);
   }
@@ -191,14 +202,25 @@ async function subscribeMembership(req, res, next) {
 
 async function getRecommendations(req, res, next) {
   try {
+    const activeStoreIds = await getActiveStoreIds();
     const pastOrders = await QuickOrder.find({ customer: req.user._id }).sort({ createdAt: -1 }).limit(10).lean();
     const purchasedIds = pastOrders.flatMap((o) => o.items.map((i) => i.product));
 
     const [frequentlyPurchased, trending] = await Promise.all([
       purchasedIds.length
-        ? Product.find({ _id: { $in: purchasedIds }, isAvailable: true }).populate('store', 'name deliveryTimeMinutes').limit(8)
+        ? Product.find({
+            _id: { $in: purchasedIds },
+            store: { $in: activeStoreIds },
+            ...PUBLIC_PRODUCT_FILTER,
+          })
+            .populate('store', 'name deliveryTimeMinutes')
+            .limit(8)
         : [],
-      Product.find({ isAvailable: true, isOutOfStock: false })
+      Product.find({
+        store: { $in: activeStoreIds },
+        ...PUBLIC_PRODUCT_FILTER,
+        isOutOfStock: false,
+      })
         .sort({ totalSold: -1, ratingAverage: -1 })
         .populate('store', 'name deliveryTimeMinutes')
         .limit(12),

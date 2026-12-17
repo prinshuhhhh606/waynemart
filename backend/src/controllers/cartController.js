@@ -3,6 +3,7 @@ const Product = require('../models/Product');
 const Store = require('../models/Store');
 const { sendSuccess, sendError } = require('../views/apiResponseView');
 const { calculateStoreOrderPricing } = require('../services/pricingService');
+const { isProductPubliclyVisible } = require('../services/productVisibilityService');
 
 async function buildEnrichedCart(user, lat, lng) {
   let cart = await Cart.findOne({ user: user._id });
@@ -31,12 +32,12 @@ async function buildEnrichedCart(user, lat, lng) {
 
   for (const [storeId, items] of storeGroupsMap.entries()) {
     const store = await Store.findById(storeId).lean();
-    if (!store) continue;
+    if (!store || store.status !== 'ACTIVE' || store.isPaused) continue;
 
     const validItems = [];
     for (const ci of items) {
       const product = await Product.findById(ci.product).lean();
-      if (!product) continue;
+      if (!isProductPubliclyVisible(product, store)) continue;
       validItems.push({ cartItem: ci, product, quantity: ci.quantity, variantLabel: ci.variantLabel });
       totalItemsCount += ci.quantity;
     }
@@ -115,8 +116,8 @@ async function getCart(req, res, next) {
 async function addToCart(req, res, next) {
   try {
     const { productId, quantity = 1, variantLabel = '', allowSubstitution = true } = req.body;
-    const product = await Product.findById(productId);
-    if (!product || !product.isAvailable) {
+    const product = await Product.findById(productId).populate('store', 'status isPaused');
+    if (!isProductPubliclyVisible(product, product?.store)) {
       return sendError(res, { status: 404, message: 'Product not available', code: 'PRODUCT_UNAVAILABLE' });
     }
     if (product.availableStock < quantity) {
@@ -181,8 +182,8 @@ async function updateCartItemQuantity(req, res, next) {
     if (Number(quantity) <= 0) {
       cart.items.splice(idx, 1);
     } else {
-      const product = await Product.findById(productId);
-      if (!product || product.availableStock < Number(quantity)) {
+      const product = await Product.findById(productId).populate('store', 'status isPaused');
+      if (!isProductPubliclyVisible(product, product?.store) || product.availableStock < Number(quantity)) {
         return sendError(res, {
           status: 409,
           message: `Only ${product?.availableStock || 0} available in stock`,

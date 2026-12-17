@@ -27,6 +27,14 @@ async function ensureDefaultAdminRoles() {
       isPhoneVerified: true,
     });
   }
+  await Product.updateMany(
+    { approvalStatus: 'APPROVED', isPublished: { $ne: true } },
+    { $set: { publicationStatus: 'PUBLISHED', isPublished: true } }
+  );
+  await PlatformConfig.findOneAndUpdate(
+    { key: 'GLOBAL' },
+    { $set: { requireProductApproval: true } }
+  );
 }
 
 async function seedIfEmpty({ forceReset = false } = {}) {
@@ -62,6 +70,7 @@ async function seedIfEmpty({ forceReset = false } = {}) {
     handlingFee: 5,
     baseDeliveryFee: 29,
     freeDeliveryThreshold: 499,
+    requireProductApproval: true,
   });
 
   const [blrInd, blrKor] = await CityZone.create([
@@ -587,9 +596,26 @@ async function seedIfEmpty({ forceReset = false } = {}) {
     }))
   );
 
+  const nowTs = new Date();
   const products = await Product.create(
     catalogInputs.map((item, idx) => ({
       ...item,
+      approvalStatus: 'APPROVED',
+      publicationStatus: 'PUBLISHED',
+      isPublished: true,
+      isAvailable: true,
+      submittedAt: nowTs,
+      approvedBy: adminUser._id,
+      approvedAt: nowTs,
+      moderationHistory: [
+        {
+          status: 'APPROVED',
+          reason: 'Verified catalog seed item',
+          actor: adminUser._id,
+          actorRole: 'SUPER_ADMIN',
+          at: nowTs,
+        },
+      ],
       globalProduct: globalProducts[idx]?.['_id'] || null,
     }))
   );
@@ -791,6 +817,9 @@ async function seedIfEmpty({ forceReset = false } = {}) {
 }
 
 if (require.main === module) {
+  if (process.platform === 'win32') {
+    require('node:dns').setServers(['8.8.8.8', '8.8.4.4']);
+  }
   connectDB()
     .then(() => seedIfEmpty({ forceReset: process.argv.includes('--reset') }))
     .then((res) => {

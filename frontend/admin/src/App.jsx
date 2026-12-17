@@ -77,7 +77,12 @@ function AdminCommandCenter() {
   const [sellerStatusFilter, setSellerStatusFilter] = useState('ALL');
 
   const [productsList, setProductsList] = useState([]);
+  const [productCounts, setProductCounts] = useState({ pending: 0, approved: 0, rejected: 0, published: 0, total: 0 });
   const [productStatusFilter, setProductStatusFilter] = useState('ALL');
+  const [productCategoryFilter, setProductCategoryFilter] = useState('ALL');
+  const [productStoreFilter, setProductStoreFilter] = useState('ALL');
+  const [productSearch, setProductSearch] = useState('');
+  const [productHistory, setProductHistory] = useState({ auditEntries: [], recentProducts: [] });
   const [previewProduct, setPreviewProduct] = useState(null);
   const [rejectProductTarget, setRejectProductTarget] = useState(null);
   const [rejectProductReason, setRejectProductReason] = useState('');
@@ -139,11 +144,17 @@ function AdminCommandCenter() {
 
   const loadAll = async (activeUser = user) => {
     try {
+      const prodParams = new URLSearchParams();
+      if (productStatusFilter && productStatusFilter !== 'ALL') prodParams.set('approvalStatus', productStatusFilter);
+      if (productCategoryFilter && productCategoryFilter !== 'ALL') prodParams.set('category', productCategoryFilter);
+      if (productStoreFilter && productStoreFilter !== 'ALL') prodParams.set('storeId', productStoreFilter);
+      if (productSearch.trim()) prodParams.set('search', productSearch.trim());
+
       const results = await Promise.allSettled([
         api.get('/admin/overview'),
         api.get(`/admin/users?role=${userRoleFilter}${userSearch ? `&search=${encodeURIComponent(userSearch)}` : ''}`),
         api.get('/admin/sellers'),
-        api.get(`/admin/products?approvalStatus=${productStatusFilter}`),
+        api.get(`/admin/products?${prodParams.toString()}`),
         api.get('/admin/delivery-partners'),
         api.get(`/admin/orders${orderSearch ? `?search=${encodeURIComponent(orderSearch)}` : ''}`),
         api.get('/dispatch/monitor'),
@@ -153,12 +164,16 @@ function AdminCommandCenter() {
         api.get('/admin/coupons'),
         api.get('/admin/config'),
         api.get('/support/tickets'),
+        api.get('/admin/products/history'),
       ]);
       const val = (idx, fallback) => (results[idx].status === 'fulfilled' ? results[idx].value.data.data : fallback);
       setOverview(val(0, null));
       setUsersList(val(1, []));
       setSellers(val(2, []));
       setProductsList(val(3, []));
+      if (results[3].status === 'fulfilled' && results[3].value.data.meta?.counts) {
+        setProductCounts(results[3].value.data.meta.counts);
+      }
       setPartners(val(4, []));
       setOrders(val(5, []));
       setDispatchData(val(6, null));
@@ -168,6 +183,7 @@ function AdminCommandCenter() {
       setCoupons(val(10, []));
       setConfig(val(11, null));
       setTickets(val(12, []));
+      if (results[13].status === 'fulfilled') setProductHistory(results[13].value.data.data || { auditEntries: [], recentProducts: [] });
 
       if ((activeUser || user)?.role === 'SUPER_ADMIN') {
         const [audRes, staffRes] = await Promise.allSettled([
@@ -219,7 +235,7 @@ function AdminCommandCenter() {
 
   useEffect(() => {
     if (user) loadAll();
-  }, [userRoleFilter, productStatusFilter]);
+  }, [userRoleFilter, productStatusFilter, productCategoryFilter, productStoreFilter]);
 
   useEffect(() => {
     if (!user) return;
@@ -296,12 +312,30 @@ function AdminCommandCenter() {
     await loadAll();
   };
 
+  const openProductReview = async (prod) => {
+    setPreviewProduct(prod);
+    try {
+      const res = await api.get(`/admin/products/${prod._id}`);
+      if (res.data?.data) setPreviewProduct(res.data.data);
+    } catch {
+      // fallback to list snapshot
+    }
+  };
+
   const moderateProductAction = async (productId, approvalStatus, moderationReason = '') => {
     try {
-      await api.patch(`/admin/products/${productId}/moderation`, { approvalStatus, moderationReason });
-      notify(`Product listing marked ${approvalStatus}`);
+      let res;
+      if (approvalStatus === 'APPROVED') {
+        res = await api.patch(`/admin/products/${productId}/approve`);
+      } else if (approvalStatus === 'REJECTED') {
+        res = await api.patch(`/admin/products/${productId}/reject`, { reason: moderationReason });
+      } else {
+        res = await api.patch(`/admin/products/${productId}/moderation`, { approvalStatus, moderationReason });
+      }
+      notify(res.data?.message || `Product listing marked ${approvalStatus}`);
       setRejectProductTarget(null);
       setRejectProductReason('');
+      if (previewProduct?._id === productId) setPreviewProduct(null);
       await loadAll();
     } catch (err) {
       notify(err?.response?.data?.message || 'Moderation failed');
@@ -470,7 +504,7 @@ function AdminCommandCenter() {
     { id: 'overview', label: 'Executive BI', icon: BarChart3 },
     { id: 'users', label: 'Users & Staff', icon: Users },
     { id: 'sellers', label: 'Seller Approvals', icon: Store, badge: sellers.filter((s) => s.status === 'PENDING_APPROVAL').length || undefined },
-    { id: 'products', label: 'Product Moderation', icon: PackageCheck, badge: productsList.filter((p) => p.approvalStatus === 'PENDING_APPROVAL').length || undefined },
+    { id: 'products', label: 'Product Moderation', icon: PackageCheck, badge: productCounts.pending || productsList.filter((p) => ['PENDING', 'PENDING_APPROVAL'].includes(p.approvalStatus)).length || undefined },
     { id: 'orders', label: 'Orders Control', icon: ClipboardList },
     { id: 'dispatch', label: '10KM Dispatch', icon: Radio, badge: dispatchData?.unassignedOrders?.length || undefined },
     { id: 'delivery', label: 'Delivery Fleet', icon: Bike },
@@ -786,51 +820,131 @@ function AdminCommandCenter() {
           )}
 
           {tab === 'products' && (
-            <div className="space-y-4">
+            <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-editorial text-3xl font-bold">Product Approvals & Moderation ({productsList.length})</h2>
-                <select value={productStatusFilter} onChange={(e) => setProductStatusFilter(e.target.value)} className="px-3.5 py-2 rounded-full text-xs font-bold border bg-white">
+                <div>
+                  <h2 className="font-editorial text-3xl font-bold">Product Approval &amp; Publishing Control</h2>
+                  <p className="text-xs opacity-70">Review seller submissions before they publish to WayneMart Customer Storefront</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5">
+                {[
+                  { label: 'Pending Approval', val: productCounts.pending, bg: 'bg-amber-100 text-amber-950' },
+                  { label: 'Approved Products', val: productCounts.approved, bg: 'bg-emerald-100 text-emerald-950' },
+                  { label: 'Rejected Products', val: productCounts.rejected, bg: 'bg-red-100 text-red-900' },
+                  { label: 'Published Products', val: productCounts.published, bg: 'bg-sky-100 text-sky-950' },
+                ].map((stat) => (
+                  <div key={stat.label} className={`rounded-[22px] p-4 ${stat.bg}`}>
+                    <div className="text-[11px] font-bold opacity-80">{stat.label}</div>
+                    <div className="text-2xl font-extrabold mt-0.5">{stat.val ?? 0}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="themed-card rounded-[24px] p-3.5 flex flex-wrap gap-2 items-center">
+                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border bg-white flex-1 min-w-[180px]">
+                  <Search className="w-3.5 h-3.5 opacity-60" />
+                  <input
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                    placeholder="Search title, brand or SKU..."
+                    className="text-xs outline-none flex-1"
+                  />
+                </div>
+                <select value={productStoreFilter} onChange={(e) => setProductStoreFilter(e.target.value)} className="px-3 py-1.5 rounded-full text-xs font-bold border bg-white">
+                  <option value="ALL">All Sellers / Stores</option>
+                  {sellers.map((s) => (
+                    <option key={s._id} value={s._id}>{s.name}</option>
+                  ))}
+                </select>
+                <select value={productCategoryFilter} onChange={(e) => setProductCategoryFilter(e.target.value)} className="px-3 py-1.5 rounded-full text-xs font-bold border bg-white">
+                  <option value="ALL">All Categories</option>
+                  {['Groceries', 'Fruits & Vegetables', 'Dairy & Bakery', 'Snacks & Beverages', 'Personal Care', 'Household Essentials', 'Medicines', 'Mobiles', 'Laptops', 'Electronics', 'Fashion', 'Furniture'].map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+                <select value={productStatusFilter} onChange={(e) => setProductStatusFilter(e.target.value)} className="px-3 py-1.5 rounded-full text-xs font-bold border bg-white">
                   <option value="ALL">All Statuses</option>
-                  <option value="PENDING_APPROVAL">Pending Approval</option>
+                  <option value="PENDING">Pending Approval</option>
                   <option value="APPROVED">Approved</option>
+                  <option value="PUBLISHED">Published Live</option>
                   <option value="REJECTED">Rejected</option>
                   <option value="SUSPENDED">Suspended</option>
                   <option value="DRAFT">Drafts</option>
                 </select>
+                <button onClick={() => loadAll()} className="px-4 py-1.5 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>
+                  Apply
+                </button>
               </div>
+
               <div className="grid md:grid-cols-2 gap-3.5">
                 {productsList.map((p) => (
                   <div key={p._id} className="themed-card rounded-[24px] p-4 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <img src={resolveMediaUrl(p.images?.[0]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=200&q=80'} alt="" className="w-14 h-14 rounded-2xl object-cover shrink-0" />
+                      <img src={resolveMediaUrl(p.images?.[0]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=200&q=80'} alt="" className="w-16 h-16 rounded-2xl object-cover shrink-0" />
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-bold text-sm truncate">{p.name}</span>
-                          <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-black/10">{p.approvalStatus || 'APPROVED'}</span>
+                          <span className="px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-black/10">
+                            {p.approvalStatus || 'PENDING'} • {p.isPublished ? 'PUBLISHED' : 'UNPUBLISHED'}
+                          </span>
                         </div>
-                        <div className="text-xs opacity-75 truncate">{p.store?.name} • {p.category} • ₹{p.sellingPrice}</div>
-                        {p.moderationReason && <div className="text-[11px] text-red-700 truncate">Reason: {p.moderationReason}</div>}
+                        <div className="text-xs opacity-75 truncate">
+                          {p.store?.name} ({p.store?.owner?.name || 'Seller'}) • {p.category} • {p.condition || 'BRAND_NEW'}
+                        </div>
+                        <div className="text-[11px] opacity-75">
+                          Price: ₹{p.sellingPrice} • Stock: {p.availableStock} • SKU: {p.sku}
+                        </div>
+                        {p.moderationReason && <div className="text-[11px] text-red-700 truncate font-semibold">Reason: {p.moderationReason}</div>}
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-1.5 shrink-0">
-                      <button onClick={() => setPreviewProduct(p)} title="Inspect Listing" className="p-2 rounded-full border cursor-pointer">
+                      <button onClick={() => openProductReview(p)} title="Inspect Complete Details" className="p-2 rounded-full border cursor-pointer">
                         <Eye className="w-3.5 h-3.5" />
                       </button>
-                      <button onClick={() => moderateProductAction(p._id, 'APPROVED')} className="px-3 py-1 rounded-full text-[11px] font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--botanical)' }}>
-                        Approve
-                      </button>
-                      <button
-                        onClick={() => {
-                          setRejectProductTarget(p);
-                          setRejectProductReason('');
-                        }}
-                        className="px-3 py-1 rounded-full text-[11px] font-bold bg-red-100 text-red-800 cursor-pointer"
-                      >
-                        Reject
-                      </button>
+                      {!(p.approvalStatus === 'APPROVED' && p.isPublished) && (
+                        <button onClick={() => moderateProductAction(p._id, 'APPROVED')} className="px-3 py-1 rounded-full text-[11px] font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--botanical)' }}>
+                          Approve
+                        </button>
+                      )}
+                      {p.approvalStatus !== 'REJECTED' && (
+                        <button
+                          onClick={() => {
+                            setRejectProductTarget(p);
+                            setRejectProductReason('');
+                          }}
+                          className="px-3 py-1 rounded-full text-[11px] font-bold bg-red-100 text-red-800 cursor-pointer"
+                        >
+                          Reject
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
+                {productsList.length === 0 && (
+                  <div className="themed-card rounded-[24px] p-8 text-center text-xs opacity-70 md:col-span-2">
+                    No products match the selected moderation filters.
+                  </div>
+                )}
+              </div>
+
+              <div className="themed-card rounded-[26px] p-5 space-y-2.5">
+                <h3 className="font-editorial text-2xl font-bold">Product Approval &amp; Moderation History</h3>
+                <div className="space-y-1.5 max-h-60 overflow-y-auto">
+                  {(productHistory.auditEntries || []).map((entry) => (
+                    <div key={entry._id} className="p-2.5 rounded-xl text-xs flex flex-wrap items-center justify-between gap-2" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      <span>
+                        <strong>{entry.action}</strong> • Actor: {entry.actor?.name || entry.actorRole} ({entry.actorRole})
+                        {entry.details?.reason ? ` • Reason: ${entry.details.reason}` : ''}
+                      </span>
+                      <span className="opacity-70">{new Date(entry.createdAt).toLocaleString()}</span>
+                    </div>
+                  ))}
+                  {(!productHistory.auditEntries || productHistory.auditEntries.length === 0) && (
+                    <p className="text-xs opacity-70">Moderation actions appear here automatically.</p>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -1106,24 +1220,76 @@ function AdminCommandCenter() {
 
       <AnimatePresence>
         {previewProduct && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4" onClick={() => setPreviewProduct(null)}>
-            <div className="themed-card rounded-[28px] p-6 max-w-md w-full space-y-4" onClick={(e) => e.stopPropagation()}>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 overflow-y-auto" onClick={() => setPreviewProduct(null)}>
+            <div className="themed-card rounded-[28px] p-6 max-w-xl w-full space-y-4 my-auto" onClick={(e) => e.stopPropagation()}>
               <div className="flex justify-between items-center">
-                <h3 className="font-editorial text-2xl font-bold">Listing Review</h3>
+                <div>
+                  <span className="text-[10px] font-bold uppercase opacity-65">
+                    {previewProduct.approvalStatus} • {previewProduct.isPublished ? 'PUBLISHED' : 'UNPUBLISHED'}
+                  </span>
+                  <h3 className="font-editorial text-2xl font-bold">Complete Listing Review</h3>
+                </div>
                 <button onClick={() => setPreviewProduct(null)} className="p-1 rounded-full cursor-pointer"><X className="w-4 h-4" /></button>
               </div>
-              <img src={resolveMediaUrl(previewProduct.images?.[0]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80'} alt="" className="w-full h-44 object-cover rounded-2xl" />
-              <div className="text-xs space-y-1">
-                <div className="font-bold text-base">{previewProduct.name}</div>
-                <div className="opacity-70">{previewProduct.category} • SKU {previewProduct.sku} • ₹{previewProduct.sellingPrice}</div>
-                <p className="opacity-85">{previewProduct.description}</p>
+
+              <div className="grid grid-cols-3 gap-2">
+                {(previewProduct.images?.length ? previewProduct.images : ['https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80']).slice(0, 3).map((img, i) => (
+                  <img key={i} src={resolveMediaUrl(img)} alt="" className={`w-full object-cover rounded-2xl ${i === 0 ? 'col-span-3 h-44' : 'h-20'}`} />
+                ))}
               </div>
-              <div className="flex justify-end gap-2">
+
+              <div className="text-xs space-y-1.5">
+                <div className="font-bold text-base">{previewProduct.name}</div>
+                <div className="opacity-75">
+                  {previewProduct.category} • {previewProduct.condition || 'BRAND_NEW'} • SKU {previewProduct.sku} • Price ₹{previewProduct.sellingPrice} (MRP ₹{previewProduct.mrp}) • Stock {previewProduct.availableStock}
+                </div>
+                <p className="opacity-85">{previewProduct.description || 'No description provided.'}</p>
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-2.5 text-[11px]">
+                <div className="p-3 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                  <div className="font-bold uppercase opacity-65 mb-1">Store Details</div>
+                  <div className="font-bold">{previewProduct.store?.name || 'Store'}</div>
+                  <div>Status: {previewProduct.store?.status}</div>
+                  <div>{previewProduct.store?.address?.line1}, {previewProduct.store?.address?.city}</div>
+                </div>
+                <div className="p-3 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                  <div className="font-bold uppercase opacity-65 mb-1">Seller Owner Details</div>
+                  <div className="font-bold">{previewProduct.store?.owner?.name || 'Verified Seller'}</div>
+                  <div>{previewProduct.store?.owner?.email || 'Email on file'}</div>
+                  <div>{previewProduct.store?.owner?.phone || 'Phone on file'}</div>
+                </div>
+              </div>
+
+              {previewProduct.moderationHistory?.length > 0 && (
+                <div className="p-3 rounded-2xl text-[11px] space-y-1 max-h-28 overflow-y-auto" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                  <div className="font-bold uppercase opacity-65">Approval History</div>
+                  {previewProduct.moderationHistory.map((h, idx) => (
+                    <div key={idx} className="flex justify-between gap-2">
+                      <span><strong>{h.status}</strong> {h.reason ? `— ${h.reason}` : ''}</span>
+                      <span className="opacity-65">{new Date(h.at).toLocaleDateString()}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  onClick={() => {
+                    const target = previewProduct;
+                    setPreviewProduct(null);
+                    setRejectProductTarget(target);
+                    setRejectProductReason('');
+                  }}
+                  className="px-4 py-2 rounded-full text-xs font-bold bg-red-100 text-red-900 cursor-pointer"
+                >
+                  Reject with Reason
+                </button>
                 <button onClick={() => moderateProductAction(previewProduct._id, 'SUSPENDED', 'Policy violation')} className="px-4 py-2 rounded-full text-xs font-bold bg-amber-100 text-amber-900 cursor-pointer">
                   Suspend
                 </button>
                 <button onClick={() => moderateProductAction(previewProduct._id, 'APPROVED')} className="px-4 py-2 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--botanical)' }}>
-                  Approve Listing
+                  Approve &amp; Publish Listing
                 </button>
               </div>
             </div>

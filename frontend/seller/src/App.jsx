@@ -133,6 +133,7 @@ function SellerConsole() {
   const [kpis, setKpis] = useState({});
   const [orders, setOrders] = useState([]);
   const [products, setProducts] = useState([]);
+  const [productCounts, setProductCounts] = useState({ total: 0, pending: 0, approved: 0, published: 0, rejected: 0, draft: 0 });
   const [liveDeliveries, setLiveDeliveries] = useState([]);
   const [liveStats, setLiveStats] = useState({});
   const [selectedLiveOrderId, setSelectedLiveOrderId] = useState('');
@@ -247,6 +248,7 @@ function SellerConsole() {
       setSettlements(dashRes.data.data.settlements || []);
       setOrders(ordRes.data.data || []);
       setProducts(prodRes.data.data || []);
+      if (prodRes.data.meta?.counts) setProductCounts(prodRes.data.meta.counts);
       setInventoryData(invRes.data.data);
       setReports(repRes.data.data);
       const deliveriesList = liveRes.data.data?.deliveries || [];
@@ -517,7 +519,11 @@ function SellerConsole() {
       setSpecsState({});
       setUploadedFiles([]);
       setUrlImages([]);
-      notify(approvalStatus === 'DRAFT' ? 'Product saved as Draft!' : 'Product submitted to store catalogue!');
+      notify(
+        approvalStatus === 'DRAFT'
+          ? 'Product saved as Draft!'
+          : 'Product submitted successfully. Waiting for Admin approval.'
+      );
       await loadSellerData();
       setTab('my-products');
     } catch (err) {
@@ -531,7 +537,8 @@ function SellerConsole() {
     e.preventDefault();
     if (!editProductModal) return;
     try {
-      await api.patch(`/seller/products/${editProductModal._id}?storeId=${activeStoreId}`, {
+      const wasDraftOrRejected = ['DRAFT', 'REJECTED'].includes(editProductModal.approvalStatus);
+      const res = await api.patch(`/seller/products/${editProductModal._id}?storeId=${activeStoreId}`, {
         name: editProductModal.name,
         category: editProductModal.category,
         sellingPrice: editProductModal.sellingPrice,
@@ -540,10 +547,9 @@ function SellerConsole() {
         minStockAlert: editProductModal.minStockAlert,
         unitLabel: editProductModal.unitLabel,
         description: editProductModal.description,
-        isAvailable: editProductModal.isAvailable,
-        approvalStatus: editProductModal.approvalStatus,
+        ...(wasDraftOrRejected ? { submitForApproval: true } : {}),
       });
-      notify('Product updated successfully!');
+      notify(res.data?.message || 'Product updated cleanly!');
       setEditProductModal(null);
       await loadSellerData();
     } catch (err) {
@@ -576,12 +582,15 @@ function SellerConsole() {
 
   const handleToggleProductPause = async (p) => {
     try {
-      const nextStatus = p.approvalStatus === 'PAUSED' ? 'APPROVED' : 'PAUSED';
+      if (p.approvalStatus !== 'APPROVED') {
+        notify('Only Admin-approved listings can toggle storefront availability.');
+        return;
+      }
+      const nextAvail = !p.isAvailable;
       await api.patch(`/seller/products/${p._id}?storeId=${activeStoreId}`, {
-        approvalStatus: nextStatus,
-        isAvailable: nextStatus === 'APPROVED',
+        isAvailable: nextAvail,
       });
-      notify(nextStatus === 'PAUSED' ? `${p.name} paused` : `${p.name} resumed`);
+      notify(nextAvail ? `${p.name} is now active on Storefront` : `${p.name} temporarily paused`);
       await loadSellerData();
     } catch (err) {
       notify(err?.response?.data?.message || 'Action failed');
@@ -676,7 +685,14 @@ function SellerConsole() {
     const q = prodSearch.trim().toLowerCase();
     return products
       .filter((p) => {
-        if (prodStatusFilter !== 'ALL' && (p.approvalStatus || 'APPROVED') !== prodStatusFilter) return false;
+        const st = p.approvalStatus || 'PENDING';
+        if (prodStatusFilter === 'PENDING') {
+          if (!['PENDING', 'PENDING_APPROVAL'].includes(st)) return false;
+        } else if (prodStatusFilter === 'PUBLISHED') {
+          if (!(st === 'APPROVED' && p.isPublished)) return false;
+        } else if (prodStatusFilter !== 'ALL' && st !== prodStatusFilter) {
+          return false;
+        }
         if (prodCategoryFilter !== 'ALL' && p.category !== prodCategoryFilter) return false;
         if (q && !p.name.toLowerCase().includes(q) && !p.sku.toLowerCase().includes(q)) return false;
         return true;
@@ -933,8 +949,9 @@ function SellerConsole() {
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 {[
                   { label: 'Total Products', val: products.length },
-                  { label: 'Active Listings', val: products.filter((p) => (p.approvalStatus || 'APPROVED') === 'APPROVED' && p.isAvailable).length },
-                  { label: 'Pending / Draft SKUs', val: products.filter((p) => ['DRAFT', 'PENDING_APPROVAL'].includes(p.approvalStatus || '')).length },
+                  { label: 'Published Live', val: productCounts.published || products.filter((p) => p.approvalStatus === 'APPROVED' && p.isPublished).length },
+                  { label: 'Pending Admin Approval', val: productCounts.pending || products.filter((p) => ['PENDING', 'PENDING_APPROVAL', 'DRAFT'].includes(p.approvalStatus || '')).length },
+                  { label: 'Rejected Products', val: productCounts.rejected || products.filter((p) => p.approvalStatus === 'REJECTED').length },
                   { label: 'Total Orders', val: kpis.totalOrders ?? 0 },
                   { label: 'Pending Orders', val: kpis.pendingOrders ?? 0 },
                   { label: 'Completed Orders', val: kpis.completedOrders ?? 0 },
@@ -1259,6 +1276,20 @@ function SellerConsole() {
                 </button>
               </div>
 
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                {[
+                  { label: 'Pending Admin Approval', val: productCounts.pending || products.filter((p) => ['PENDING', 'PENDING_APPROVAL'].includes(p.approvalStatus)).length, bg: 'bg-amber-100 text-amber-950' },
+                  { label: 'Approved & Published', val: productCounts.published || products.filter((p) => p.approvalStatus === 'APPROVED' && p.isPublished).length, bg: 'bg-emerald-100 text-emerald-950' },
+                  { label: 'Rejected Listings', val: productCounts.rejected || products.filter((p) => p.approvalStatus === 'REJECTED').length, bg: 'bg-red-100 text-red-900' },
+                  { label: 'Saved Drafts', val: productCounts.draft || products.filter((p) => p.approvalStatus === 'DRAFT').length, bg: 'bg-slate-200 text-slate-900' },
+                ].map((s) => (
+                  <div key={s.label} className={`rounded-[20px] p-3.5 ${s.bg}`}>
+                    <div className="text-[11px] font-bold opacity-80">{s.label}</div>
+                    <div className="text-xl font-extrabold">{s.val}</div>
+                  </div>
+                ))}
+              </div>
+
               <div className="themed-card rounded-[24px] p-3.5 flex flex-wrap gap-2.5 items-center">
                 <div className="flex items-center gap-2 px-3 py-1.5 rounded-full border flex-1 min-w-[200px]">
                   <Search className="w-3.5 h-3.5 opacity-60" />
@@ -1275,11 +1306,11 @@ function SellerConsole() {
                 </select>
                 <select value={prodStatusFilter} onChange={(e) => setProdStatusFilter(e.target.value)} className="px-3 py-1.5 rounded-full text-xs font-bold border">
                   <option value="ALL">All Statuses</option>
-                  <option value="APPROVED">Active</option>
-                  <option value="DRAFT">Draft</option>
-                  <option value="PENDING_APPROVAL">Pending Approval</option>
-                  <option value="PAUSED">Paused</option>
+                  <option value="PENDING">Pending Approval</option>
+                  <option value="PUBLISHED">Approved &amp; Published</option>
                   <option value="REJECTED">Rejected</option>
+                  <option value="DRAFT">Draft</option>
+                  <option value="SUSPENDED">Suspended</option>
                 </select>
                 <select value={prodSort} onChange={(e) => setProdSort(e.target.value)} className="px-3 py-1.5 rounded-full text-xs font-bold border">
                   <option value="newest">Newest</option>
@@ -1299,20 +1330,34 @@ function SellerConsole() {
                         className="w-14 h-14 rounded-2xl object-cover shrink-0"
                       />
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-sm font-bold truncate">{p.name}</span>
-                          <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-black/10">
-                            {p.approvalStatus || 'APPROVED'}
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold ${
+                              p.approvalStatus === 'APPROVED' && p.isPublished
+                                ? 'bg-emerald-100 text-emerald-900'
+                                : p.approvalStatus === 'REJECTED'
+                                ? 'bg-red-100 text-red-900'
+                                : ['PENDING', 'PENDING_APPROVAL'].includes(p.approvalStatus)
+                                ? 'bg-amber-100 text-amber-900'
+                                : 'bg-black/10'
+                            }`}
+                          >
+                            {p.approvalStatus} • {p.isPublished ? 'PUBLISHED' : 'UNPUBLISHED'}
                           </span>
                         </div>
                         <div className="text-xs opacity-70 truncate">
                           {p.category} • SKU {p.sku} • ₹{p.sellingPrice} (MRP ₹{p.mrp})
                         </div>
-                        <div className="text-[11px] font-semibold mt-0.5 flex items-center gap-2">
+                        <div className="text-[11px] font-semibold mt-0.5 flex flex-wrap items-center gap-2">
                           <span style={{ color: p.availableStock <= p.minStockAlert ? '#b45309' : 'var(--botanical)' }}>
                             Stock: {p.availableStock} {p.unitLabel}
                           </span>
-                          {p.moderationReason && <span className="text-red-700 truncate">Reason: {p.moderationReason}</span>}
+                          {p.moderationReason && (
+                            <span className="px-2 py-0.5 rounded-lg bg-red-50 text-red-800 border border-red-200">
+                              Rejection Reason: {p.moderationReason}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1327,8 +1372,12 @@ function SellerConsole() {
                       <button onClick={() => handleDuplicateProduct(p)} title="Duplicate" className="p-2 rounded-full border cursor-pointer">
                         <Copy className="w-3.5 h-3.5" />
                       </button>
-                      <button onClick={() => handleToggleProductPause(p)} title={p.approvalStatus === 'PAUSED' ? 'Resume' : 'Pause'} className="p-2 rounded-full border cursor-pointer">
-                        {p.approvalStatus === 'PAUSED' ? <PlayCircle className="w-3.5 h-3.5 text-emerald-700" /> : <PauseCircle className="w-3.5 h-3.5 text-amber-700" />}
+                      <button
+                        onClick={() => handleToggleProductPause(p)}
+                        title={p.isAvailable ? 'Pause visibility' : 'Resume visibility'}
+                        className="p-2 rounded-full border cursor-pointer"
+                      >
+                        {p.isAvailable ? <PauseCircle className="w-3.5 h-3.5 text-amber-700" /> : <PlayCircle className="w-3.5 h-3.5 text-emerald-700" />}
                       </button>
                       <button onClick={() => setDeleteConfirmProduct(p)} title="Delete" className="p-2 rounded-full border text-red-700 cursor-pointer">
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1513,11 +1562,11 @@ function SellerConsole() {
                       <button
                         type="button"
                         disabled={savingProduct}
-                        onClick={() => submitProduct('APPROVED')}
+                        onClick={() => submitProduct('PENDING')}
                         className="py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer disabled:opacity-50"
                         style={{ backgroundColor: 'var(--bg-noir)' }}
                       >
-                        {savingProduct ? 'Saving...' : 'Publish Listing'}
+                        {savingProduct ? 'Submitting...' : 'Submit for Approval'}
                       </button>
                     </div>
                   </section>

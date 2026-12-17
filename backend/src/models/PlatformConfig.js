@@ -36,7 +36,7 @@ const platformConfigSchema = new mongoose.Schema(
     slaMaxPickupMinutes: { type: Number, default: 10 },
     dispatchRadiusKm: { type: Number, default: 10, min: 1, max: 25 },
     dispatchTimeoutSeconds: { type: Number, default: 25, min: 10, max: 120 },
-    requireProductApproval: { type: Boolean, default: false },
+    requireProductApproval: { type: Boolean, default: true },
   },
   { timestamps: true }
 );

@@ -298,14 +298,264 @@ async function updateUserStatus(req, res, next) {
 async function listAllProductsForModeration(req, res, next) {
   try {
     const filter = {};
-    if (req.query.approvalStatus && req.query.approvalStatus !== 'ALL') {
-      filter.approvalStatus = req.query.approvalStatus;
+    const statusParam = req.query.approvalStatus || req.query.status;
+    if (statusParam && statusParam !== 'ALL') {
+      if (statusParam === 'PENDING' || statusParam === 'PENDING_APPROVAL') {
+        filter.approvalStatus = { $in: ['PENDING', 'PENDING_APPROVAL'] };
+      } else if (statusParam === 'PUBLISHED') {
+        filter.approvalStatus = 'APPROVED';
+        filter.publicationStatus = 'PUBLISHED';
+        filter.isPublished = true;
+      } else {
+        filter.approvalStatus = statusParam;
+      }
     }
     if (req.query.category && req.query.category !== 'ALL') {
       filter.category = req.query.category;
     }
-    const products = await Product.find(filter).populate('store', 'name address status').sort({ createdAt: -1 }).limit(120);
-    return sendSuccess(res, { data: products });
+    if (req.query.storeId && req.query.storeId !== 'ALL') {
+      filter.store = req.query.storeId;
+    } else if (req.query.sellerId && req.query.sellerId !== 'ALL') {
+      const sellerStoreIds = await Store.find({ owner: req.query.sellerId }).distinct('_id');
+      filter.store = { $in: sellerStoreIds };
+    }
+    if (req.query.search && req.query.search.trim()) {
+      const q = req.query.search.trim();
+      filter.$or = [
+        { name: { $regex: q, $options: 'i' } },
+        { sku: { $regex: q, $options: 'i' } },
+        { brand: { $regex: q, $options: 'i' } },
+      ];
+    }
+
+    const page = Math.max(1, Number(req.query.page || 1));
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit || 100)));
+    const skip = (page - 1) * limit;
+
+    const [products, totalFiltered, pendingCount, approvedCount, rejectedCount, publishedCount, allCount] =
+      await Promise.all([
+        Product.find(filter)
+          .populate({
+            path: 'store',
+            select: 'name address status owner storeCategory',
+            populate: { path: 'owner', select: 'name email phone' },
+          })
+          .populate('approvedBy', 'name email role')
+          .populate('rejectedBy', 'name email role')
+          .sort({ createdAt: -1 })
+          .skip(skip)
+          .limit(limit),
+        Product.countDocuments(filter),
+        Product.countDocuments({ approvalStatus: { $in: ['PENDING', 'PENDING_APPROVAL'] } }),
+        Product.countDocuments({ approvalStatus: 'APPROVED' }),
+        Product.countDocuments({ approvalStatus: 'REJECTED' }),
+        Product.countDocuments({ approvalStatus: 'APPROVED', publicationStatus: 'PUBLISHED', isPublished: true }),
+        Product.countDocuments({}),
+      ]);
+
+    return sendSuccess(res, {
+      data: products,
+      meta: {
+        total: totalFiltered,
+        page,
+        limit,
+        totalPages: Math.ceil(totalFiltered / limit) || 1,
+        counts: {
+          pending: pendingCount,
+          approved: approvedCount,
+          rejected: rejectedCount,
+          published: publishedCount,
+          total: allCount,
+        },
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function getAdminProductDetails(req, res, next) {
+  try {
+    const product = await Product.findById(req.params.productId)
+      .populate({
+        path: 'store',
+        select: 'name address status storeCategory documents owner',
+        populate: { path: 'owner', select: 'name email phone role' },
+      })
+      .populate('approvedBy', 'name email role')
+      .populate('rejectedBy', 'name email role')
+      .populate('moderationHistory.actor', 'name email role');
+
+    if (!product) {
+      return sendError(res, { status: 404, message: 'Product not found', code: 'PRODUCT_NOT_FOUND' });
+    }
+    return sendSuccess(res, { data: product });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function applyAtomicProductApproval(req, res, next) {
+  try {
+    const existing = await Product.findById(req.params.productId).select('approvalStatus isPublished name');
+    if (!existing) {
+      return sendError(res, { status: 404, message: 'Product not found', code: 'PRODUCT_NOT_FOUND' });
+    }
+    if (existing.approvalStatus === 'APPROVED' && existing.isPublished === true) {
+      return sendError(res, {
+        status: 409,
+        message: 'Product is already approved and published',
+        code: 'ALREADY_APPROVED',
+      });
+    }
+
+    const now = new Date();
+    const product = await Product.findOneAndUpdate(
+      {
+        _id: req.params.productId,
+        $or: [{ approvalStatus: { $ne: 'APPROVED' } }, { isPublished: { $ne: true } }],
+      },
+      {
+        $set: {
+          approvalStatus: 'APPROVED',
+          publicationStatus: 'PUBLISHED',
+          isPublished: true,
+          isAvailable: true,
+          moderationReason: '',
+          approvedBy: req.user._id,
+          approvedAt: now,
+        },
+        $push: {
+          moderationHistory: {
+            status: 'APPROVED',
+            reason: 'Approved and published by Admin',
+            actor: req.user._id,
+            actorRole: req.user.role,
+            at: now,
+          },
+        },
+      },
+      { new: true }
+    )
+      .populate({
+        path: 'store',
+        select: 'name address status owner',
+        populate: { path: 'owner', select: 'name email phone' },
+      })
+      .populate('approvedBy', 'name email role');
+
+    if (!product) {
+      return sendError(res, {
+        status: 409,
+        message: 'Product approval state changed concurrently',
+        code: 'CONCURRENT_MODERATION',
+      });
+    }
+
+    await recordAudit({
+      actor: req.user._id,
+      actorRole: req.user.role,
+      action: 'PRODUCT_APPROVED',
+      resourceType: 'Product',
+      resourceId: product._id,
+      details: { storeId: product.store?._id, publicationStatus: 'PUBLISHED', isPublished: true },
+    });
+
+    if (product.store?.owner?._id || product.store?.owner) {
+      const sellerUserId = product.store.owner._id || product.store.owner;
+      sendNotification({
+        recipientId: sellerUserId,
+        eventType: 'PRODUCT_APPROVED_AND_PUBLISHED',
+        title: `Approved & Published: "${product.name}"`,
+        body: `Your listing "${product.name}" has been approved by Admin and is now published and live on WayneMart!`,
+        metadata: { productId: product._id, approvalStatus: 'APPROVED', publicationStatus: 'PUBLISHED' },
+      }).catch(() => {});
+    }
+
+    return sendSuccess(res, {
+      message: 'Product approved and published successfully',
+      data: product,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function applyAtomicProductRejection(req, res, next) {
+  try {
+    const cleanReason = String(req.body.reason || req.body.moderationReason || '').trim();
+    if (!cleanReason) {
+      return sendError(res, { status: 400, message: 'Rejection reason is mandatory', code: 'REASON_REQUIRED' });
+    }
+
+    const existing = await Product.findById(req.params.productId).select('approvalStatus moderationReason');
+    if (!existing) {
+      return sendError(res, { status: 404, message: 'Product not found', code: 'PRODUCT_NOT_FOUND' });
+    }
+    if (existing.approvalStatus === 'REJECTED' && existing.moderationReason === cleanReason) {
+      return sendError(res, {
+        status: 409,
+        message: 'Product is already rejected with this reason',
+        code: 'ALREADY_REJECTED',
+      });
+    }
+
+    const now = new Date();
+    const product = await Product.findOneAndUpdate(
+      { _id: req.params.productId },
+      {
+        $set: {
+          approvalStatus: 'REJECTED',
+          publicationStatus: 'UNPUBLISHED',
+          isPublished: false,
+          isAvailable: false,
+          moderationReason: cleanReason,
+          rejectedBy: req.user._id,
+          rejectedAt: now,
+        },
+        $push: {
+          moderationHistory: {
+            status: 'REJECTED',
+            reason: cleanReason,
+            actor: req.user._id,
+            actorRole: req.user.role,
+            at: now,
+          },
+        },
+      },
+      { new: true }
+    )
+      .populate({
+        path: 'store',
+        select: 'name address status owner',
+        populate: { path: 'owner', select: 'name email phone' },
+      })
+      .populate('rejectedBy', 'name email role');
+
+    await recordAudit({
+      actor: req.user._id,
+      actorRole: req.user.role,
+      action: 'PRODUCT_REJECTED',
+      resourceType: 'Product',
+      resourceId: product._id,
+      details: { reason: cleanReason },
+    });
+
+    if (product.store?.owner?._id || product.store?.owner) {
+      const sellerUserId = product.store.owner._id || product.store.owner;
+      sendNotification({
+        recipientId: sellerUserId,
+        eventType: 'PRODUCT_REJECTED',
+        title: `Listing Rejected: "${product.name}"`,
+        body: `Your product "${product.name}" remains unpublished. Rejection reason: ${cleanReason}`,
+        metadata: { productId: product._id, reason: cleanReason },
+      }).catch(() => {});
+    }
+
+    return sendSuccess(res, {
+      message: 'Product rejected and kept unpublished',
+      data: product,
+    });
   } catch (err) {
     return next(err);
   }
@@ -313,43 +563,99 @@ async function listAllProductsForModeration(req, res, next) {
 
 async function moderateProduct(req, res, next) {
   try {
-    const { approvalStatus, moderationReason = '' } = req.body;
-    if (approvalStatus === 'REJECTED' && !moderationReason.trim()) {
-      return sendError(res, { status: 400, message: 'Rejection reason is mandatory', code: 'REASON_REQUIRED' });
+    const { approvalStatus, moderationReason = '', reason = '' } = req.body;
+    if (approvalStatus === 'APPROVED') {
+      return applyAtomicProductApproval(req, res, next);
     }
+    if (approvalStatus === 'REJECTED') {
+      req.body.reason = reason || moderationReason;
+      return applyAtomicProductRejection(req, res, next);
+    }
+
+    const now = new Date();
     const product = await Product.findByIdAndUpdate(
       req.params.productId,
       {
         $set: {
-          approvalStatus,
-          moderationReason,
-          isAvailable: approvalStatus === 'APPROVED',
+          approvalStatus: approvalStatus || 'SUSPENDED',
+          publicationStatus: 'UNPUBLISHED',
+          isPublished: false,
+          isAvailable: false,
+          moderationReason: String(reason || moderationReason || '').trim(),
+        },
+        $push: {
+          moderationHistory: {
+            status: approvalStatus || 'SUSPENDED',
+            reason: String(reason || moderationReason || '').trim(),
+            actor: req.user._id,
+            actorRole: req.user.role,
+            at: now,
+          },
         },
       },
       { new: true }
-    ).populate('store', 'owner name');
+    ).populate({
+      path: 'store',
+      select: 'name owner',
+      populate: { path: 'owner', select: 'name email' },
+    });
 
     if (!product) return sendError(res, { status: 404, message: 'Product not found', code: 'PRODUCT_NOT_FOUND' });
 
     await recordAudit({
       actor: req.user._id,
       actorRole: req.user.role,
-      action: `PRODUCT_MODERATION_${approvalStatus}`,
+      action: `PRODUCT_MODERATION_${product.approvalStatus}`,
       resourceType: 'Product',
       resourceId: product._id,
-      details: { moderationReason },
+      details: { moderationReason: product.moderationReason },
     });
 
-    if (product.store?.owner) {
+    if (product.store?.owner?._id || product.store?.owner) {
       sendNotification({
-        recipientId: product.store.owner,
+        recipientId: product.store.owner._id || product.store.owner,
         eventType: 'PRODUCT_MODERATION_UPDATE',
-        title: `Listing "${product.name}": ${approvalStatus}`,
-        body: approvalStatus === 'APPROVED' ? 'Your listing is now live on WayneMart!' : `Status: ${approvalStatus}. ${moderationReason}`,
+        title: `Listing "${product.name}": ${product.approvalStatus}`,
+        body: `Your listing status changed to ${product.approvalStatus} and is unpublished. ${product.moderationReason}`,
+        metadata: { productId: product._id },
       }).catch(() => {});
     }
 
-    return sendSuccess(res, { message: `Product ${approvalStatus}`, data: product });
+    return sendSuccess(res, { message: `Product ${product.approvalStatus}`, data: product });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function getProductApprovalHistory(_req, res, next) {
+  try {
+    const [auditEntries, recentProducts] = await Promise.all([
+      AuditLog.find({
+        action: {
+          $in: [
+            'PRODUCT_SUBMITTED_FOR_APPROVAL',
+            'PRODUCT_RESUBMITTED_FOR_APPROVAL',
+            'PRODUCT_APPROVED',
+            'PRODUCT_REJECTED',
+            'PRODUCT_MODERATION_SUSPENDED',
+            'PRODUCT_MODERATION_PENDING',
+          ],
+        },
+      })
+        .populate('actor', 'name email role')
+        .sort({ createdAt: -1 })
+        .limit(60),
+      Product.find({
+        $or: [{ approvedAt: { $ne: null } }, { rejectedAt: { $ne: null } }, { approvalStatus: 'REJECTED' }],
+      })
+        .populate('store', 'name')
+        .populate('approvedBy', 'name email role')
+        .populate('rejectedBy', 'name email role')
+        .sort({ updatedAt: -1 })
+        .limit(40),
+    ]);
+
+    return sendSuccess(res, { data: { auditEntries, recentProducts } });
   } catch (err) {
     return next(err);
   }
@@ -372,5 +678,9 @@ module.exports = {
   listUsers,
   updateUserStatus,
   listAllProductsForModeration,
+  getAdminProductDetails,
+  approveProduct: applyAtomicProductApproval,
+  rejectProduct: applyAtomicProductRejection,
   moderateProduct,
+  getProductApprovalHistory,
 };

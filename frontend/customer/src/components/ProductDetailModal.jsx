@@ -12,6 +12,7 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
   const [selectedVariant, setSelectedVariant] = useState('');
   const [justAdded, setJustAdded] = useState(false);
   const [sharedCopied, setSharedCopied] = useState(false);
+  const [loadError, setLoadError] = useState('');
 
   useEffect(() => {
     if (!productId) return;
@@ -46,6 +47,8 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
   useEffect(() => {
     if (!productId) return;
     setLoading(true);
+    setLoadError('');
+    setProduct(null);
     setActiveImage(0);
     api
       .get(`/quick-commerce/products/${productId}`)
@@ -55,6 +58,9 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
         setSelectedVariant(p.variants?.[0]?.label || p.unitLabel);
         setSimilar(res.data.data.outOfStockOrSimilarRecommendations || []);
         setReviews(res.data.data.reviews || []);
+      })
+      .catch((err) => {
+        setLoadError(err?.response?.data?.message || 'Product is currently unavailable or awaiting Admin approval.');
       })
       .finally(() => setLoading(false));
   }, [productId]);
@@ -84,8 +90,20 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
             className="w-full max-w-3xl rounded-[32px] overflow-hidden shadow-2xl border border-white/15 my-auto"
             style={{ backgroundColor: 'var(--bg-card)' }}
           >
-            {loading || !product ? (
+            {loading ? (
               <div className="p-16 text-center text-sm opacity-70">Loading product craftsmanship...</div>
+            ) : loadError || !product ? (
+              <div className="p-12 text-center space-y-4">
+                <div className="font-editorial text-2xl font-bold">Listing Unavailable</div>
+                <p className="text-xs opacity-75">{loadError || 'This product is no longer published.'}</p>
+                <button
+                  onClick={onClose}
+                  className="px-5 py-2 rounded-full text-xs font-bold text-white cursor-pointer"
+                  style={{ backgroundColor: 'var(--bg-noir)' }}
+                >
+                  Close
+                </button>
+              </div>
             ) : (
               <div className="grid md:grid-cols-2">
                 <div className="relative p-5 flex flex-col justify-between" style={{ backgroundColor: 'var(--bg-noir)' }}>

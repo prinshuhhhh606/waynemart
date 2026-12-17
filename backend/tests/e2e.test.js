@@ -560,3 +560,185 @@ test('7. Four-panel Authentication, HTTP-only Cookie Refresh Rotation, Pending S
   assert.equal(createStaff.status, 201);
 });
 
+test('8. Admin Product Approval & Publishing Workflow (pending -> review -> approve/reject -> re-approval -> customer visibility)', async () => {
+  const uniqueTag = Date.now();
+
+  // 1 & 2) Seller submits a new product (even attempting self-approval fields in payload) -> saved PENDING & UNPUBLISHED
+  const submitRes = await request(app)
+    .post('/api/v1/seller/products')
+    .set('Authorization', `Bearer ${sellerToken}`)
+    .send({
+      name: `Artisan Sourdough Loaf ${uniqueTag}`,
+      brand: 'Makiavelix Bakery',
+      description: 'Naturally leavened 24-hour fermented crusty loaf',
+      category: 'Dairy & Bakery',
+      condition: 'Brand New',
+      productType: 'New',
+      sellingPrice: 180,
+      mrp: 220,
+      sku: `APR-BAK-${uniqueTag}`,
+      availableStock: 18,
+      unitLabel: '450 g',
+      approvalStatus: 'APPROVED',
+      publicationStatus: 'PUBLISHED',
+      isPublished: true,
+    });
+  assert.equal(submitRes.status, 201);
+  assert.ok(submitRes.body.message.includes('Waiting for Admin approval'));
+  const prod = submitRes.body.data;
+  assert.equal(prod.approvalStatus, 'PENDING');
+  assert.equal(prod.publicationStatus, 'UNPUBLISHED');
+  assert.equal(prod.isPublished, false);
+  assert.equal(prod.isAvailable, false);
+
+  // 3 & 12) Customer cannot see pending product in listing, search, wishlist, cart, or direct ID lookup
+  const listBefore = await request(app).get(`/api/v1/quick-commerce/products?search=${uniqueTag}`);
+  assert.equal(listBefore.status, 200);
+  assert.equal(listBefore.body.data.length, 0);
+
+  const directBefore = await request(app).get(`/api/v1/quick-commerce/products/${prod._id}`);
+  assert.equal(directBefore.status, 404);
+
+  const wishBefore = await request(app)
+    .post(`/api/v1/customer/wishlist/${prod._id}`)
+    .set('Authorization', `Bearer ${customerToken}`);
+  assert.equal(wishBefore.status, 404);
+
+  const cartBefore = await request(app)
+    .post('/api/v1/cart/items')
+    .set('Authorization', `Bearer ${customerToken}`)
+    .send({ productId: prod._id, quantity: 1 });
+  assert.equal(cartBefore.status, 404);
+
+  // 13) Seller credentials cannot approve own product via Admin route or Seller PATCH tampering
+  const selfAdminApprove = await request(app)
+    .patch(`/api/v1/admin/products/${prod._id}/approve`)
+    .set('Authorization', `Bearer ${sellerToken}`);
+  assert.equal(selfAdminApprove.status, 403);
+
+  const selfPatchApprove = await request(app)
+    .patch(`/api/v1/seller/products/${prod._id}`)
+    .set('Authorization', `Bearer ${sellerToken}`)
+    .send({ approvalStatus: 'APPROVED', isPublished: true, publicationStatus: 'PUBLISHED' });
+  assert.equal(selfPatchApprove.status, 403);
+
+  // 4) Admin sees pending product, complete details, and dashboard counts
+  const adminPending = await request(app)
+    .get(`/api/v1/admin/products?approvalStatus=PENDING&search=${uniqueTag}`)
+    .set('Authorization', `Bearer ${adminToken}`);
+  assert.equal(adminPending.status, 200);
+  assert.equal(adminPending.body.data.length, 1);
+  assert.ok(adminPending.body.meta.counts.pending >= 1);
+
+  const adminDetails = await request(app)
+    .get(`/api/v1/admin/products/${prod._id}`)
+    .set('Authorization', `Bearer ${adminToken}`);
+  assert.equal(adminDetails.status, 200);
+  assert.ok(adminDetails.body.data.store?.owner?.email);
+
+  // 5 & 6) Admin approves product -> APPROVED, PUBLISHED, isPublished: true; duplicate approve prevented (409)
+  const approveRes = await request(app)
+    .patch(`/api/v1/admin/products/${prod._id}/approve`)
+    .set('Authorization', `Bearer ${adminToken}`);
+  assert.equal(approveRes.status, 200);
+  assert.equal(approveRes.body.data.approvalStatus, 'APPROVED');
+  assert.equal(approveRes.body.data.publicationStatus, 'PUBLISHED');
+  assert.equal(approveRes.body.data.isPublished, true);
+  assert.ok(approveRes.body.data.approvedBy);
+  assert.ok(approveRes.body.data.approvedAt);
+
+  const dupApprove = await request(app)
+    .patch(`/api/v1/admin/products/${prod._id}/approve`)
+    .set('Authorization', `Bearer ${adminToken}`);
+  assert.equal(dupApprove.status, 409);
+
+  // 7) Customer can now see the product in search, direct details, and cart
+  const listAfter = await request(app).get(`/api/v1/quick-commerce/products?search=${uniqueTag}`);
+  assert.equal(listAfter.status, 200);
+  assert.equal(listAfter.body.data.length, 1);
+
+  const directAfter = await request(app).get(`/api/v1/quick-commerce/products/${prod._id}`);
+  assert.equal(directAfter.status, 200);
+  assert.equal(directAfter.body.data.product._id, prod._id);
+
+  // Minor stock/price edit keeps approved & published status
+  const minorEdit = await request(app)
+    .patch(`/api/v1/seller/products/${prod._id}`)
+    .set('Authorization', `Bearer ${sellerToken}`)
+    .send({ availableStock: 25, sellingPrice: 175 });
+  assert.equal(minorEdit.status, 200);
+  assert.equal(minorEdit.body.data.approvalStatus, 'APPROVED');
+  assert.equal(minorEdit.body.data.isPublished, true);
+
+  // Compliance-sensitive edit (title/description) returns product to PENDING & UNPUBLISHED
+  const complianceEdit = await request(app)
+    .patch(`/api/v1/seller/products/${prod._id}`)
+    .set('Authorization', `Bearer ${sellerToken}`)
+    .send({ name: `Edited Miracle Cure Bread ${uniqueTag}` });
+  assert.equal(complianceEdit.status, 200);
+  assert.equal(complianceEdit.body.data.approvalStatus, 'PENDING');
+  assert.equal(complianceEdit.body.data.publicationStatus, 'UNPUBLISHED');
+  assert.equal(complianceEdit.body.data.isPublished, false);
+
+  const blockedAfterEdit = await request(app).get(`/api/v1/quick-commerce/products/${prod._id}`);
+  assert.equal(blockedAfterEdit.status, 404);
+
+  // 8 & 9) Seller submits another product; Admin rejects with mandatory reason
+  const submitTwo = await request(app)
+    .post('/api/v1/seller/products')
+    .set('Authorization', `Bearer ${sellerToken}`)
+    .send({
+      name: `Unverified Herb Tonic ${uniqueTag}`,
+      category: 'Personal Care',
+      sellingPrice: 350,
+      mrp: 400,
+      sku: `REJ-PC-${uniqueTag}`,
+      availableStock: 10,
+    });
+  assert.equal(submitTwo.status, 201);
+  const rejProdId = submitTwo.body.data._id;
+
+  const missingReason = await request(app)
+    .patch(`/api/v1/admin/products/${rejProdId}/reject`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ reason: '' });
+  assert.equal(missingReason.status, 400);
+
+  const rejRes = await request(app)
+    .patch(`/api/v1/admin/products/${rejProdId}/reject`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ reason: 'Missing ingredients label photo' });
+  assert.equal(rejRes.status, 200);
+  assert.equal(rejRes.body.data.approvalStatus, 'REJECTED');
+  assert.equal(rejRes.body.data.publicationStatus, 'UNPUBLISHED');
+  assert.equal(rejRes.body.data.isPublished, false);
+  assert.equal(rejRes.body.data.moderationReason, 'Missing ingredients label photo');
+
+  // 10 & 11) Rejected product invisible to customers, and Seller sees rejection reason in dashboard & notifications
+  const rejDirect = await request(app).get(`/api/v1/quick-commerce/products/${rejProdId}`);
+  assert.equal(rejDirect.status, 404);
+
+  const sellerList = await request(app)
+    .get('/api/v1/seller/products?status=REJECTED')
+    .set('Authorization', `Bearer ${sellerToken}`);
+  assert.equal(sellerList.status, 200);
+  const foundRej = sellerList.body.data.find((x) => x._id === rejProdId);
+  assert.ok(foundRej);
+  assert.equal(foundRej.moderationReason, 'Missing ingredients label photo');
+
+  const sellerNotifs = await request(app)
+    .get('/api/v1/notifications')
+    .set('Authorization', `Bearer ${sellerToken}`);
+  assert.equal(sellerNotifs.status, 200);
+  assert.ok(
+    sellerNotifs.body.data.notifications.some((n) => n.body && n.body.includes('Missing ingredients label photo'))
+  );
+
+  // Admin approval history returns audit trail
+  const histRes = await request(app)
+    .get('/api/v1/admin/products/history')
+    .set('Authorization', `Bearer ${adminToken}`);
+  assert.equal(histRes.status, 200);
+  assert.ok(histRes.body.data.auditEntries.length >= 2);
+});
+
