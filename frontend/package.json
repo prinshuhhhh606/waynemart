@@ -3,8 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "scripts": {
-    "dev": "npm --prefix customer run dev",
-    "dev:all": "concurrently --kill-others --names \"customer,seller,delivery,admin\" -c \"yellow,green,cyan,magenta\" \"npm --prefix customer run dev\" \"npm --prefix seller run dev\" \"npm --prefix delivery run dev\" \"npm --prefix admin run dev\"",
+    "dev": "concurrently --kill-others --names \"customer,seller,delivery,admin\" -c \"yellow,green,cyan,magenta\" \"npm --prefix customer run dev\" \"npm --prefix seller run dev\" \"npm --prefix delivery run dev\" \"npm --prefix admin run dev\"",
     "dev:customer": "npm --prefix customer run dev",
     "dev:seller": "npm --prefix seller run dev",
     "dev:delivery": "npm --prefix delivery run dev",
