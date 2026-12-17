@@ -111,7 +111,18 @@ const EMPTY_PRODUCT_FORM = {
 function SellerConsole() {
   const [user, setUser] = useState(null);
   const [authMode, setAuthMode] = useState('login');
-  const [authForm, setAuthForm] = useState({ name: '', email: 'seller@waynemart.com', phone: '', password: 'Password@123' });
+  const [authError, setAuthError] = useState('');
+  const [authForm, setAuthForm] = useState({
+    name: '',
+    email: 'seller@waynemart.com',
+    phone: '',
+    password: 'Password@123',
+    storeName: '',
+    storeCategory: 'Multi-Category',
+    line1: '',
+    city: 'Bengaluru',
+    pincode: '560038',
+  });
 
   const [stores, setStores] = useState([]);
   const [activeStoreId, setActiveStoreId] = useState('');
@@ -253,14 +264,25 @@ function SellerConsole() {
   useEffect(() => {
     consumeSsoHash('waynemart_seller_token', 'waynemart_seller_refresh');
     const token = localStorage.getItem('waynemart_seller_token');
-    if (token) {
+    const refresh = localStorage.getItem('waynemart_seller_refresh');
+    if (token || refresh) {
       api
         .get('/auth/me')
         .then((res) => {
-          setUser(res.data.data.user);
+          const u = res.data.data.user;
+          if (!['SELLER', 'SELLER_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(u.role)) {
+            localStorage.removeItem('waynemart_seller_token');
+            localStorage.removeItem('waynemart_seller_refresh');
+            setAuthError(`Access denied: ${u.role} accounts cannot open Seller Studio.`);
+            return;
+          }
+          setUser(u);
           loadSellerData();
         })
-        .catch(() => localStorage.removeItem('waynemart_seller_token'));
+        .catch(() => {
+          localStorage.removeItem('waynemart_seller_token');
+          localStorage.removeItem('waynemart_seller_refresh');
+        });
     }
   }, []);
 
@@ -286,18 +308,65 @@ function SellerConsole() {
 
   const handleAuth = async (e) => {
     e.preventDefault();
+    setAuthError('');
     try {
-      const res =
-        authMode === 'login'
-          ? await api.post('/auth/login', { email: authForm.email, password: authForm.password })
-          : await api.post('/auth/register', { ...authForm, role: 'SELLER' });
-      localStorage.setItem('waynemart_seller_token', res.data.data.accessToken);
-      localStorage.setItem('waynemart_seller_refresh', res.data.data.refreshToken);
-      setUser(res.data.data.user);
+      let res;
+      if (authMode === 'login') {
+        res = await api.post('/auth/login', {
+          identifier: authForm.email.trim(),
+          password: authForm.password,
+          portal: 'seller',
+        });
+      } else {
+        if (authForm.phone.replace(/\D/g, '').length < 10) {
+          setAuthError('Valid 10-digit mobile number is required for Seller registration.');
+          return;
+        }
+        if (authForm.storeName.trim().length < 2) {
+          setAuthError('Please enter your Store / Business Name.');
+          return;
+        }
+        res = await api.post('/auth/register-seller', {
+          name: authForm.name.trim(),
+          email: authForm.email.trim(),
+          phone: authForm.phone.trim(),
+          password: authForm.password,
+          storeName: authForm.storeName.trim(),
+          storeCategory: authForm.storeCategory || 'Multi-Category',
+          address: {
+            line1: authForm.line1.trim() || 'Main Commercial Street',
+            city: authForm.city.trim() || 'Bengaluru',
+            pincode: authForm.pincode.trim() || '560038',
+          },
+        });
+      }
+      const { user: authedUser, accessToken, refreshToken } = res.data.data;
+      if (!['SELLER', 'SELLER_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(authedUser.role)) {
+        setAuthError(`Access denied: ${authedUser.role} account cannot sign in to Seller Studio.`);
+        return;
+      }
+      localStorage.setItem('waynemart_seller_token', accessToken);
+      localStorage.setItem('waynemart_seller_refresh', refreshToken);
+      setUser(authedUser);
       await loadSellerData();
     } catch (err) {
-      notify(err?.response?.data?.message || 'Auth failed');
+      const msg = err?.response?.data?.message || 'Auth failed';
+      setAuthError(msg);
+      notify(msg);
     }
+  };
+
+  const handleLogout = async () => {
+    const refreshToken = localStorage.getItem('waynemart_seller_refresh');
+    await api.post('/auth/logout', refreshToken ? { refreshToken } : {}).catch(() => {});
+    localStorage.removeItem('waynemart_seller_token');
+    localStorage.removeItem('waynemart_seller_refresh');
+    setUser(null);
+    setStores([]);
+    setActiveStoreId('');
+    setOrders([]);
+    setProducts([]);
+    setKpis({});
   };
 
   const handleOrderStatus = async (orderId, status, rejectionReason = '') => {
@@ -648,7 +717,10 @@ function SellerConsole() {
                 <button
                   key={m}
                   type="button"
-                  onClick={() => setAuthMode(m)}
+                  onClick={() => {
+                    setAuthMode(m);
+                    setAuthError('');
+                  }}
                   className="flex-1 py-1.5 rounded-full text-xs font-bold capitalize cursor-pointer"
                   style={{ backgroundColor: authMode === m ? 'var(--bg-accent)' : 'transparent', color: authMode === m ? '#fff' : 'var(--text-primary)' }}
                 >
@@ -656,10 +728,22 @@ function SellerConsole() {
                 </button>
               ))}
             </div>
+            {authError && <div className="text-xs px-3 py-2 rounded-xl bg-red-100 text-red-800 font-medium">{authError}</div>}
             {authMode === 'register' && (
               <>
                 <input required placeholder="Owner Full Name" value={authForm.name} onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })} className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
-                <input placeholder="Mobile" value={authForm.phone} onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })} className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
+                <input required placeholder="10-Digit Mobile Number" value={authForm.phone} onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })} className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
+                <input required placeholder="Store / Business Name" value={authForm.storeName} onChange={(e) => setAuthForm({ ...authForm, storeName: e.target.value })} className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
+                <div className="grid grid-cols-2 gap-2">
+                  <select value={authForm.storeCategory} onChange={(e) => setAuthForm({ ...authForm, storeCategory: e.target.value })} className="px-3 py-2 rounded-xl text-xs border">
+                    {['Multi-Category', ...ALL_CATEGORIES].map((c) => <option key={c}>{c}</option>)}
+                  </select>
+                  <input required placeholder="City" value={authForm.city} onChange={(e) => setAuthForm({ ...authForm, city: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <input required placeholder="Store Address" value={authForm.line1} onChange={(e) => setAuthForm({ ...authForm, line1: e.target.value })} className="col-span-2 px-3 py-2 rounded-xl text-xs border" />
+                  <input required placeholder="Pincode" value={authForm.pincode} onChange={(e) => setAuthForm({ ...authForm, pincode: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                </div>
               </>
             )}
             <input required type="email" placeholder="Seller Email" value={authForm.email} onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
@@ -736,10 +820,7 @@ function SellerConsole() {
           </a>
           <ThemeSwitcher />
           <button
-            onClick={() => {
-              localStorage.removeItem('waynemart_seller_token');
-              setUser(null);
-            }}
+            onClick={handleLogout}
             className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
             title="Logout"
           >
@@ -828,13 +909,22 @@ function SellerConsole() {
                   {activeStore.address.line1}, {activeStore.address.city} • Prep: {activeStore.prepTimeMinutes}m • Service Radius: {activeStore.serviceRadiusKm} km
                 </span>
               </div>
-              <button
-                onClick={() => handleTogglePause(activeStore)}
-                className="px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 border cursor-pointer"
-              >
-                {activeStore.isPaused ? <PlayCircle className="w-4 h-4 text-emerald-700" /> : <PauseCircle className="w-4 h-4 text-amber-700" />}
-                {activeStore.isPaused ? 'Resume Orders' : 'Pause Temporarily'}
-              </button>
+              {activeStore.status === 'ACTIVE' ? (
+                <button
+                  onClick={() => handleTogglePause(activeStore)}
+                  className="px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 border cursor-pointer"
+                >
+                  {activeStore.isPaused ? <PlayCircle className="w-4 h-4 text-emerald-700" /> : <PauseCircle className="w-4 h-4 text-amber-700" />}
+                  {activeStore.isPaused ? 'Resume Orders' : 'Pause Temporarily'}
+                </button>
+              ) : (
+                <div className="w-full mt-1 px-4 py-2.5 rounded-2xl bg-amber-100 text-amber-950 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Store Status: <strong>{activeStore.status}</strong>. Adding products, updating inventory, and fulfilling orders are restricted until Admin approval.
+                    {activeStore.rejectionReason ? ` Reason: ${activeStore.rejectionReason}` : ''}
+                  </span>
+                </div>
+              )}
             </div>
           )}
 

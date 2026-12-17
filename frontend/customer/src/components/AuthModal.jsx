@@ -36,7 +36,12 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
 
   useEffect(() => {
     setSelectedRole(initialRole);
-  }, [initialRole]);
+    const preset = ROLE_OPTIONS.find((r) => r.id === initialRole);
+    if (open && preset && mode === 'login') {
+      setEmail(preset.demoEmail);
+      setPassword('Password@123');
+    }
+  }, [initialRole, open]);
 
   useEffect(() => {
     if (!open) {
@@ -44,6 +49,8 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
       setStatusNote('');
       return;
     }
+    setError('');
+    setStatusNote('');
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKeyDown = (e) => {
@@ -94,14 +101,22 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
     setError('');
     setStatusNote('');
     try {
-      if (!email.trim() || !/^\S+@\S+\.\S+$/.test(email.trim())) {
+      const rawIdentifier = email.trim();
+      const isEmailFormat = /^\S+@\S+\.\S+$/.test(rawIdentifier);
+      if (mode === 'login') {
+        if (!rawIdentifier || (!isEmailFormat && rawIdentifier.replace(/\D/g, '').length < 8)) {
+          setError('Please enter a valid email address or 10-digit mobile number.');
+          setLoading(false);
+          return;
+        }
+      } else if (!rawIdentifier || !isEmailFormat) {
         setError('Please enter a valid email address.');
         setLoading(false);
         return;
       }
 
       if (mode === 'forgot') {
-        const res = await api.post('/auth/forgot-password', { email: email.trim() });
+        const res = await api.post('/auth/forgot-password', { email: rawIdentifier });
         const devCode = res.data?.data?.devResetCode || '';
         if (devCode) setResetCode(String(devCode));
         setStatusNote(
@@ -121,7 +136,7 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
           return;
         }
         await api.post('/auth/reset-password', {
-          email: email.trim(),
+          email: rawIdentifier,
           code: resetCode.trim(),
           newPassword,
         });
@@ -152,39 +167,69 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
         }
       }
 
-      const registerRole = selectedRole === 'ADMIN' ? 'CUSTOMER' : selectedRole;
-      const res =
-        mode === 'login'
-          ? await api.post('/auth/login', { email: email.trim(), password })
-          : await api.post('/auth/register', { name: name.trim(), email: email.trim(), phone: phone.trim(), password, role: registerRole, referralCode });
+      const cleanPhone = phone.trim();
+      const loginPortal =
+        selectedRole === 'ADMIN'
+          ? 'admin'
+          : selectedRole === 'SELLER'
+          ? 'seller'
+          : selectedRole === 'DELIVERY_PARTNER'
+          ? 'delivery'
+          : undefined;
+
+      let res;
+      if (mode === 'login') {
+        res = await api.post('/auth/login', {
+          identifier: rawIdentifier,
+          password,
+          ...(loginPortal ? { portal: loginPortal } : {}),
+        });
+      } else if (selectedRole === 'SELLER') {
+        res = await api.post('/auth/register-seller', {
+          name: name.trim(),
+          email: rawIdentifier,
+          phone: cleanPhone,
+          password,
+          ...(storeName.trim()
+            ? {
+                storeName: storeName.trim(),
+                storeCategory: 'Multi-Category',
+                address: {
+                  line1: storeAddress.trim() || 'Main Commercial Street',
+                  city: storeCity.trim() || 'Bengaluru',
+                  pincode: '560038',
+                },
+              }
+            : {}),
+        });
+      } else if (selectedRole === 'DELIVERY_PARTNER') {
+        res = await api.post('/auth/register-delivery', {
+          name: name.trim(),
+          email: rawIdentifier,
+          phone: cleanPhone,
+          password,
+        });
+      } else {
+        res = await api.post('/auth/register', {
+          name: name.trim(),
+          email: rawIdentifier,
+          ...(cleanPhone ? { phone: cleanPhone } : {}),
+          password,
+          ...(referralCode.trim() ? { referralCode: referralCode.trim() } : {}),
+        });
+      }
 
       const { user, accessToken, refreshToken } = res.data.data;
       const targetPortal = resolvePortalFromRole(user.role);
       persistRoleTokens(targetPortal, accessToken, refreshToken);
-
-      if (mode === 'register' && targetPortal === 'seller' && storeName.trim()) {
-        await axios.post(
-          `${API_BASE}/seller/stores/register`,
-          {
-            name: storeName.trim(),
-            storeCategory: 'Multi-Category',
-            address: {
-              line1: storeAddress.trim() || 'Main Commercial Street',
-              city: storeCity.trim() || 'Bengaluru',
-              pincode: '560038',
-            },
-          },
-          { headers: { Authorization: `Bearer ${accessToken}` } }
-        );
-      }
 
       if (mode === 'register' && targetPortal === 'delivery' && vehicleNumber.trim()) {
         await axios.post(
           `${API_BASE}/delivery/register`,
           {
             fullName: name.trim() || user.name,
-            phone: phone.trim() || '9999999999',
-            email,
+            phone: cleanPhone || '9999999999',
+            email: rawIdentifier,
             vehicleType,
             vehicleNumber: vehicleNumber.trim().toUpperCase(),
             drivingLicenceNumber: licenceNumber.trim() || 'KA01-2026-0001',
@@ -329,10 +374,10 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
                 <Mail className="w-4 h-4 absolute left-3.5 top-3 opacity-50" />
                 <input
                   required
-                  type="email"
+                  type={mode === 'login' ? 'text' : 'email'}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="Email address"
+                  placeholder={mode === 'login' ? 'Email or registered phone number' : 'Email address'}
                   className="w-full pl-10 pr-4 py-2.5 rounded-2xl text-sm border outline-none"
                   style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
                 />

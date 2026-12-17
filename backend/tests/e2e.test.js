@@ -367,3 +367,196 @@ test('6. Strict 10 KM dispatch boundary, Live Tracking ETA, OTP security & Admin
   assert.ok(modList.body.data.length > 0);
 });
 
+test('7. Four-panel Authentication, HTTP-only Cookie Refresh Rotation, Pending Seller Gate, Admin & Super Admin Isolation', async () => {
+  // 1) Public customer registration with empty optional phone works & enforces CUSTOMER role
+  const custEmail = `cust_auth_${Date.now()}@waynemart.com`;
+  const regCust = await request(app).post('/api/v1/auth/register').send({
+    name: 'Test Customer',
+    email: custEmail,
+    phone: '',
+    password: 'Password@123',
+  });
+  assert.equal(regCust.status, 201);
+  assert.equal(regCust.body.data.user.role, 'CUSTOMER');
+  const setCookieHeader = regCust.headers['set-cookie'] || [];
+  assert.ok(setCookieHeader.some((c) => c.includes('wm_refresh_token=') && c.includes('HttpOnly')));
+
+  // Duplicate customer registration rejected with 409
+  const dupCust = await request(app).post('/api/v1/auth/register').send({
+    name: 'Duplicate',
+    email: custEmail,
+    password: 'Password@123',
+  });
+  assert.equal(dupCust.status, 409);
+
+  // Privilege escalation via public /auth/register rejected with 403
+  for (const blockedRole of ['ADMIN', 'SUPER_ADMIN', 'SELLER']) {
+    const esc = await request(app).post('/api/v1/auth/register').send({
+      name: 'Hacker',
+      email: `esc_${blockedRole}_${Date.now()}@waynemart.com`,
+      password: 'Password@123',
+      role: blockedRole,
+    });
+    assert.equal(esc.status, 403);
+  }
+
+  // Wrong password rejected with 401
+  const badLogin = await request(app).post('/api/v1/auth/login').send({
+    email: custEmail,
+    password: 'WrongPassword!',
+  });
+  assert.equal(badLogin.status, 401);
+
+  // Refresh-token rotation & reuse detection + Logout
+  const firstRefresh = regCust.body.data.refreshToken;
+  const rotated = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: firstRefresh });
+  assert.equal(rotated.status, 200);
+  const secondRefresh = rotated.body.data.refreshToken;
+  assert.notEqual(secondRefresh, firstRefresh);
+
+  // Reusing revoked token fails cleanly
+  const reuse = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: firstRefresh });
+  assert.equal(reuse.status, 401);
+
+  // Cookie-based refresh after fresh login
+  const freshLogin = await request(app).post('/api/v1/auth/login').send({
+    identifier: custEmail,
+    password: 'Password@123',
+  });
+  assert.equal(freshLogin.status, 200);
+  const authCookies = freshLogin.headers['set-cookie'];
+  const cookieRefresh = await request(app).post('/api/v1/auth/refresh').set('Cookie', authCookies).send({});
+  assert.equal(cookieRefresh.status, 200);
+  const refreshedCookies = cookieRefresh.headers['set-cookie'];
+
+  const logoutRes = await request(app).post('/api/v1/auth/logout').set('Cookie', refreshedCookies).send({});
+  assert.equal(logoutRes.status, 200);
+
+  // Customer cannot log into Seller, Delivery, Admin, or Super Admin portals
+  for (const restrictedPortal of ['admin', 'super-admin', 'delivery', 'seller']) {
+    const portalDeny = await request(app).post('/api/v1/auth/login').send({
+      email: custEmail,
+      password: 'Password@123',
+      portal: restrictedPortal,
+    });
+    assert.equal(portalDeny.status, 403);
+  }
+
+  // 2) Seller registration creates SELLER + PENDING_APPROVAL store and restricts restricted routes until approved
+  const sellerEmail = `seller_pending_${Date.now()}@waynemart.com`;
+  const regSeller = await request(app).post('/api/v1/auth/register-seller').send({
+    name: 'Pending Seller Owner',
+    email: sellerEmail,
+    phone: `9871${String(Date.now()).slice(-6)}`,
+    password: 'Password@123',
+    storeName: 'Pending Express Store',
+    storeCategory: 'Groceries',
+    address: { line1: 'MG Road', city: 'Bengaluru', pincode: '560001' },
+  });
+  assert.equal(regSeller.status, 201);
+  assert.equal(regSeller.body.data.user.role, 'SELLER');
+  assert.equal(regSeller.body.data.store.status, 'PENDING_APPROVAL');
+  const pendingSellerTok = regSeller.body.data.accessToken;
+  const pendingStoreId = regSeller.body.data.store._id;
+
+  // Pending seller blocked from creating products or updating store settings
+  const blockedProd = await request(app)
+    .post(`/api/v1/seller/products?storeId=${pendingStoreId}`)
+    .set('Authorization', `Bearer ${pendingSellerTok}`)
+    .send({
+      name: 'Blocked Milk',
+      category: 'Dairy & Bakery',
+      sellingPrice: 50,
+      mrp: 60,
+      sku: `BLK-${Date.now()}`,
+    });
+  assert.equal(blockedProd.status, 403);
+
+  const blockedSettings = await request(app)
+    .patch(`/api/v1/seller/stores/settings?storeId=${pendingStoreId}`)
+    .set('Authorization', `Bearer ${pendingSellerTok}`)
+    .send({ isPaused: false });
+  assert.equal(blockedSettings.status, 403);
+
+  // Admin approves store -> Seller can now create product
+  const approveStore = await request(app)
+    .patch(`/api/v1/admin/sellers/${pendingStoreId}/status`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ status: 'ACTIVE' });
+  assert.equal(approveStore.status, 200);
+
+  const allowedProd = await request(app)
+    .post(`/api/v1/seller/products?storeId=${pendingStoreId}`)
+    .set('Authorization', `Bearer ${pendingSellerTok}`)
+    .send({
+      name: 'Approved Farm Milk',
+      category: 'Dairy & Bakery',
+      sellingPrice: 55,
+      mrp: 65,
+      sku: `APR-${Date.now()}`,
+      availableStock: 20,
+    });
+  assert.equal(allowedProd.status, 201);
+
+  // 3) Admin vs Super Admin Isolation
+  const opsLogin = await request(app).post('/api/v1/auth/login').send({
+    email: 'opsadmin@waynemart.com',
+    password: 'Password@123',
+    portal: 'admin',
+  });
+  assert.equal(opsLogin.status, 200);
+  assert.equal(opsLogin.body.data.user.role, 'ADMIN');
+  const opsAdminToken = opsLogin.body.data.accessToken;
+
+  // Normal Admin CAN access /admin/overview
+  const opsOverview = await request(app).get('/api/v1/admin/overview').set('Authorization', `Bearer ${opsAdminToken}`);
+  assert.equal(opsOverview.status, 200);
+
+  // Normal Admin CANNOT login to super-admin portal or access Super Admin endpoints
+  const opsSuperLogin = await request(app).post('/api/v1/auth/login').send({
+    email: 'opsadmin@waynemart.com',
+    password: 'Password@123',
+    portal: 'super-admin',
+  });
+  assert.equal(opsSuperLogin.status, 403);
+
+  const opsSuperOv = await request(app).get('/api/v1/admin/super/overview').set('Authorization', `Bearer ${opsAdminToken}`);
+  assert.equal(opsSuperOv.status, 403);
+
+  const opsCreateStaff = await request(app)
+    .post('/api/v1/admin/staff')
+    .set('Authorization', `Bearer ${opsAdminToken}`)
+    .send({ name: 'Rogue', email: 'rogue@waynemart.com', phone: '9800009999', role: 'ADMIN' });
+  assert.equal(opsCreateStaff.status, 403);
+
+  const opsPatchCfg = await request(app)
+    .patch('/api/v1/admin/config')
+    .set('Authorization', `Bearer ${opsAdminToken}`)
+    .send({ platformFee: 999 });
+  assert.equal(opsPatchCfg.status, 403);
+
+  // Super Admin login succeeds on super-admin portal and accesses staff & governance
+  const superLogin = await request(app).post('/api/v1/auth/login').send({
+    email: 'admin@waynemart.com',
+    password: 'Password@123',
+    portal: 'super-admin',
+  });
+  assert.equal(superLogin.status, 200);
+  assert.equal(superLogin.body.data.user.role, 'SUPER_ADMIN');
+  const superToken = superLogin.body.data.accessToken;
+
+  const superOv = await request(app).get('/api/v1/admin/super/overview').set('Authorization', `Bearer ${superToken}`);
+  assert.equal(superOv.status, 200);
+
+  const createStaff = await request(app)
+    .post('/api/v1/admin/staff')
+    .set('Authorization', `Bearer ${superToken}`)
+    .send({
+      name: 'Verified Ops Lead',
+      email: `ops_${Date.now()}@waynemart.com`,
+      phone: `9888${String(Date.now()).slice(-6)}`,
+      role: 'OPS_ADMIN',
+    });
+  assert.equal(createStaff.status, 201);
+});
+

@@ -2,11 +2,63 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const env = require('../config/env');
 const User = require('../models/User');
+const Store = require('../models/Store');
 const RefreshToken = require('../models/RefreshToken');
 const QuickOrder = require('../models/QuickOrder');
 const { sendSuccess, sendError, presentUser } = require('../views/apiResponseView');
 const { recordAudit } = require('../services/auditService');
 const { sendNotification } = require('../services/notificationService');
+
+const REFRESH_COOKIE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+function getRefreshCookieName(req) {
+  const portal = String(req?.headers?.['x-portal'] || req?.body?.portal || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '');
+  if (['customer', 'seller', 'delivery', 'admin', 'super-admin'].includes(portal)) {
+    return `wm_refresh_${portal}`;
+  }
+  return 'wm_refresh_token';
+}
+
+function getRefreshCookieOptions() {
+  const isProd = env.nodeEnv === 'production';
+  return {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: isProd ? 'none' : 'lax',
+    path: '/api/v1/auth',
+    maxAge: REFRESH_COOKIE_MAX_AGE_MS,
+  };
+}
+
+function setRefreshCookie(res, req, rawRefresh) {
+  const opts = getRefreshCookieOptions();
+  res.cookie(getRefreshCookieName(req), rawRefresh, opts);
+  res.cookie('wm_refresh_token', rawRefresh, opts);
+}
+
+function clearRefreshCookie(res, req) {
+  const opts = getRefreshCookieOptions();
+  const clearOpts = {
+    httpOnly: opts.httpOnly,
+    secure: opts.secure,
+    sameSite: opts.sameSite,
+    path: opts.path,
+  };
+  res.clearCookie(getRefreshCookieName(req), clearOpts);
+  res.clearCookie('wm_refresh_token', clearOpts);
+}
+
+function extractRefreshToken(req) {
+  const cookieName = getRefreshCookieName(req);
+  return (
+    req.body?.refreshToken ||
+    req.cookies?.[cookieName] ||
+    req.cookies?.wm_refresh_token ||
+    ''
+  );
+}
 
 function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -35,11 +87,19 @@ async function issueAuthTokens(user, req) {
 
 async function register(req, res, next) {
   try {
-    const { name, email, phone, password, role = 'CUSTOMER', referralCode } = req.body;
-    const allowedSelfSignupRoles = ['CUSTOMER', 'SELLER', 'DELIVERY_PARTNER'];
-    const finalRole = allowedSelfSignupRoles.includes(role) ? role : 'CUSTOMER';
+    const { name, email, phone, password, role, referralCode } = req.body;
+    if (role && role !== 'CUSTOMER') {
+      return sendError(res, {
+        status: 403,
+        message: 'Public registration creates Customer accounts only. Use Seller onboarding or Admin provisioning for other roles.',
+        code: 'PUBLIC_ROLE_RESTRICTED',
+      });
+    }
 
-    const existing = await User.findOne({ $or: [{ email: email.toLowerCase() }, ...(phone ? [{ phone }] : [])] });
+    const cleanPhone = phone && String(phone).trim() ? String(phone).trim() : undefined;
+    const existing = await User.findOne({
+      $or: [{ email: email.toLowerCase() }, ...(cleanPhone ? [{ phone: cleanPhone }] : [])],
+    });
     if (existing) {
       return sendError(res, { status: 409, message: 'Email or mobile number already registered', code: 'ACCOUNT_EXISTS' });
     }
@@ -56,11 +116,11 @@ async function register(req, res, next) {
     }
 
     const user = await User.create({
-      name,
-      email: email.toLowerCase(),
-      phone,
+      name: name.trim(),
+      email: email.toLowerCase().trim(),
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
       password,
-      role: finalRole,
+      role: 'CUSTOMER',
       referredBy,
       walletBalance: referredBy ? 50 : 0,
       loyaltyPoints: referredBy ? 50 : 25,
@@ -68,6 +128,8 @@ async function register(req, res, next) {
     });
 
     const tokens = await issueAuthTokens(user, req);
+    setRefreshCookie(res, req, tokens.refreshToken);
+
     await recordAudit({
       actor: user._id,
       actorRole: user.role,
@@ -86,7 +148,7 @@ async function register(req, res, next) {
 
     return sendSuccess(res, {
       status: 201,
-      message: 'Account registered successfully',
+      message: 'Customer account registered successfully',
       data: { user: presentUser(user), ...tokens },
     });
   } catch (err) {
@@ -94,9 +156,164 @@ async function register(req, res, next) {
   }
 }
 
+async function registerSeller(req, res, next) {
+  try {
+    const {
+      name,
+      email,
+      phone,
+      password,
+      storeName,
+      storeCategory = 'Multi-Category',
+      address,
+      lat,
+      lng,
+      documents,
+      bankDetails,
+    } = req.body;
+
+    const cleanPhone = String(phone || '').trim();
+    const existing = await User.findOne({
+      $or: [{ email: email.toLowerCase().trim() }, ...(cleanPhone ? [{ phone: cleanPhone }] : [])],
+    });
+    if (existing) {
+      return sendError(res, {
+        status: 409,
+        message: 'Email or mobile already registered. Please sign in and register your store from Seller Console.',
+        code: 'ACCOUNT_EXISTS',
+      });
+    }
+
+    const user = await User.create({
+      name: name.trim(),
+      email: email.toLowerCase().trim(),
+      phone: cleanPhone,
+      password,
+      role: 'SELLER',
+      lastLoginAt: new Date(),
+    });
+
+    let store = null;
+    if (storeName && String(storeName).trim()) {
+      const cleanStoreName = String(storeName).trim();
+      const slugBase = cleanStoreName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+      const slug = `${slugBase || 'store'}-${Date.now().toString().slice(-4)}`;
+      const acct = bankDetails?.accountNumber || '';
+      store = await Store.create({
+        owner: user._id,
+        branchCode: `BR-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
+        storeType: 'SELLER_STORE',
+        name: cleanStoreName,
+        slug,
+        storeCategory,
+        ownerDetails: {
+          fullName: user.name,
+          phone: cleanPhone,
+          email: user.email,
+          mobileVerified: true,
+          emailVerified: true,
+        },
+        address: {
+          line1: address?.line1?.trim() || 'Commercial Main Street',
+          city: address?.city?.trim() || 'Bengaluru',
+          state: address?.state?.trim() || 'Karnataka',
+          pincode: address?.pincode?.trim() || '560038',
+        },
+        location: { type: 'Point', coordinates: [Number(lng ?? 77.5946), Number(lat ?? 12.9716)] },
+        documents: documents || {},
+        bankDetails: {
+          accountHolder: bankDetails?.accountHolder || user.name,
+          accountNumberMasked: acct.length > 4 ? `XXXX${acct.slice(-4)}` : 'XXXX0000',
+          accountNumberEncrypted: acct,
+          ifscCode: bankDetails?.ifscCode || '',
+          upiId: bankDetails?.upiId || '',
+        },
+        status: 'PENDING_APPROVAL',
+      });
+    }
+
+    const tokens = await issueAuthTokens(user, req);
+    setRefreshCookie(res, req, tokens.refreshToken);
+
+    await recordAudit({
+      actor: user._id,
+      actorRole: 'SELLER',
+      action: 'SELLER_REGISTERED',
+      resourceType: 'User',
+      resourceId: user._id,
+      details: { storeId: store?._id || null, storeStatus: store?.status || null },
+      ipAddress: req.ip,
+    });
+
+    return sendSuccess(res, {
+      status: 201,
+      message: store
+        ? 'Seller & Store registered! Awaiting Admin approval before going live.'
+        : 'Seller account created! Submit your store application to go live.',
+      data: { user: presentUser(user), store, ...tokens },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function registerDelivery(req, res, next) {
+  try {
+    const { name, email, phone, password } = req.body;
+    const cleanPhone = String(phone || '').trim();
+    const existing = await User.findOne({
+      $or: [{ email: email.toLowerCase().trim() }, ...(cleanPhone ? [{ phone: cleanPhone }] : [])],
+    });
+    if (existing) {
+      return sendError(res, { status: 409, message: 'Email or mobile number already registered', code: 'ACCOUNT_EXISTS' });
+    }
+
+    const user = await User.create({
+      name: name.trim(),
+      email: email.toLowerCase().trim(),
+      phone: cleanPhone,
+      password,
+      role: 'DELIVERY_PARTNER',
+      lastLoginAt: new Date(),
+    });
+
+    const tokens = await issueAuthTokens(user, req);
+    setRefreshCookie(res, req, tokens.refreshToken);
+
+    await recordAudit({
+      actor: user._id,
+      actorRole: 'DELIVERY_PARTNER',
+      action: 'DELIVERY_USER_REGISTERED',
+      resourceType: 'User',
+      resourceId: user._id,
+      ipAddress: req.ip,
+    });
+
+    return sendSuccess(res, {
+      status: 201,
+      message: 'Delivery Partner account registered cleanly',
+      data: { user: presentUser(user), ...tokens },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+function isRoleAllowedForPortal(userRole, portal) {
+  const p = String(portal || '').toLowerCase();
+  if (!p) return true;
+  if (p === 'super-admin') return userRole === 'SUPER_ADMIN';
+  if (p === 'admin') {
+    return ['ADMIN', 'SUPER_ADMIN', 'OPS_ADMIN', 'SELLER_ADMIN', 'DELIVERY_ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN', 'CATALOGUE_MANAGER'].includes(userRole);
+  }
+  if (p === 'seller') return ['SELLER', 'SELLER_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(userRole);
+  if (p === 'delivery') return ['DELIVERY_PARTNER', 'ADMIN', 'SUPER_ADMIN'].includes(userRole);
+  return true;
+}
+
 async function login(req, res, next) {
   try {
-    const { identifier, email, password } = req.body;
+    const { identifier, email, password, portal } = req.body;
     const lookup = (identifier || email || '').trim();
     if (!lookup || !password) {
       return sendError(res, { status: 400, message: 'Email/phone and password are required', code: 'MISSING_CREDENTIALS' });
@@ -107,22 +324,32 @@ async function login(req, res, next) {
     }).select('+password');
 
     if (!user || !(await user.comparePassword(password))) {
-      return sendError(res, { status: 401, message: 'Invalid credentials', code: 'INVALID_CREDENTIALS' });
+      return sendError(res, { status: 401, message: 'Invalid email/phone or password', code: 'INVALID_CREDENTIALS' });
     }
     if (!user.isActive) {
       return sendError(res, { status: 403, message: 'Account suspended. Please contact support.', code: 'ACCOUNT_SUSPENDED' });
+    }
+    if (portal && !isRoleAllowedForPortal(user.role, portal)) {
+      return sendError(res, {
+        status: 403,
+        message: `Access denied: ${user.role} account cannot sign in to ${portal} portal`,
+        code: 'PORTAL_ROLE_MISMATCH',
+      });
     }
 
     user.lastLoginAt = new Date();
     await user.save();
 
     const tokens = await issueAuthTokens(user, req);
+    setRefreshCookie(res, req, tokens.refreshToken);
+
     await recordAudit({
       actor: user._id,
       actorRole: user.role,
       action: 'USER_LOGIN',
       resourceType: 'User',
       resourceId: user._id,
+      details: { portal: portal || 'direct' },
       ipAddress: req.ip,
     });
 
@@ -137,23 +364,34 @@ async function login(req, res, next) {
 
 async function refresh(req, res, next) {
   try {
-    const { refreshToken } = req.body;
+    const refreshToken = extractRefreshToken(req);
     if (!refreshToken) {
       return sendError(res, { status: 400, message: 'Refresh token required', code: 'REFRESH_REQUIRED' });
     }
 
-    const stored = await RefreshToken.findOne({
-      tokenHash: hashToken(refreshToken),
-      revokedAt: null,
-      expiresAt: { $gt: new Date() },
-    });
+    const tokenHash = hashToken(refreshToken);
+    const stored = await RefreshToken.findOne({ tokenHash });
 
     if (!stored) {
+      clearRefreshCookie(res, req);
       return sendError(res, { status: 401, message: 'Invalid or expired refresh token', code: 'INVALID_REFRESH_TOKEN' });
+    }
+
+    // Detect revoked refresh token reuse and revoke active sessions defensively
+    if (stored.revokedAt) {
+      await RefreshToken.updateMany({ user: stored.user, revokedAt: null }, { $set: { revokedAt: new Date() } });
+      clearRefreshCookie(res, req);
+      return sendError(res, { status: 401, message: 'Refresh token already rotated; please sign in again', code: 'TOKEN_REUSE_DETECTED' });
+    }
+
+    if (stored.expiresAt <= new Date()) {
+      clearRefreshCookie(res, req);
+      return sendError(res, { status: 401, message: 'Refresh token expired; please sign in again', code: 'REFRESH_EXPIRED' });
     }
 
     const user = await User.findById(stored.user);
     if (!user || !user.isActive) {
+      clearRefreshCookie(res, req);
       return sendError(res, { status: 401, message: 'User account inactive', code: 'UNAUTHORIZED' });
     }
 
@@ -161,6 +399,8 @@ async function refresh(req, res, next) {
     await stored.save();
 
     const tokens = await issueAuthTokens(user, req);
+    setRefreshCookie(res, req, tokens.refreshToken);
+
     return sendSuccess(res, {
       message: 'Token refreshed',
       data: { user: presentUser(user), ...tokens },
@@ -172,10 +412,11 @@ async function refresh(req, res, next) {
 
 async function logout(req, res, next) {
   try {
-    const { refreshToken } = req.body || {};
+    const refreshToken = extractRefreshToken(req);
     if (refreshToken) {
       await RefreshToken.updateOne({ tokenHash: hashToken(refreshToken) }, { $set: { revokedAt: new Date() } });
     }
+    clearRefreshCookie(res, req);
     return sendSuccess(res, { message: 'Logged out cleanly' });
   } catch (err) {
     return next(err);
@@ -302,6 +543,8 @@ async function resetPassword(req, res, next) {
 
 module.exports = {
   register,
+  registerSeller,
+  registerDelivery,
   login,
   refresh,
   logout,

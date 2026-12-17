@@ -24,9 +24,10 @@ router.post('/catalogue', adminController.manageGlobalCatalogue);
 router.get('/coupons', adminController.manageCoupons);
 router.post('/coupons', adminController.manageCoupons);
 router.get('/config', adminController.getOrUpdatePlatformConfig);
-router.patch('/config', adminController.getOrUpdatePlatformConfig);
-router.get('/staff', adminController.manageAdminStaff);
-router.post('/staff', adminController.manageAdminStaff);
-router.get('/audit-fraud', adminController.getAuditAndFraudAlerts);
+router.patch('/config', authorizeRole('SUPER_ADMIN'), adminController.getOrUpdatePlatformConfig);
+router.get('/staff', authorizeRole('SUPER_ADMIN'), adminController.manageAdminStaff);
+router.post('/staff', authorizeRole('SUPER_ADMIN'), adminController.manageAdminStaff);
+router.get('/audit-fraud', authorizeRole('SUPER_ADMIN'), adminController.getAuditAndFraudAlerts);
+router.get('/super/overview', authorizeRole('SUPER_ADMIN'), adminController.getOverview);
 
 module.exports = router;

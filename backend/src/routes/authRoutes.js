@@ -7,22 +7,58 @@ const { authLimiter } = require('../middleware/rateLimiter');
 
 const router = express.Router();
 
+const optionalPhone = z.preprocess(
+  (v) => (typeof v === 'string' && !v.trim() ? undefined : v),
+  z.string().min(8).optional()
+);
+
 const registerSchema = z.object({
   name: z.string().min(2),
   email: z.string().email(),
-  phone: z.string().min(8).optional(),
+  phone: optionalPhone,
   password: z.string().min(6),
-  role: z.enum(['CUSTOMER', 'SELLER', 'DELIVERY_PARTNER']).optional(),
+  role: z.string().optional(),
   referralCode: z.string().optional(),
+});
+
+const registerSellerSchema = z.object({
+  name: z.string().min(2),
+  email: z.string().email(),
+  phone: z.string().min(8),
+  password: z.string().min(6),
+  storeName: z.string().min(2).optional(),
+  storeCategory: z.string().optional(),
+  address: z
+    .object({
+      line1: z.string().min(2).optional(),
+      city: z.string().min(2).optional(),
+      state: z.string().optional(),
+      pincode: z.string().min(4).optional(),
+    })
+    .optional(),
+  lat: z.number().optional(),
+  lng: z.number().optional(),
+  documents: z.record(z.any()).optional(),
+  bankDetails: z.record(z.any()).optional(),
+});
+
+const registerDeliverySchema = z.object({
+  name: z.string().min(2),
+  email: z.string().email(),
+  phone: z.string().min(8),
+  password: z.string().min(6),
 });
 
 const loginSchema = z.object({
   identifier: z.string().optional(),
   email: z.string().optional(),
   password: z.string().min(1),
+  portal: z.string().optional(),
 });
 
 router.post('/register', authLimiter, validateRequest(registerSchema), authController.register);
+router.post('/register-seller', authLimiter, validateRequest(registerSellerSchema), authController.registerSeller);
+router.post('/register-delivery', authLimiter, validateRequest(registerDeliverySchema), authController.registerDelivery);
 router.post('/login', authLimiter, validateRequest(loginSchema), authController.login);
 router.post('/refresh', authController.refresh);
 router.post('/logout', authController.logout);

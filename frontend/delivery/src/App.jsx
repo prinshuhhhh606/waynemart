@@ -38,6 +38,7 @@ function consumeSsoHash(tokenKey, refreshKey) {
 function DeliveryPartnerApp() {
   const [user, setUser] = useState(null);
   const [authMode, setAuthMode] = useState('login');
+  const [authError, setAuthError] = useState('');
   const [authForm, setAuthForm] = useState({ name: '', email: 'delivery@waynemart.com', phone: '', password: 'Password@123' });
 
   const [needsProfileReg, setNeedsProfileReg] = useState(false);
@@ -122,14 +123,25 @@ function DeliveryPartnerApp() {
   useEffect(() => {
     consumeSsoHash('waynemart_delivery_token', 'waynemart_delivery_refresh');
     const token = localStorage.getItem('waynemart_delivery_token');
-    if (token) {
+    const refresh = localStorage.getItem('waynemart_delivery_refresh');
+    if (token || refresh) {
       api
         .get('/auth/me')
         .then((r) => {
-          setUser(r.data.data.user);
+          const u = r.data.data.user;
+          if (!['DELIVERY_PARTNER', 'ADMIN', 'SUPER_ADMIN'].includes(u.role)) {
+            localStorage.removeItem('waynemart_delivery_token');
+            localStorage.removeItem('waynemart_delivery_refresh');
+            setAuthError(`Access denied: ${u.role} accounts cannot open Delivery Partner workspace.`);
+            return;
+          }
+          setUser(u);
           loadDashboard();
         })
-        .catch(() => localStorage.removeItem('waynemart_delivery_token'));
+        .catch(() => {
+          localStorage.removeItem('waynemart_delivery_token');
+          localStorage.removeItem('waynemart_delivery_refresh');
+        });
     }
   }, []);
 
@@ -244,18 +256,42 @@ function DeliveryPartnerApp() {
 
   const handleAuth = async (e) => {
     e.preventDefault();
+    setAuthError('');
     try {
       const res =
         authMode === 'login'
-          ? await api.post('/auth/login', { email: authForm.email, password: authForm.password })
-          : await api.post('/auth/register', { ...authForm, role: 'DELIVERY_PARTNER' });
-      localStorage.setItem('waynemart_delivery_token', res.data.data.accessToken);
-      localStorage.setItem('waynemart_delivery_refresh', res.data.data.refreshToken);
-      setUser(res.data.data.user);
+          ? await api.post('/auth/login', { identifier: authForm.email.trim(), password: authForm.password, portal: 'delivery' })
+          : await api.post('/auth/register-delivery', {
+              name: authForm.name.trim(),
+              email: authForm.email.trim(),
+              phone: authForm.phone.trim(),
+              password: authForm.password,
+            });
+      const { user: authedUser, accessToken, refreshToken } = res.data.data;
+      if (!['DELIVERY_PARTNER', 'ADMIN', 'SUPER_ADMIN'].includes(authedUser.role)) {
+        setAuthError(`Access denied: ${authedUser.role} account cannot access Delivery Partner portal.`);
+        return;
+      }
+      localStorage.setItem('waynemart_delivery_token', accessToken);
+      localStorage.setItem('waynemart_delivery_refresh', refreshToken);
+      setUser(authedUser);
       await loadDashboard();
     } catch (err) {
-      notify(err?.response?.data?.message || 'Sign in failed');
+      const msg = err?.response?.data?.message || 'Sign in failed';
+      setAuthError(msg);
+      notify(msg);
     }
+  };
+
+  const handleLogout = async () => {
+    const refreshToken = localStorage.getItem('waynemart_delivery_refresh');
+    await api.post('/auth/logout', refreshToken ? { refreshToken } : {}).catch(() => {});
+    localStorage.removeItem('waynemart_delivery_token');
+    localStorage.removeItem('waynemart_delivery_refresh');
+    setUser(null);
+    setPartner(null);
+    setActiveOrders([]);
+    setOffers([]);
   };
 
   const handleRegisterPartner = async (e) => {
@@ -445,7 +481,10 @@ function DeliveryPartnerApp() {
                 <button
                   key={m}
                   type="button"
-                  onClick={() => setAuthMode(m)}
+                  onClick={() => {
+                    setAuthMode(m);
+                    setAuthError('');
+                  }}
                   className="flex-1 py-1.5 rounded-full text-xs font-bold capitalize cursor-pointer"
                   style={{ backgroundColor: authMode === m ? 'var(--bg-accent)' : 'transparent', color: authMode === m ? '#fff' : 'var(--text-primary)' }}
                 >
@@ -453,6 +492,7 @@ function DeliveryPartnerApp() {
                 </button>
               ))}
             </div>
+            {authError && <div className="text-xs px-3 py-2 rounded-xl bg-red-100 text-red-800 font-medium">{authError}</div>}
             {authMode === 'register' && (
               <>
                 <input required placeholder="Full Name" value={authForm.name} onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })} className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
@@ -493,10 +533,7 @@ function DeliveryPartnerApp() {
           </a>
           <ThemeSwitcher />
           <button
-            onClick={() => {
-              localStorage.removeItem('waynemart_delivery_token');
-              setUser(null);
-            }}
+            onClick={handleLogout}
             className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
             title="Logout"
           >

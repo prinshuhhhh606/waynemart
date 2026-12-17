@@ -10,7 +10,7 @@ function validateRequest(schema, target = 'body') {
       }));
       return sendError(res, {
         status: 400,
-        message: 'Validation failed',
+        message: errors[0] ? `${errors[0].path || 'Input'}: ${errors[0].message}` : 'Validation failed',
         code: 'VALIDATION_ERROR',
         errors,
       });

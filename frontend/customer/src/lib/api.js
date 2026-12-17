@@ -3,10 +3,19 @@ import axios from 'axios';
 const PROD_API_URL = 'https://waynemart.onrender.com/api/v1';
 const PROD_SOCKET_URL = 'https://waynemart.onrender.com';
 
-export const API_BASE =
-  import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:5000/api/v1' : PROD_API_URL);
+function normalizeApiBase(raw) {
+  const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return PROD_API_URL;
+  return trimmed.endsWith('/api/v1') ? trimmed : `${trimmed}/api/v1`;
+}
+
+export const API_BASE = normalizeApiBase(
+  import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:5000/api/v1' : PROD_API_URL)
+);
 export const SOCKET_URL =
-  import.meta.env.VITE_SOCKET_URL || (import.meta.env.DEV ? 'http://localhost:5000' : PROD_SOCKET_URL);
+  String(import.meta.env.VITE_SOCKET_URL || (import.meta.env.DEV ? 'http://localhost:5000' : PROD_SOCKET_URL))
+    .trim()
+    .replace(/\/+$/, '');
 export const BACKEND_ORIGIN = API_BASE.replace(/\/api\/v1\/?$/, '').replace(/\/+$/, '');
 
 export function resolveMediaUrl(url) {
@@ -21,6 +30,8 @@ export function resolveMediaUrl(url) {
 export const api = axios.create({
   baseURL: API_BASE,
   timeout: 35000,
+  withCredentials: true,
+  headers: { 'x-portal': 'customer' },
 });
 
 api.interceptors.request.use((config) => {
@@ -28,22 +39,34 @@ api.interceptors.request.use((config) => {
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
+  config.headers['x-portal'] = 'customer';
   return config;
 });
 
 api.interceptors.response.use(
   (res) => res,
   async (error) => {
-    const original = error.config;
-    if (error.response?.status === 401 && !original._retry) {
+    const original = error.config || {};
+    const url = String(original.url || '');
+    const isAuthEndpoint =
+      url.includes('/auth/login') ||
+      url.includes('/auth/register') ||
+      url.includes('/auth/refresh') ||
+      url.includes('/auth/logout');
+
+    if (error.response?.status === 401 && !original._retry && !isAuthEndpoint) {
       const refreshToken = localStorage.getItem('waynemart_customer_refresh');
-      if (refreshToken) {
+      if (refreshToken || original.headers?.Authorization) {
         original._retry = true;
         try {
-          const r = await axios.post(`${API_BASE}/auth/refresh`, { refreshToken });
+          const r = await axios.post(
+            `${API_BASE}/auth/refresh`,
+            refreshToken ? { refreshToken } : {},
+            { withCredentials: true, headers: { 'x-portal': 'customer' } }
+          );
           const { accessToken, refreshToken: nextRefresh } = r.data.data;
           localStorage.setItem('waynemart_customer_token', accessToken);
-          localStorage.setItem('waynemart_customer_refresh', nextRefresh);
+          if (nextRefresh) localStorage.setItem('waynemart_customer_refresh', nextRefresh);
           original.headers.Authorization = `Bearer ${accessToken}`;
           return api(original);
         } catch {

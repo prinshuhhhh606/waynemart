@@ -41,8 +41,30 @@ function createApp() {
         }
       },
       credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'x-portal', 'x-razorpay-signature'],
     })
   );
+  app.use((req, _res, next) => {
+    const raw = req.headers.cookie || '';
+    const cookies = {};
+    if (raw) {
+      raw.split(';').forEach((part) => {
+        const idx = part.indexOf('=');
+        if (idx > 0) {
+          const k = part.slice(0, idx).trim();
+          const v = part.slice(idx + 1).trim();
+          try {
+            cookies[k] = decodeURIComponent(v);
+          } catch {
+            cookies[k] = v;
+          }
+        }
+      });
+    }
+    req.cookies = cookies;
+    next();
+  });
   app.use(compression());
   app.use(express.json({ limit: '4mb' }));
   app.use(express.urlencoded({ extended: true }));

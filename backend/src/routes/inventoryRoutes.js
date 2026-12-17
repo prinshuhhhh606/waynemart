@@ -11,8 +11,8 @@ router.get('/', validateStore(), inventoryController.getStoreInventory);
 router.post('/adjust', validateStore({ requireActive: true }), inventoryController.updateStock);
 router.get('/forecast', validateStore(), inventoryController.getInventoryForecast);
 router.get('/warehouses', validateStore(), inventoryController.getWarehouses);
-router.post('/warehouses', validateStore(), inventoryController.createWarehouse);
-router.post('/warehouses/:warehouseId/grn', validateStore(), inventoryController.recordWarehouseGrn);
+router.post('/warehouses', validateStore({ requireActive: true }), inventoryController.createWarehouse);
+router.post('/warehouses/:warehouseId/grn', validateStore({ requireActive: true }), inventoryController.recordWarehouseGrn);
 router.post('/transfer', inventoryController.transferBranchStock);
 
 module.exports = router;

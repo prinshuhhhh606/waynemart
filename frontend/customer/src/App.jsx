@@ -164,9 +164,10 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
 
   const bootstrapSession = async () => {
     const token = localStorage.getItem('waynemart_customer_token');
-    if (token) {
+    const refresh = localStorage.getItem('waynemart_customer_refresh');
+    if (token || refresh) {
       try {
-        const [meRes, notifRes] = await Promise.all([api.get('/auth/me'), api.get('/notifications')]);
+        const meRes = await api.get('/auth/me');
         const u = meRes.data.data.user;
         setUser(u);
         const def = u.addresses?.find((a) => a.isDefault) || u.addresses?.[0] || null;
@@ -176,10 +177,17 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
             setCoords({ lat: def.location.coordinates[1], lng: def.location.coordinates[0], label: `${def.line1}, ${def.city}` });
           }
         }
-        setUnreadNotifs(notifRes.data.data.unreadCount || 0);
-        setNotifications(notifRes.data.data.notifications || []);
+        try {
+          const notifRes = await api.get('/notifications');
+          setUnreadNotifs(notifRes.data.data.unreadCount || 0);
+          setNotifications(notifRes.data.data.notifications || []);
+        } catch {
+          setUnreadNotifs(0);
+          setNotifications([]);
+        }
       } catch {
         localStorage.removeItem('waynemart_customer_token');
+        localStorage.removeItem('waynemart_customer_refresh');
       }
     }
   };
@@ -383,7 +391,9 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    const refreshToken = localStorage.getItem('waynemart_customer_refresh');
+    await api.post('/auth/logout', refreshToken ? { refreshToken } : {}).catch(() => {});
     localStorage.removeItem('waynemart_customer_token');
     localStorage.removeItem('waynemart_customer_refresh');
     setUser(null);

@@ -14,9 +14,25 @@ const QuickOrder = require('../models/QuickOrder');
 const SupportTicket = require('../models/SupportTicket');
 const FinancialLedger = require('../models/FinancialLedger');
 
+async function ensureDefaultAdminRoles() {
+  const existingNormalAdmin = await User.findOne({ email: 'opsadmin@waynemart.com' });
+  if (!existingNormalAdmin) {
+    await User.create({
+      name: 'Neha Kulkarni (Operations Admin)',
+      email: 'opsadmin@waynemart.com',
+      phone: '9800000009',
+      password: 'Password@123',
+      role: 'ADMIN',
+      isEmailVerified: true,
+      isPhoneVerified: true,
+    });
+  }
+}
+
 async function seedIfEmpty({ forceReset = false } = {}) {
   const existingUsers = await User.countDocuments({});
   if (existingUsers > 0 && !forceReset) {
+    await ensureDefaultAdminRoles();
     return { skipped: true };
   }
 
@@ -80,6 +96,8 @@ async function seedIfEmpty({ forceReset = false } = {}) {
     isEmailVerified: true,
     isPhoneVerified: true,
   });
+
+  await ensureDefaultAdminRoles();
 
   const customerUser = await User.create({
     name: 'Ananya Sharma',

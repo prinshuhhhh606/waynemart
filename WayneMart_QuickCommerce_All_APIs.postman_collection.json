@@ -63,7 +63,7 @@
       "name": "01. Auth & Privacy (/auth)",
       "item": [
         {
-          "name": "Register Account (Customer / Seller / Delivery Partner)",
+          "name": "Register Customer Account (Customer Only)",
           "event": [
             {
               "listen": "test",
@@ -83,9 +83,60 @@
             "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"Aarav Sharma\",\n  \"email\": \"aarav.qc@waynemart.com\",\n  \"phone\": \"9876543210\",\n  \"password\": \"Password@123\",\n  \"role\": \"CUSTOMER\",\n  \"referralCode\": \"\"\n}"
+              "raw": "{\n  \"name\": \"Aarav Sharma\",\n  \"email\": \"aarav.qc@waynemart.com\",\n  \"phone\": \"9876543210\",\n  \"password\": \"Password@123\",\n  \"referralCode\": \"\"\n}"
             },
             "url": "{{baseUrl}}/auth/register"
+          }
+        },
+        {
+          "name": "Register Seller + Pending Store (/auth/register-seller)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.accessToken) pm.collectionVariables.set('sellerToken', j.data.accessToken);",
+                  "if (j?.data?.refreshToken) pm.collectionVariables.set('refreshToken', j.data.refreshToken);",
+                  "if (j?.data?.store?._id) pm.collectionVariables.set('storeId', j.data.store._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Kavya Stores Owner\",\n  \"email\": \"kavya.seller@waynemart.com\",\n  \"phone\": \"9876501234\",\n  \"password\": \"Password@123\",\n  \"storeName\": \"Kavya Express Organics\",\n  \"storeCategory\": \"Multi-Category\",\n  \"address\": {\n    \"line1\": \"88 Indiranagar 100ft Rd\",\n    \"city\": \"Bengaluru\",\n    \"pincode\": \"560038\"\n  }\n}"
+            },
+            "url": "{{baseUrl}}/auth/register-seller"
+          }
+        },
+        {
+          "name": "Register Delivery Partner (/auth/register-delivery)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.accessToken) pm.collectionVariables.set('riderToken', j.data.accessToken);",
+                  "if (j?.data?.refreshToken) pm.collectionVariables.set('refreshToken', j.data.refreshToken);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Suresh Rider\",\n  \"email\": \"suresh.rider@waynemart.com\",\n  \"phone\": \"9876505678\",\n  \"password\": \"Password@123\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/register-delivery"
           }
         },
         {
@@ -166,7 +217,19 @@
           }
         },
         {
-          "name": "Login Admin (Seeded — Auto-Saves adminToken)",
+          "name": "Login Operations Admin (Normal ADMIN)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"opsadmin@waynemart.com\",\n  \"password\": \"Password@123\",\n  \"portal\": \"admin\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "Login Super Admin (Seeded — Auto-Saves adminToken)",
           "event": [
             {
               "listen": "test",
@@ -185,7 +248,7 @@
             "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"admin@waynemart.com\",\n  \"password\": \"Password@123\"\n}"
+              "raw": "{\n  \"email\": \"admin@waynemart.com\",\n  \"password\": \"Password@123\",\n  \"portal\": \"super-admin\"\n}"
             },
             "url": "{{baseUrl}}/auth/login"
           }
@@ -1320,6 +1383,14 @@
             "method": "GET",
             "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
             "url": "{{baseUrl}}/admin/overview"
+          }
+        },
+        {
+          "name": "Super Admin Exclusive Overview",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/super/overview"
           }
         },
         {

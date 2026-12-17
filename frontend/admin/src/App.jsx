@@ -42,13 +42,31 @@ function consumeSsoHash(tokenKey, refreshKey) {
 }
 
 function AdminCommandCenter() {
+  const [panelMode, setPanelMode] = useState(() =>
+    typeof window !== 'undefined' && window.location.pathname.startsWith('/super-admin') ? 'super-admin' : 'admin'
+  );
   const [user, setUser] = useState(null);
-  const [email, setEmail] = useState('admin@waynemart.com');
+  const [email, setEmail] = useState(() =>
+    typeof window !== 'undefined' && window.location.pathname.startsWith('/super-admin')
+      ? 'admin@waynemart.com'
+      : 'opsadmin@waynemart.com'
+  );
   const [password, setPassword] = useState('Password@123');
-  const [tab, setTab] = useState('overview');
+  const [authError, setAuthError] = useState('');
+  const [tab, setTab] = useState(() =>
+    typeof window !== 'undefined' && window.location.pathname.startsWith('/super-admin') ? 'super-admin' : 'overview'
+  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toast, setToast] = useState('');
+  const [staffList, setStaffList] = useState([]);
+  const [staffForm, setStaffForm] = useState({
+    name: '',
+    email: '',
+    phone: '',
+    password: 'Password@123',
+    role: 'ADMIN',
+  });
 
   const [overview, setOverview] = useState(null);
   const [usersList, setUsersList] = useState([]);
@@ -95,9 +113,33 @@ function AdminCommandCenter() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const loadAll = async () => {
+  const switchPanelMode = (nextMode) => {
+    setPanelMode(nextMode);
+    setAuthError('');
+    if (!user) {
+      setEmail(nextMode === 'super-admin' ? 'admin@waynemart.com' : 'opsadmin@waynemart.com');
+    } else if (nextMode === 'super-admin' && user.role === 'SUPER_ADMIN') {
+      setTab('super-admin');
+    } else if (nextMode === 'admin' && tab === 'super-admin') {
+      setTab('overview');
+    }
+    const targetPath = nextMode === 'super-admin' ? '/super-admin' : '/';
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+  };
+
+  useEffect(() => {
+    const onPop = () => {
+      setPanelMode(window.location.pathname.startsWith('/super-admin') ? 'super-admin' : 'admin');
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const loadAll = async (activeUser = user) => {
     try {
-      const [ov, usr, sel, prod, del, ord, disp, stl, ldg, zn, cpn, cfg, aud, tkt] = await Promise.all([
+      const results = await Promise.allSettled([
         api.get('/admin/overview'),
         api.get(`/admin/users?role=${userRoleFilter}${userSearch ? `&search=${encodeURIComponent(userSearch)}` : ''}`),
         api.get('/admin/sellers'),
@@ -110,23 +152,31 @@ function AdminCommandCenter() {
         api.get('/admin/zones'),
         api.get('/admin/coupons'),
         api.get('/admin/config'),
-        api.get('/admin/audit-fraud'),
         api.get('/support/tickets'),
       ]);
-      setOverview(ov.data.data);
-      setUsersList(usr.data.data || []);
-      setSellers(sel.data.data || []);
-      setProductsList(prod.data.data || []);
-      setPartners(del.data.data || []);
-      setOrders(ord.data.data || []);
-      setDispatchData(disp.data.data);
-      setSettlements(stl.data.data || []);
-      setLedger(ldg.data.data || []);
-      setZones(zn.data.data || []);
-      setCoupons(cpn.data.data || []);
-      setConfig(cfg.data.data);
-      setAuditData(aud.data.data);
-      setTickets(tkt.data.data || []);
+      const val = (idx, fallback) => (results[idx].status === 'fulfilled' ? results[idx].value.data.data : fallback);
+      setOverview(val(0, null));
+      setUsersList(val(1, []));
+      setSellers(val(2, []));
+      setProductsList(val(3, []));
+      setPartners(val(4, []));
+      setOrders(val(5, []));
+      setDispatchData(val(6, null));
+      setSettlements(val(7, []));
+      setLedger(val(8, []));
+      setZones(val(9, []));
+      setCoupons(val(10, []));
+      setConfig(val(11, null));
+      setTickets(val(12, []));
+
+      if ((activeUser || user)?.role === 'SUPER_ADMIN') {
+        const [audRes, staffRes] = await Promise.allSettled([
+          api.get('/admin/audit-fraud'),
+          api.get('/admin/staff'),
+        ]);
+        if (audRes.status === 'fulfilled') setAuditData(audRes.value.data.data);
+        if (staffRes.status === 'fulfilled') setStaffList(staffRes.value.data.data || []);
+      }
     } catch {
       // handled cleanly
     }
@@ -135,14 +185,35 @@ function AdminCommandCenter() {
   useEffect(() => {
     consumeSsoHash('waynemart_admin_token', 'waynemart_admin_refresh');
     const token = localStorage.getItem('waynemart_admin_token');
-    if (token) {
+    const refresh = localStorage.getItem('waynemart_admin_refresh');
+    if (token || refresh) {
       api
         .get('/auth/me')
         .then((r) => {
-          setUser(r.data.data.user);
-          loadAll();
+          const u = r.data.data.user;
+          const allowedAdminRoles = [
+            'ADMIN',
+            'SUPER_ADMIN',
+            'OPS_ADMIN',
+            'SELLER_ADMIN',
+            'DELIVERY_ADMIN',
+            'FINANCE_ADMIN',
+            'SUPPORT_ADMIN',
+            'CATALOGUE_MANAGER',
+          ];
+          if (!allowedAdminRoles.includes(u.role)) {
+            localStorage.removeItem('waynemart_admin_token');
+            localStorage.removeItem('waynemart_admin_refresh');
+            setAuthError(`Access denied: ${u.role} accounts cannot open Admin Console.`);
+            return;
+          }
+          setUser(u);
+          loadAll(u);
         })
-        .catch(() => localStorage.removeItem('waynemart_admin_token'));
+        .catch(() => {
+          localStorage.removeItem('waynemart_admin_token');
+          localStorage.removeItem('waynemart_admin_refresh');
+        });
     }
   }, []);
 
@@ -167,14 +238,49 @@ function AdminCommandCenter() {
 
   const handleLogin = async (e) => {
     e.preventDefault();
+    setAuthError('');
     try {
-      const res = await api.post('/auth/login', { email, password });
-      localStorage.setItem('waynemart_admin_token', res.data.data.accessToken);
-      localStorage.setItem('waynemart_admin_refresh', res.data.data.refreshToken);
-      setUser(res.data.data.user);
-      await loadAll();
+      const res = await api.post(
+        '/auth/login',
+        { identifier: email.trim(), password, portal: panelMode },
+        { headers: { 'x-portal': panelMode } }
+      );
+      const { user: authedUser, accessToken, refreshToken } = res.data.data;
+      if (panelMode === 'super-admin' && authedUser.role !== 'SUPER_ADMIN') {
+        setAuthError(`403 Forbidden: ${authedUser.role} cannot access Super Admin Console.`);
+        return;
+      }
+      localStorage.setItem('waynemart_admin_token', accessToken);
+      localStorage.setItem('waynemart_admin_refresh', refreshToken);
+      setUser(authedUser);
+      if (panelMode === 'super-admin') setTab('super-admin');
+      await loadAll(authedUser);
     } catch (err) {
-      notify(err?.response?.data?.message || 'Login failed');
+      const msg = err?.response?.data?.message || 'Login failed';
+      setAuthError(msg);
+      notify(msg);
+    }
+  };
+
+  const handleLogout = async () => {
+    const refreshToken = localStorage.getItem('waynemart_admin_refresh');
+    await api.post('/auth/logout', refreshToken ? { refreshToken } : {}).catch(() => {});
+    localStorage.removeItem('waynemart_admin_token');
+    localStorage.removeItem('waynemart_admin_refresh');
+    setUser(null);
+    setOverview(null);
+    setStaffList([]);
+  };
+
+  const handleCreateStaff = async (e) => {
+    e.preventDefault();
+    try {
+      await api.post('/admin/staff', staffForm);
+      notify(`Created ${staffForm.role} account for ${staffForm.email}`);
+      setStaffForm({ name: '', email: '', phone: '', password: 'Password@123', role: 'ADMIN' });
+      await loadAll(user);
+    } catch (err) {
+      notify(err?.response?.data?.message || 'Staff provisioning failed');
     }
   };
 
@@ -283,16 +389,42 @@ function AdminCommandCenter() {
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="themed-card rounded-[32px] max-w-md w-full overflow-hidden">
           <div className="p-6 text-white flex items-center justify-between" style={{ backgroundColor: 'var(--bg-nav)' }}>
             <div>
-              <div className="font-editorial text-3xl font-bold">WayneMart Admin</div>
-              <p className="text-xs opacity-75">Seeded Admin: admin@waynemart.com / Password@123</p>
+              <div className="font-editorial text-3xl font-bold">
+                {panelMode === 'super-admin' ? 'WayneMart Super Admin' : 'WayneMart Admin'}
+              </div>
+              <p className="text-xs opacity-75">
+                {panelMode === 'super-admin'
+                  ? 'Super Admin: admin@waynemart.com / Password@123'
+                  : 'Ops Admin: opsadmin@waynemart.com / Password@123'}
+              </p>
             </div>
             <ThemeSwitcher />
           </div>
           <form onSubmit={handleLogin} className="p-6 space-y-3.5">
+            <div className="flex gap-2 p-1 rounded-full" style={{ backgroundColor: 'var(--bg-pill-soft)' }}>
+              {[
+                { id: 'admin', label: 'Admin Panel' },
+                { id: 'super-admin', label: 'Super Admin Panel' },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => switchPanelMode(m.id)}
+                  className="flex-1 py-1.5 rounded-full text-xs font-bold cursor-pointer"
+                  style={{
+                    backgroundColor: panelMode === m.id ? 'var(--bg-accent)' : 'transparent',
+                    color: panelMode === m.id ? '#fff' : 'var(--text-primary)',
+                  }}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            {authError && <div className="text-xs px-3 py-2 rounded-xl bg-red-100 text-red-800 font-medium">{authError}</div>}
             <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Admin Email" className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
             <input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
             <button type="submit" className="w-full py-3 rounded-full text-xs font-extrabold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>
-              Enter Command Console
+              {panelMode === 'super-admin' ? 'Enter Super Admin Console' : 'Enter Admin Console'}
             </button>
           </form>
         </motion.div>
@@ -300,7 +432,41 @@ function AdminCommandCenter() {
     );
   }
 
+  if (panelMode === 'super-admin' && user.role !== 'SUPER_ADMIN') {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <div className="themed-card rounded-[32px] max-w-md w-full p-8 text-center space-y-4">
+          <div className="w-12 h-12 mx-auto rounded-full bg-red-100 text-red-700 flex items-center justify-center">
+            <ShieldCheck className="w-6 h-6" />
+          </div>
+          <h2 className="font-editorial text-2xl font-bold">403 — Super Admin Clearance Required</h2>
+          <p className="text-xs opacity-75">
+            Signed in as <strong>{user.email}</strong> ({user.role}). Standard Admin accounts cannot open the Super Admin Governance console.
+          </p>
+          <div className="flex flex-wrap gap-2 justify-center">
+            <button
+              onClick={() => switchPanelMode('admin')}
+              className="px-5 py-2.5 rounded-full text-xs font-bold text-white cursor-pointer"
+              style={{ backgroundColor: 'var(--bg-noir)' }}
+            >
+              Open Admin Overview
+            </button>
+            <button
+              onClick={handleLogout}
+              className="px-5 py-2.5 rounded-full text-xs font-bold border cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const navItems = [
+    ...(user.role === 'SUPER_ADMIN'
+      ? [{ id: 'super-admin', label: 'Super Admin Command', icon: ShieldCheck }]
+      : []),
     { id: 'overview', label: 'Executive BI', icon: BarChart3 },
     { id: 'users', label: 'Users & Staff', icon: Users },
     { id: 'sellers', label: 'Seller Approvals', icon: Store, badge: sellers.filter((s) => s.status === 'PENDING_APPROVAL').length || undefined },
@@ -310,7 +476,7 @@ function AdminCommandCenter() {
     { id: 'delivery', label: 'Delivery Fleet', icon: Bike },
     { id: 'finance', label: 'Finance & Payouts', icon: Wallet },
     { id: 'platform', label: 'Zones & Config', icon: Settings },
-    { id: 'governance', label: 'Support & Audit', icon: AlertOctagon },
+    ...(user.role === 'SUPER_ADMIN' ? [{ id: 'governance', label: 'Support & Audit', icon: AlertOctagon }] : [{ id: 'governance', label: 'Support Queue', icon: AlertOctagon }]),
   ];
 
   const filteredSellers = sellerStatusFilter === 'ALL' ? sellers : sellers.filter((s) => s.status === sellerStatusFilter);
@@ -343,10 +509,7 @@ function AdminCommandCenter() {
           </a>
           <ThemeSwitcher />
           <button
-            onClick={() => {
-              localStorage.removeItem('waynemart_admin_token');
-              setUser(null);
-            }}
+            onClick={handleLogout}
             className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
             title="Logout"
           >
@@ -420,6 +583,54 @@ function AdminCommandCenter() {
         )}
 
         <main className="flex-1 p-4 sm:p-6 space-y-6 max-w-7xl mx-auto w-full pb-16">
+          {tab === 'super-admin' && user.role === 'SUPER_ADMIN' && (
+            <div className="space-y-6">
+              <div className="themed-card rounded-[28px] p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-widest opacity-65">Super Admin Exclusive Console</span>
+                  <h2 className="font-editorial text-3xl font-bold">Admin Staff Provisioning &amp; Governance</h2>
+                </div>
+                <span className="px-3.5 py-1 rounded-full text-xs font-bold text-white" style={{ backgroundColor: 'var(--bg-accent)' }}>
+                  Role: {user.role}
+                </span>
+              </div>
+
+              <div className="grid lg:grid-cols-2 gap-5">
+                <form onSubmit={handleCreateStaff} className="themed-card rounded-[26px] p-5 space-y-3">
+                  <h3 className="font-editorial text-2xl font-bold">Provision New Admin Account</h3>
+                  <p className="text-xs opacity-70">Only Super Admin can provision Admin &amp; specialized Operations roles.</p>
+                  <input required placeholder="Full Name" value={staffForm.name} onChange={(e) => setStaffForm({ ...staffForm, name: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl text-xs border" />
+                  <input required type="email" placeholder="Admin Email" value={staffForm.email} onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl text-xs border" />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input required placeholder="Mobile Number" value={staffForm.phone} onChange={(e) => setStaffForm({ ...staffForm, phone: e.target.value })} className="px-3.5 py-2.5 rounded-xl text-xs border" />
+                    <select value={staffForm.role} onChange={(e) => setStaffForm({ ...staffForm, role: e.target.value })} className="px-3.5 py-2.5 rounded-xl text-xs border">
+                      {['ADMIN', 'OPS_ADMIN', 'SELLER_ADMIN', 'DELIVERY_ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN', 'CATALOGUE_MANAGER'].map((r) => (
+                        <option key={r} value={r}>{r}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <input required type="password" placeholder="Initial Password" value={staffForm.password} onChange={(e) => setStaffForm({ ...staffForm, password: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl text-xs border" />
+                  <button type="submit" className="w-full py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>
+                    Create Admin Account
+                  </button>
+                </form>
+
+                <div className="themed-card rounded-[26px] p-5 space-y-2.5 max-h-[420px] overflow-y-auto">
+                  <h3 className="font-editorial text-2xl font-bold">Privileged Admin Directory ({staffList.length})</h3>
+                  {staffList.map((st) => (
+                    <div key={st.id || st._id} className="p-3 rounded-2xl text-xs flex items-center justify-between" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      <div>
+                        <div className="font-bold">{st.name}</div>
+                        <div className="opacity-70">{st.email}</div>
+                      </div>
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-black/10">{st.role}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
           {tab === 'overview' && overview && (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -793,8 +1004,13 @@ function AdminCommandCenter() {
                     <input type="checkbox" checked={config.isPeakHourGlobal} onChange={(e) => setConfig({ ...config, isPeakHourGlobal: e.target.checked })} />
                     Global Peak Hour Surge Active
                   </label>
-                  <button type="submit" className="w-full py-2.5 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>
-                    Save Platform Rules
+                  <button
+                    type="submit"
+                    disabled={user.role !== 'SUPER_ADMIN'}
+                    className="w-full py-2.5 rounded-full text-xs font-bold text-white cursor-pointer disabled:opacity-45"
+                    style={{ backgroundColor: 'var(--bg-noir)' }}
+                  >
+                    {user.role === 'SUPER_ADMIN' ? 'Save Platform Rules' : 'Super Admin Only'}
                   </button>
                 </form>
               )}
