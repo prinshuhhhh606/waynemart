@@ -187,13 +187,15 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     setTimeout(() => setToast(''), 2800);
   };
 
-  const fetchCart = async () => {
+  const fetchCart = async (overrideLat, overrideLng) => {
     if (!localStorage.getItem('waynemart_customer_token')) {
       setCart(null);
       return;
     }
     try {
-      const res = await api.get(`/cart?lat=${coords.lat}&lng=${coords.lng}`);
+      const targetLat = overrideLat ?? coords.lat;
+      const targetLng = overrideLng ?? coords.lng;
+      const res = await api.get(`/cart?lat=${targetLat}&lng=${targetLng}`);
       setCart(res.data.data);
     } catch {
       setCart(null);
@@ -1383,6 +1385,17 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
         cart={cart}
         user={user}
         selectedAddress={selectedAddress}
+        onSelectAddress={(addr) => {
+          setSelectedAddress(addr);
+          if (addr?.location?.coordinates) {
+            setCoords({
+              lat: addr.location.coordinates[1],
+              lng: addr.location.coordinates[0],
+              label: `${addr.line1}, ${addr.city}`,
+            });
+          }
+        }}
+        onUserUpdated={setUser}
         onRefreshCart={fetchCart}
         onCheckoutComplete={() => {
           navigateTab('orders');
