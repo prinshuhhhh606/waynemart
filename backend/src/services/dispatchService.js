@@ -6,6 +6,7 @@ const User = require('../models/User');
 const PlatformConfig = require('../models/PlatformConfig');
 const env = require('../config/env');
 const { haversineDistanceKm } = require('./pricingService');
+const { isValidCoordinatePair } = require('./addressValidationService');
 const { scheduleDelayedJob, registerJobHandler } = require('./queueService');
 const { sendNotification } = require('./notificationService');
 const { emitDomainEvent } = require('./auditService');
@@ -116,23 +117,29 @@ async function offerToNextCandidate(assignmentId) {
     }
 
     const store = order.store || (await Store.findById(assignment.store));
-    const storeCoords = store?.location?.coordinates || [77.5946, 12.9716];
+    const rawStoreCoords = store?.location?.coordinates;
+    const hasStoreCoords =
+      Array.isArray(rawStoreCoords) &&
+      rawStoreCoords.length === 2 &&
+      isValidCoordinatePair(rawStoreCoords[1], rawStoreCoords[0]);
     const excludedIds = assignment.attempts.map((a) => a.partner);
     const { maxRadiusKm, timeoutSeconds } = await getDispatchSettings();
 
     let radius = Math.min(maxRadiusKm, assignment.searchRadiusKm || 5);
-    let ranked = await findEligibleCandidates({
-      storeCoords,
-      radiusKm: radius,
-      excludedPartnerIds: excludedIds,
-      preferredVehicleType: order.preferredVehicleType || 'ANY',
-    });
+    let ranked = hasStoreCoords
+      ? await findEligibleCandidates({
+          storeCoords: rawStoreCoords,
+          radiusKm: radius,
+          excludedPartnerIds: excludedIds,
+          preferredVehicleType: order.preferredVehicleType || 'ANY',
+        })
+      : [];
 
-    if (!ranked.length && radius < maxRadiusKm) {
+    if (hasStoreCoords && !ranked.length && radius < maxRadiusKm) {
       radius = maxRadiusKm;
       assignment.searchRadiusKm = radius;
       ranked = await findEligibleCandidates({
-        storeCoords,
+        storeCoords: rawStoreCoords,
         radiusKm: radius,
         excludedPartnerIds: excludedIds,
         preferredVehicleType: order.preferredVehicleType || 'ANY',
@@ -150,7 +157,9 @@ async function offerToNextCandidate(assignmentId) {
       if (order.trackingMeta) order.trackingMeta.trackingPhase = 'RIDER_SEARCH_PENDING';
       order.timeline.push({
         status: 'DISPATCH_UNASSIGNED',
-        note: `No eligible delivery partner found within strict ${maxRadiusKm} KM radius; queued for retry / Admin dispatch`,
+        note: hasStoreCoords
+          ? `No eligible delivery partner found within strict ${maxRadiusKm} KM radius; queued for retry / Admin dispatch`
+          : 'Store GPS coordinates not configured for automatic 10 KM dispatch; queued for Admin assignment',
         actorRole: 'SYSTEM',
       });
       await order.save();
@@ -194,7 +203,11 @@ async function offerToNextCandidate(assignmentId) {
 
     const best = ranked[0];
     const expiresAt = new Date(Date.now() + timeoutSeconds * 1000);
-    const dropDistKm = haversineDistanceKm(storeCoords, order.deliveryAddress?.location?.coordinates);
+    const dropDistKm =
+      Array.isArray(order.deliveryAddress?.location?.coordinates) &&
+      order.deliveryAddress.location.coordinates.length === 2
+        ? haversineDistanceKm(rawStoreCoords, order.deliveryAddress.location.coordinates)
+        : best.distanceKm;
 
     assignment.attempts.push({
       partner: best.partner._id,

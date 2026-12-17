@@ -99,8 +99,8 @@ const productSchema = new mongoose.Schema(
       },
     ],
     pickupLocation: {
-      state: { type: String, default: 'Karnataka' },
-      city: { type: String, default: 'Bengaluru' },
+      state: { type: String, default: '' },
+      city: { type: String, default: '' },
       area: { type: String, default: '' },
       pincode: { type: String, default: '' },
       address: { type: String, default: '' },

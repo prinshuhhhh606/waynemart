@@ -81,9 +81,9 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   const [scrolled, setScrolled] = useState(false);
   const [authRolePreset, setAuthRolePreset] = useState('CUSTOMER');
   const [coords, setCoords] = useState({
-    lat: 12.9718,
-    lng: 77.6412,
-    label: 'Indiranagar, Bengaluru',
+    lat: null,
+    lng: null,
+    label: 'Select delivery location',
   });
   const [selectedAddress, setSelectedAddress] = useState(null);
   const [stores, setStores] = useState([]);
@@ -193,12 +193,37 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
       return;
     }
     try {
-      const targetLat = overrideLat ?? coords.lat;
-      const targetLng = overrideLng ?? coords.lng;
-      const res = await api.get(`/cart?lat=${targetLat}&lng=${targetLng}`);
+      const targetLat = overrideLat !== undefined ? overrideLat : coords.lat;
+      const targetLng = overrideLng !== undefined ? overrideLng : coords.lng;
+      const hasCoords = targetLat !== null && targetLat !== undefined && targetLng !== null && targetLng !== undefined;
+      const res = await api.get(hasCoords ? `/cart?lat=${targetLat}&lng=${targetLng}` : '/cart');
       setCart(res.data.data);
     } catch {
       setCart(null);
+    }
+  };
+
+  const syncUserAndAddressState = (updatedUser) => {
+    setUser(updatedUser);
+    if (!updatedUser) {
+      setSelectedAddress(null);
+      setCoords({ lat: null, lng: null, label: 'Select delivery location' });
+      return;
+    }
+    const stillExists = selectedAddress
+      ? updatedUser.addresses?.find((a) => String(a._id) === String(selectedAddress._id))
+      : null;
+    const def = stillExists || updatedUser.addresses?.find((a) => a.isDefault) || null;
+    setSelectedAddress(def);
+    if (def) {
+      const hasGeo = Array.isArray(def.location?.coordinates) && def.location.coordinates.length === 2;
+      setCoords({
+        lat: hasGeo ? def.location.coordinates[1] : null,
+        lng: hasGeo ? def.location.coordinates[0] : null,
+        label: `${def.line1}, ${def.city}`,
+      });
+    } else {
+      setCoords({ lat: null, lng: null, label: 'Add your delivery address' });
     }
   };
 
@@ -209,14 +234,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
       try {
         const meRes = await api.get('/auth/me');
         const u = meRes.data.data.user;
-        setUser(u);
-        const def = u.addresses?.find((a) => a.isDefault) || u.addresses?.[0] || null;
-        if (def) {
-          setSelectedAddress(def);
-          if (def.location?.coordinates) {
-            setCoords({ lat: def.location.coordinates[1], lng: def.location.coordinates[0], label: `${def.line1}, ${def.city}` });
-          }
-        }
+        syncUserAndAddressState(u);
         try {
           const notifRes = await api.get('/notifications');
           setUnreadNotifs(notifRes.data.data.unreadCount || 0);
@@ -246,9 +264,13 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   };
 
   const fetchDiscovery = async () => {
+    const hasCoords = coords.lat !== null && coords.lng !== null;
+    const nearbyUrl = hasCoords
+      ? `/quick-commerce/stores/nearby?lat=${coords.lat}&lng=${coords.lng}`
+      : '/quick-commerce/stores/nearby';
     const [catRes, storeRes] = await Promise.all([
       api.get('/quick-commerce/categories'),
-      api.get(`/quick-commerce/stores/nearby?lat=${coords.lat}&lng=${coords.lng}`),
+      api.get(nearbyUrl),
     ]);
     setCategories(catRes.data.data || []);
     setStores(storeRes.data.data || []);
@@ -299,18 +321,22 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
 
   const detectGpsLocation = () => {
     if (!navigator.geolocation) {
-      showToast('GPS unavailable; using Indiranagar Bengaluru');
+      showToast('GPS is unavailable in this browser. Add or select an address manually.');
       return;
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude, label: 'Current GPS Location' });
-        showToast('Updated nearby stores for your GPS coordinates');
+        setCoords({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+          label: `GPS (${pos.coords.latitude.toFixed(3)}, ${pos.coords.longitude.toFixed(3)})`,
+        });
+        showToast('Updated nearby stores for your current GPS location');
       },
       () => {
-        setCoords({ lat: 12.9352, lng: 77.6271, label: 'Koramangala 4th Block, Bengaluru' });
-        showToast('Switched location to Koramangala cluster');
-      }
+        showToast('Location permission denied. You can add or select your address manually.');
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
     );
   };
 
@@ -885,13 +911,16 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
           ) : tab === 'account' && user ? (
             <AccountHubView
               user={user}
-              onUserUpdated={setUser}
+              onUserUpdated={syncUserAndAddressState}
               selectedAddress={selectedAddress}
               onSelectAddress={(addr) => {
                 setSelectedAddress(addr);
-                if (addr.location?.coordinates) {
-                  setCoords({ lat: addr.location.coordinates[1], lng: addr.location.coordinates[0], label: `${addr.line1}, ${addr.city}` });
-                }
+                const hasGeo = Array.isArray(addr?.location?.coordinates) && addr.location.coordinates.length === 2;
+                setCoords({
+                  lat: hasGeo ? addr.location.coordinates[1] : null,
+                  lng: hasGeo ? addr.location.coordinates[0] : null,
+                  label: `${addr.line1}, ${addr.city}`,
+                });
               }}
               onAddToCart={(pid) => handleAddToCart(pid)}
               onToggleWishlist={(pid) => handleToggleWishlist(pid)}
@@ -1387,15 +1416,16 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
         selectedAddress={selectedAddress}
         onSelectAddress={(addr) => {
           setSelectedAddress(addr);
-          if (addr?.location?.coordinates) {
+          if (addr) {
+            const hasGeo = Array.isArray(addr.location?.coordinates) && addr.location.coordinates.length === 2;
             setCoords({
-              lat: addr.location.coordinates[1],
-              lng: addr.location.coordinates[0],
+              lat: hasGeo ? addr.location.coordinates[1] : null,
+              lng: hasGeo ? addr.location.coordinates[0] : null,
               label: `${addr.line1}, ${addr.city}`,
             });
           }
         }}
-        onUserUpdated={setUser}
+        onUserUpdated={syncUserAndAddressState}
         onRefreshCart={fetchCart}
         onCheckoutComplete={() => {
           navigateTab('orders');

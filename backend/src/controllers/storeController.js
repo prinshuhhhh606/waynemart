@@ -9,6 +9,12 @@ const { initiateAutoDispatch } = require('../services/dispatchService');
 const { getOrderTrackingSnapshot } = require('../services/trackingService');
 const { sendNotification } = require('../services/notificationService');
 const { emitDomainEvent, recordAudit } = require('../services/auditService');
+const {
+  buildStructuredAddress,
+  normalizePhoneNumber,
+  parseOptionalCoordinates,
+  didStoreLocationChange,
+} = require('../services/addressValidationService');
 
 let ioInstance = null;
 function setStoreSocketIo(io) {
@@ -24,6 +30,7 @@ async function registerStore(req, res, next) {
       storeType = 'SELLER_STORE',
       parentStoreId,
       ownerDetails,
+      storePhone,
       address,
       lat,
       lng,
@@ -37,8 +44,21 @@ async function registerStore(req, res, next) {
       drugLicenseNumber = '',
     } = req.body;
 
-    const slugBase = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
-    const slug = `${slugBase}-${Date.now().toString().slice(-4)}`;
+    if (!name || String(name).trim().length < 2) {
+      return sendError(res, { status: 400, message: 'Store name is required', code: 'INVALID_STORE_NAME' });
+    }
+
+    const validatedAddress = buildStructuredAddress(address, { isStore: true });
+    const ownerName = String(ownerDetails?.fullName || req.user.name || '').trim();
+    if (!ownerName || ownerName.length < 2) {
+      return sendError(res, { status: 400, message: 'Store owner full name is required', code: 'INVALID_OWNER_NAME' });
+    }
+    const validatedPhone = normalizePhoneNumber(ownerDetails?.phone || storePhone || req.user.phone, { required: true });
+    const validCoords = parseOptionalCoordinates(lat, lng);
+
+    const cleanName = String(name).trim();
+    const slugBase = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+    const slug = `${slugBase || 'store'}-${Date.now().toString().slice(-4)}`;
 
     const acct = bankDetails?.accountNumber || '';
     const maskedAcct = acct.length > 4 ? `XXXX${acct.slice(-4)}` : 'XXXX0000';
@@ -48,21 +68,22 @@ async function registerStore(req, res, next) {
       parentStore: parentStoreId || null,
       branchCode: `BR-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
       storeType,
-      name,
+      name: cleanName,
       slug,
       description,
       storeCategory: storeCategory || 'Multi-Category',
       supportsMedicines: Boolean(supportsMedicines),
       drugLicenseNumber,
       ownerDetails: {
-        fullName: ownerDetails?.fullName || req.user.name,
-        phone: ownerDetails?.phone || req.user.phone || '9999999999',
+        fullName: ownerName,
+        phone: validatedPhone,
         email: ownerDetails?.email || req.user.email,
         mobileVerified: Boolean(ownerDetails?.mobileVerified ?? true),
         emailVerified: Boolean(ownerDetails?.emailVerified ?? true),
       },
-      address,
-      location: { type: 'Point', coordinates: [Number(lng ?? 77.5946), Number(lat ?? 12.9716)] },
+      address: validatedAddress,
+      addressVerified: false,
+      ...(validCoords ? { location: { type: 'Point', coordinates: validCoords } } : {}),
       serviceRadiusKm,
       prepTimeMinutes,
       minOrderValue,
@@ -111,6 +132,103 @@ async function getMyStores(req, res, next) {
   }
 }
 
+async function applyStoreLocationMutation(store, body, actorReq) {
+  const { name, ownerDetails, storePhone, address, lat, lng, clearCoordinates } = body;
+  const hasAddressPatch = Boolean(address && typeof address === 'object');
+  const hasCoordPatch = lat !== undefined || lng !== undefined || Boolean(clearCoordinates);
+
+  let nextAddress = null;
+  if (hasAddressPatch) {
+    const merged = {
+      shopNumber: address.shopNumber ?? store.address?.shopNumber,
+      street: address.street ?? store.address?.street,
+      area: address.area ?? store.address?.area,
+      landmark: address.landmark ?? store.address?.landmark,
+      city: address.city ?? store.address?.city,
+      state: address.state ?? store.address?.state,
+      pincode: address.pincode ?? store.address?.pincode,
+      line1:
+        address.line1 ??
+        ([address.shopNumber ?? store.address?.shopNumber, address.street ?? store.address?.street, address.area ?? store.address?.area]
+          .filter(Boolean)
+          .join(', ') ||
+          store.address?.line1),
+      line2: address.line2 ?? store.address?.line2,
+    };
+    nextAddress = buildStructuredAddress(merged, { isStore: true });
+  }
+
+  let nextCoords;
+  if (clearCoordinates) {
+    nextCoords = null;
+  } else if (lat !== undefined || lng !== undefined) {
+    nextCoords = parseOptionalCoordinates(lat, lng);
+  }
+
+  const prevStatus = store.status;
+  const locationChanged = didStoreLocationChange(store, nextAddress, nextCoords);
+
+  if (name && String(name).trim().length >= 2) {
+    store.name = String(name).trim();
+  }
+  if (ownerDetails?.fullName && String(ownerDetails.fullName).trim().length >= 2) {
+    store.ownerDetails.fullName = String(ownerDetails.fullName).trim();
+  }
+  if (ownerDetails?.phone || storePhone) {
+    store.ownerDetails.phone = normalizePhoneNumber(ownerDetails?.phone || storePhone, { required: true });
+  }
+  if (nextAddress) {
+    store.address = nextAddress;
+  }
+  if (nextCoords === null) {
+    store.location = undefined;
+  } else if (Array.isArray(nextCoords)) {
+    store.location = { type: 'Point', coordinates: nextCoords };
+  }
+
+  let reverificationTriggered = false;
+  if (locationChanged && prevStatus === 'ACTIVE') {
+    store.status = 'PENDING_APPROVAL';
+    store.addressVerified = false;
+    store.rejectionReason = '';
+    reverificationTriggered = true;
+  } else if (locationChanged && prevStatus === 'REJECTED') {
+    store.status = 'PENDING_APPROVAL';
+    store.addressVerified = false;
+    store.rejectionReason = '';
+  }
+
+  await store.save();
+
+  if (reverificationTriggered) {
+    await recordAudit({
+      actor: actorReq.user._id,
+      actorRole: actorReq.user.role,
+      action: 'STORE_ADDRESS_REVERIFICATION',
+      resourceType: 'Store',
+      resourceId: store._id,
+      details: { city: store.address.city, pincode: store.address.pincode },
+      ipAddress: actorReq.ip,
+    });
+
+    const admins = await User.find({
+      role: { $in: ['ADMIN', 'SUPER_ADMIN', 'SELLER_ADMIN', 'OPS_ADMIN'] },
+      isActive: true,
+    }).select('_id');
+    for (const adm of admins) {
+      sendNotification({
+        recipientId: adm._id,
+        eventType: 'STORE_REVERIFICATION_REQUIRED',
+        title: `Store Re-verification: ${store.name}`,
+        body: `Seller updated store address/GPS (${store.address.city} - ${store.address.pincode}). Approval required before going live.`,
+        metadata: { storeId: store._id },
+      }).catch(() => {});
+    }
+  }
+
+  return reverificationTriggered;
+}
+
 async function updateStoreSettings(req, res, next) {
   try {
     const store = req.store;
@@ -132,8 +250,31 @@ async function updateStoreSettings(req, res, next) {
         store[field] = req.body[field];
       }
     }
-    await store.save();
-    return sendSuccess(res, { message: 'Store configuration updated', data: store });
+
+    const reverificationTriggered = await applyStoreLocationMutation(store, req.body, req);
+    return sendSuccess(res, {
+      message: reverificationTriggered
+        ? 'Store address updated. Because location changed on an active store, Admin re-verification is required.'
+        : 'Store configuration updated',
+      data: store,
+      meta: { reverificationTriggered },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function updateStoreAddress(req, res, next) {
+  try {
+    const store = req.store;
+    const reverificationTriggered = await applyStoreLocationMutation(store, req.body, req);
+    return sendSuccess(res, {
+      message: reverificationTriggered
+        ? 'Store address updated and submitted for Admin re-verification.'
+        : 'Store address updated successfully.',
+      data: store,
+      meta: { reverificationTriggered },
+    });
   } catch (err) {
     return next(err);
   }
@@ -522,6 +663,7 @@ module.exports = {
   registerStore,
   getMyStores,
   updateStoreSettings,
+  updateStoreAddress,
   addStoreStaff,
   getSellerDashboard,
   getSellerOrders,

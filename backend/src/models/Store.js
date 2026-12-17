@@ -61,16 +61,22 @@ const storeSchema = new mongoose.Schema(
     },
 
     address: {
-      line1: { type: String, required: true },
-      line2: { type: String, default: '' },
-      city: { type: String, required: true },
-      state: { type: String, default: 'Karnataka' },
-      pincode: { type: String, required: true },
+      shopNumber: { type: String, trim: true, default: '' },
+      street: { type: String, trim: true, default: '' },
+      area: { type: String, trim: true, default: '' },
+      line1: { type: String, required: true, trim: true },
+      line2: { type: String, default: '', trim: true },
+      landmark: { type: String, default: '', trim: true },
+      city: { type: String, required: true, trim: true },
+      state: { type: String, default: '', trim: true },
+      pincode: { type: String, required: true, trim: true },
     },
+    addressVerified: { type: Boolean, default: false },
+    addressVerifiedAt: { type: Date, default: null },
     cityZone: { type: mongoose.Schema.Types.ObjectId, ref: 'CityZone' },
     location: {
-      type: { type: String, enum: ['Point'], default: 'Point' },
-      coordinates: { type: [Number], required: true }, // [lng, lat]
+      type: { type: String, enum: ['Point'] },
+      coordinates: { type: [Number], default: undefined }, // [lng, lat]
     },
     serviceRadiusKm: { type: Number, default: 6, min: 1, max: 25 },
 

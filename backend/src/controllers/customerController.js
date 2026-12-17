@@ -6,30 +6,52 @@ const QuickOrder = require('../models/QuickOrder');
 const { sendSuccess, sendError, presentUser } = require('../views/apiResponseView');
 const { createLedgerEntry } = require('../services/paymentService');
 const { PUBLIC_PRODUCT_FILTER, isProductPubliclyVisible, getActiveStoreIds } = require('../services/productVisibilityService');
+const {
+  buildStructuredAddress,
+  normalizePhoneNumber,
+  parseOptionalCoordinates,
+} = require('../services/addressValidationService');
 
 async function addAddress(req, res, next) {
   try {
-    const { label, recipientName, phone, line1, line2, landmark, city, state, pincode, deliveryInstructions, contactlessPreferred, lat, lng, isDefault } = req.body;
+    const {
+      label,
+      recipientName,
+      fullName,
+      phone,
+      deliveryInstructions,
+      contactlessPreferred,
+      lat,
+      lng,
+      isDefault,
+    } = req.body;
     const user = await User.findById(req.user._id);
-    if (isDefault || user.addresses.length === 0) {
+    if (!user) return sendError(res, { status: 404, message: 'User not found', code: 'USER_NOT_FOUND' });
+
+    const structured = buildStructuredAddress(req.body, { isStore: false });
+    const resolvedName = String(fullName || recipientName || user.name || '').trim();
+    if (!resolvedName || resolvedName.length < 2) {
+      return sendError(res, { status: 400, message: 'Recipient full name is required', code: 'INVALID_NAME' });
+    }
+    const resolvedPhone = normalizePhoneNumber(phone || user.phone, { required: true });
+    const validCoords = parseOptionalCoordinates(lat, lng);
+
+    const markDefault = Boolean(isDefault);
+    if (markDefault) {
       user.addresses.forEach((a) => {
         a.isDefault = false;
       });
     }
+
     user.addresses.push({
-      label: label || 'HOME',
-      recipientName: recipientName || user.name,
-      phone: phone || user.phone,
-      line1,
-      line2,
-      landmark,
-      city,
-      state: state || 'Karnataka',
-      pincode,
-      deliveryInstructions,
+      label: ['HOME', 'WORK', 'OTHER'].includes(String(label || '').toUpperCase()) ? String(label).toUpperCase() : 'HOME',
+      recipientName: resolvedName,
+      phone: resolvedPhone,
+      ...structured,
+      deliveryInstructions: String(deliveryInstructions || '').trim(),
       contactlessPreferred: Boolean(contactlessPreferred),
-      location: { type: 'Point', coordinates: [Number(lng ?? 77.5946), Number(lat ?? 12.9716)] },
-      isDefault: Boolean(isDefault || user.addresses.length === 0),
+      ...(validCoords ? { location: { type: 'Point', coordinates: validCoords } } : {}),
+      isDefault: markDefault,
     });
     await user.save();
     return sendSuccess(res, { status: 201, message: 'Address saved', data: user.addresses });
@@ -38,13 +60,101 @@ async function addAddress(req, res, next) {
   }
 }
 
+async function editAddress(req, res, next) {
+  try {
+    const user = await User.findById(req.user._id);
+    const addr = user?.addresses?.id(req.params.addressId);
+    if (!addr) {
+      return sendError(res, { status: 404, message: 'Address not found', code: 'ADDRESS_NOT_FOUND' });
+    }
+
+    const {
+      label,
+      recipientName,
+      fullName,
+      phone,
+      deliveryInstructions,
+      contactlessPreferred,
+      lat,
+      lng,
+      clearCoordinates,
+      isDefault,
+    } = req.body;
+
+    const merged = {
+      houseNumber: req.body.houseNumber ?? addr.houseNumber,
+      street: req.body.street ?? addr.street,
+      area: req.body.area ?? addr.area,
+      landmark: req.body.landmark ?? addr.landmark,
+      city: req.body.city ?? addr.city,
+      state: req.body.state ?? addr.state,
+      pincode: req.body.pincode ?? addr.pincode,
+      line1: req.body.line1 ?? ([req.body.houseNumber ?? addr.houseNumber, req.body.street ?? addr.street, req.body.area ?? addr.area].filter(Boolean).join(', ') || addr.line1),
+      line2: req.body.line2 ?? addr.line2,
+    };
+    const structured = buildStructuredAddress(merged, { isStore: false });
+    const resolvedName = String(fullName || recipientName || addr.recipientName || user.name || '').trim();
+    if (!resolvedName || resolvedName.length < 2) {
+      return sendError(res, { status: 400, message: 'Recipient full name is required', code: 'INVALID_NAME' });
+    }
+    const resolvedPhone = normalizePhoneNumber(phone ?? addr.phone ?? user.phone, { required: true });
+
+    if (label && ['HOME', 'WORK', 'OTHER'].includes(String(label).toUpperCase())) {
+      addr.label = String(label).toUpperCase();
+    }
+    addr.recipientName = resolvedName;
+    addr.phone = resolvedPhone;
+    Object.assign(addr, structured);
+    if (deliveryInstructions !== undefined) addr.deliveryInstructions = String(deliveryInstructions || '').trim();
+    if (contactlessPreferred !== undefined) addr.contactlessPreferred = Boolean(contactlessPreferred);
+
+    if (clearCoordinates) {
+      addr.location = undefined;
+    } else if (lat !== undefined || lng !== undefined) {
+      const validCoords = parseOptionalCoordinates(lat, lng);
+      addr.location = validCoords ? { type: 'Point', coordinates: validCoords } : undefined;
+    }
+
+    if (isDefault === true) {
+      user.addresses.forEach((a) => {
+        a.isDefault = String(a._id) === String(addr._id);
+      });
+    } else if (isDefault === false) {
+      addr.isDefault = false;
+    }
+
+    await user.save();
+    return sendSuccess(res, { message: 'Address updated', data: user.addresses });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function setDefaultAddress(req, res, next) {
+  try {
+    const user = await User.findById(req.user._id);
+    const addr = user?.addresses?.id(req.params.addressId);
+    if (!addr) {
+      return sendError(res, { status: 404, message: 'Address not found', code: 'ADDRESS_NOT_FOUND' });
+    }
+    user.addresses.forEach((a) => {
+      a.isDefault = String(a._id) === String(addr._id);
+    });
+    await user.save();
+    return sendSuccess(res, { message: 'Default delivery address updated', data: user.addresses });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 async function deleteAddress(req, res, next) {
   try {
     const user = await User.findById(req.user._id);
-    user.addresses = user.addresses.filter((a) => String(a._id) !== req.params.addressId);
-    if (user.addresses.length && !user.addresses.some((a) => a.isDefault)) {
-      user.addresses[0].isDefault = true;
+    const exists = user?.addresses?.id(req.params.addressId);
+    if (!exists) {
+      return sendError(res, { status: 404, message: 'Address not found', code: 'ADDRESS_NOT_FOUND' });
     }
+    user.addresses = user.addresses.filter((a) => String(a._id) !== req.params.addressId);
     await user.save();
     return sendSuccess(res, { message: 'Address removed', data: user.addresses });
   } catch (err) {
@@ -239,6 +349,8 @@ async function getRecommendations(req, res, next) {
 
 module.exports = {
   addAddress,
+  editAddress,
+  setDefaultAddress,
   deleteAddress,
   toggleWishlist,
   getWishlist,

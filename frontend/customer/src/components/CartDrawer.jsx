@@ -1,7 +1,24 @@
 import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Trash2, Plus, Minus, Tag, ShieldCheck, Clock, Sparkles, CreditCard, Banknote, Wallet, Bike, MapPin, Navigation, Check } from 'lucide-react';
+import { X, Trash2, Plus, Minus, Tag, ShieldCheck, Clock, Sparkles, CreditCard, Banknote, Wallet, Bike, MapPin, Check, Edit3, Star } from 'lucide-react';
 import { api, resolveMediaUrl } from '../lib/api.js';
+import { AddressMapPicker } from './AddressMapPicker.jsx';
+
+const EMPTY_ADDR_FORM = {
+  label: 'HOME',
+  recipientName: '',
+  phone: '',
+  houseNumber: '',
+  street: '',
+  area: '',
+  landmark: '',
+  city: '',
+  state: '',
+  pincode: '',
+  lat: null,
+  lng: null,
+  isDefault: false,
+};
 
 export function CartDrawer({
   open,
@@ -25,24 +42,21 @@ export function CartDrawer({
   const [recurring, setRecurring] = useState('NONE');
   const [preferredVehicleType, setPreferredVehicleType] = useState('ANY');
   const [showAddressForm, setShowAddressForm] = useState(false);
+  const [editingAddressId, setEditingAddressId] = useState(null);
   const [savingAddress, setSavingAddress] = useState(false);
-  const [addrForm, setAddrForm] = useState({
-    label: 'HOME',
-    recipientName: '',
-    phone: '',
-    line1: '',
-    landmark: '',
-    city: 'Bengaluru',
-    pincode: '560038',
-    lat: 12.9718,
-    lng: 77.6412,
-  });
+  const [addrForm, setAddrForm] = useState(EMPTY_ADDR_FORM);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (open && user && (!user.addresses || user.addresses.length === 0)) {
       setShowAddressForm(true);
+      setEditingAddressId(null);
+      setAddrForm({
+        ...EMPTY_ADDR_FORM,
+        recipientName: user.name || '',
+        phone: user.phone || '',
+      });
     }
   }, [open, user]);
 
@@ -70,28 +84,60 @@ export function CartDrawer({
     await onRefreshCart();
   };
 
-  const handleDetectGpsForAddress = () => {
-    if (!navigator.geolocation) {
-      setError('Geolocation is unavailable in this browser.');
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setAddrForm((prev) => ({
-          ...prev,
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-        }));
-      },
-      () => setError('Could not access GPS permission; enter address manually.')
-    );
-  };
-
   const handleSelectSavedAddress = async (addr) => {
     setError('');
     if (onSelectAddress) onSelectAddress(addr);
-    const coords = addr?.location?.coordinates;
-    await onRefreshCart(coords?.[1], coords?.[0]);
+    const c = addr?.location?.coordinates;
+    await onRefreshCart(c?.length === 2 ? c[1] : null, c?.length === 2 ? c[0] : null);
+  };
+
+  const openEditAddress = (addr, e) => {
+    e.stopPropagation();
+    setEditingAddressId(addr._id);
+    setShowAddressForm(true);
+    setError('');
+    setAddrForm({
+      label: addr.label || 'HOME',
+      recipientName: addr.recipientName || user?.name || '',
+      phone: addr.phone || user?.phone || '',
+      houseNumber: addr.houseNumber || '',
+      street: addr.street || addr.line1 || '',
+      area: addr.area || addr.line2 || '',
+      landmark: addr.landmark || '',
+      city: addr.city || '',
+      state: addr.state || '',
+      pincode: addr.pincode || '',
+      lat: addr.location?.coordinates?.length === 2 ? addr.location.coordinates[1] : null,
+      lng: addr.location?.coordinates?.length === 2 ? addr.location.coordinates[0] : null,
+      isDefault: Boolean(addr.isDefault),
+    });
+  };
+
+  const handleDeleteAddress = async (addrId, e) => {
+    e.stopPropagation();
+    setError('');
+    try {
+      const res = await api.delete(`/customer/addresses/${addrId}`);
+      const updatedList = res.data.data || [];
+      if (onUserUpdated) onUserUpdated({ ...user, addresses: updatedList });
+      await onRefreshCart();
+    } catch (err) {
+      setError(err?.response?.data?.message || 'Could not delete address');
+    }
+  };
+
+  const handleSetDefaultAddress = async (addrId, e) => {
+    e.stopPropagation();
+    setError('');
+    try {
+      const res = await api.patch(`/customer/addresses/${addrId}/default`);
+      const updatedList = res.data.data || [];
+      if (onUserUpdated) onUserUpdated({ ...user, addresses: updatedList });
+      const chosen = updatedList.find((a) => String(a._id) === String(addrId));
+      if (chosen && onSelectAddress) onSelectAddress(chosen);
+    } catch (err) {
+      setError(err?.response?.data?.message || 'Could not set default address');
+    }
   };
 
   const handleSaveNewAddress = async (e) => {
@@ -100,39 +146,49 @@ export function CartDrawer({
       onRequireAuth();
       return;
     }
-    if (!addrForm.line1.trim() || !addrForm.city.trim() || !addrForm.pincode.trim()) {
-      setError('Please enter street address, city, and pincode.');
+    if (!addrForm.recipientName.trim() || !addrForm.phone.trim() || !addrForm.houseNumber.trim() || !addrForm.street.trim() || !addrForm.area.trim() || !addrForm.city.trim() || !addrForm.state.trim() || !/^\d{6}$/.test(addrForm.pincode.trim())) {
+      setError('Please complete Full Name, 10-digit Mobile, House/Flat No., Street, Area, City, State, and 6-digit PIN code.');
       return;
     }
     setSavingAddress(true);
     setError('');
     try {
-      const res = await api.post('/customer/addresses', {
-        ...addrForm,
-        recipientName: addrForm.recipientName.trim() || user.name,
-        phone: addrForm.phone.trim() || user.phone || '9999999999',
-        isDefault: !user.addresses?.length,
-      });
+      const payload = {
+        label: addrForm.label,
+        recipientName: addrForm.recipientName.trim(),
+        phone: addrForm.phone.trim(),
+        houseNumber: addrForm.houseNumber.trim(),
+        street: addrForm.street.trim(),
+        area: addrForm.area.trim(),
+        landmark: addrForm.landmark.trim(),
+        city: addrForm.city.trim(),
+        state: addrForm.state.trim(),
+        pincode: addrForm.pincode.trim(),
+        isDefault: Boolean(addrForm.isDefault),
+        ...(addrForm.lat !== null && addrForm.lng !== null
+          ? { lat: addrForm.lat, lng: addrForm.lng }
+          : editingAddressId
+          ? { clearCoordinates: true }
+          : {}),
+      };
+
+      const res = editingAddressId
+        ? await api.patch(`/customer/addresses/${editingAddressId}`, payload)
+        : await api.post('/customer/addresses', payload);
+
       const updatedList = res.data.data || [];
       if (onUserUpdated) onUserUpdated({ ...user, addresses: updatedList });
-      const createdAddr = updatedList[updatedList.length - 1];
-      if (createdAddr && onSelectAddress) {
-        onSelectAddress(createdAddr);
+      const chosen = editingAddressId
+        ? updatedList.find((a) => String(a._id) === String(editingAddressId))
+        : updatedList[updatedList.length - 1];
+      if (chosen && onSelectAddress) {
+        onSelectAddress(chosen);
       }
       setShowAddressForm(false);
-      setAddrForm({
-        label: 'HOME',
-        recipientName: '',
-        phone: '',
-        line1: '',
-        landmark: '',
-        city: 'Bengaluru',
-        pincode: '560038',
-        lat: 12.9718,
-        lng: 77.6412,
-      });
-      const c = createdAddr?.location?.coordinates;
-      await onRefreshCart(c?.[1], c?.[0]);
+      setEditingAddressId(null);
+      setAddrForm({ ...EMPTY_ADDR_FORM, recipientName: user.name || '', phone: user.phone || '' });
+      const c = chosen?.location?.coordinates;
+      await onRefreshCart(c?.length === 2 ? c[1] : null, c?.length === 2 ? c[0] : null);
     } catch (err) {
       setError(err?.response?.data?.message || 'Could not save delivery address');
     } finally {
@@ -145,9 +201,13 @@ export function CartDrawer({
       onRequireAuth();
       return;
     }
-    if (!selectedAddress) {
+    if (!user.addresses || user.addresses.length === 0) {
       setShowAddressForm(true);
-      setError('Please add or select a delivery address first');
+      setError('Please add your delivery address');
+      return;
+    }
+    if (!selectedAddress) {
+      setError('Please select a delivery address before checkout');
       return;
     }
     setLoading(true);
@@ -156,7 +216,6 @@ export function CartDrawer({
       const idempotencyKey = `WEB-${user.id}-${Date.now()}`;
       const res = await api.post('/orders/checkout', {
         addressId: selectedAddress._id,
-        customAddress: selectedAddress,
         paymentMethod,
         idempotencyKey,
         deliveryType,
@@ -246,23 +305,32 @@ export function CartDrawer({
                       {user && (
                         <button
                           type="button"
-                          onClick={() => setShowAddressForm((v) => !v)}
+                          onClick={() => {
+                            setEditingAddressId(null);
+                            setAddrForm({ ...EMPTY_ADDR_FORM, recipientName: user.name || '', phone: user.phone || '' });
+                            setShowAddressForm((v) => !v);
+                          }}
                           className="px-3 py-1 rounded-full text-[11px] font-bold border cursor-pointer"
                           style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
                         >
-                          {showAddressForm ? 'Close Form' : '+ Add Address'}
+                          {showAddressForm ? 'Close Form' : '+ Add New Address'}
                         </button>
                       )}
                     </div>
 
+                    {user && (!user.addresses || user.addresses.length === 0) && (
+                      <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900">
+                        Please add your delivery address
+                      </div>
+                    )}
+
                     {user?.addresses?.length > 0 && (
-                      <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+                      <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
                         {user.addresses.map((addr) => {
                           const isSelected = selectedAddress?._id === addr._id;
                           return (
-                            <button
+                            <div
                               key={addr._id}
-                              type="button"
                               onClick={() => handleSelectSavedAddress(addr)}
                               className="w-full p-2.5 rounded-2xl border text-left flex items-start justify-between gap-2 cursor-pointer transition-all"
                               style={{
@@ -272,27 +340,59 @@ export function CartDrawer({
                               }}
                             >
                               <div className="min-w-0">
-                                <div className="flex items-center gap-1.5 text-[11px] font-extrabold">
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-extrabold">
                                   <span className="px-2 py-0.5 rounded-full text-[10px] bg-black/10">{addr.label || 'HOME'}</span>
                                   <span>{addr.recipientName || user.name}</span>
                                   {addr.phone && <span className="opacity-65 font-semibold">• {addr.phone}</span>}
+                                  {addr.isDefault && (
+                                    <span className="px-1.5 py-0.5 rounded-full text-[9px] bg-emerald-100 text-emerald-800">Default</span>
+                                  )}
                                 </div>
                                 <div className="text-xs font-semibold mt-1 truncate">
                                   {addr.line1}{addr.landmark ? `, ${addr.landmark}` : ''}
                                 </div>
                                 <div className="text-[11px] opacity-70">
-                                  {addr.city} - {addr.pincode}
+                                  {addr.city}{addr.state ? `, ${addr.state}` : ''} - {addr.pincode}
+                                  {addr.location?.coordinates?.length === 2 && ' • GPS Pinned'}
                                 </div>
                               </div>
-                              {isSelected && (
-                                <span
-                                  className="w-5 h-5 rounded-full text-white flex items-center justify-center shrink-0 mt-0.5"
-                                  style={{ backgroundColor: 'var(--bg-accent)' }}
+                              <div className="flex items-center gap-1 shrink-0">
+                                {!addr.isDefault && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleSetDefaultAddress(addr._id, e)}
+                                    title="Set as Default"
+                                    className="p-1 rounded-full hover:bg-black/10 cursor-pointer"
+                                  >
+                                    <Star className="w-3.5 h-3.5 opacity-60" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => openEditAddress(addr, e)}
+                                  title="Edit Address"
+                                  className="p-1 rounded-full hover:bg-black/10 cursor-pointer"
                                 >
-                                  <Check className="w-3 h-3" />
-                                </span>
-                              )}
-                            </button>
+                                  <Edit3 className="w-3.5 h-3.5 opacity-70" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleDeleteAddress(addr._id, e)}
+                                  title="Delete Address"
+                                  className="p-1 rounded-full hover:bg-red-100 text-red-700 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                                {isSelected && (
+                                  <span
+                                    className="w-5 h-5 rounded-full text-white flex items-center justify-center shrink-0"
+                                    style={{ backgroundColor: 'var(--bg-accent)' }}
+                                  >
+                                    <Check className="w-3 h-3" />
+                                  </span>
+                                )}
+                              </div>
+                            </div>
                           );
                         })}
                       </div>
@@ -301,6 +401,7 @@ export function CartDrawer({
                     {showAddressForm && (
                       <form onSubmit={handleSaveNewAddress} className="p-3 rounded-2xl border space-y-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
                         <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold">{editingAddressId ? 'Edit Delivery Address' : 'Add New Delivery Address'}</span>
                           <div className="flex gap-1.5">
                             {['HOME', 'WORK', 'OTHER'].map((lbl) => (
                               <button
@@ -317,39 +418,46 @@ export function CartDrawer({
                               </button>
                             ))}
                           </div>
-                          <button
-                            type="button"
-                            onClick={handleDetectGpsForAddress}
-                            className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-full border bg-white cursor-pointer"
-                          >
-                            <Navigation className="w-3 h-3 text-orange-600" /> Use GPS
-                          </button>
                         </div>
 
                         <div className="grid grid-cols-2 gap-2">
                           <input
-                            placeholder="Recipient Name"
+                            required
+                            placeholder="Full Name *"
                             value={addrForm.recipientName}
                             onChange={(e) => setAddrForm({ ...addrForm, recipientName: e.target.value })}
                             className="px-3 py-1.5 rounded-xl text-xs border bg-white"
                           />
                           <input
-                            placeholder="Mobile Number"
+                            required
+                            placeholder="10-Digit Mobile Number *"
                             value={addrForm.phone}
                             onChange={(e) => setAddrForm({ ...addrForm, phone: e.target.value })}
                             className="px-3 py-1.5 rounded-xl text-xs border bg-white"
                           />
-                        </div>
-                        <input
-                          required
-                          placeholder="House / Flat / Street Address *"
-                          value={addrForm.line1}
-                          onChange={(e) => setAddrForm({ ...addrForm, line1: e.target.value })}
-                          className="w-full px-3 py-1.5 rounded-xl text-xs border bg-white"
-                        />
-                        <div className="grid grid-cols-3 gap-2">
                           <input
-                            placeholder="Landmark"
+                            required
+                            placeholder="House / Flat No. *"
+                            value={addrForm.houseNumber}
+                            onChange={(e) => setAddrForm({ ...addrForm, houseNumber: e.target.value })}
+                            className="px-3 py-1.5 rounded-xl text-xs border bg-white"
+                          />
+                          <input
+                            required
+                            placeholder="Building / Street *"
+                            value={addrForm.street}
+                            onChange={(e) => setAddrForm({ ...addrForm, street: e.target.value })}
+                            className="px-3 py-1.5 rounded-xl text-xs border bg-white"
+                          />
+                          <input
+                            required
+                            placeholder="Area / Locality *"
+                            value={addrForm.area}
+                            onChange={(e) => setAddrForm({ ...addrForm, area: e.target.value })}
+                            className="px-3 py-1.5 rounded-xl text-xs border bg-white"
+                          />
+                          <input
+                            placeholder="Landmark (optional)"
                             value={addrForm.landmark}
                             onChange={(e) => setAddrForm({ ...addrForm, landmark: e.target.value })}
                             className="px-3 py-1.5 rounded-xl text-xs border bg-white"
@@ -363,26 +471,66 @@ export function CartDrawer({
                           />
                           <input
                             required
-                            placeholder="Pincode *"
-                            value={addrForm.pincode}
-                            onChange={(e) => setAddrForm({ ...addrForm, pincode: e.target.value })}
+                            placeholder="State *"
+                            value={addrForm.state}
+                            onChange={(e) => setAddrForm({ ...addrForm, state: e.target.value })}
                             className="px-3 py-1.5 rounded-xl text-xs border bg-white"
                           />
                         </div>
+                        <div className="grid grid-cols-2 gap-2 items-center">
+                          <input
+                            required
+                            maxLength={6}
+                            placeholder="6-Digit PIN Code *"
+                            value={addrForm.pincode}
+                            onChange={(e) => setAddrForm({ ...addrForm, pincode: e.target.value.replace(/\D/g, '') })}
+                            className="px-3 py-1.5 rounded-xl text-xs border bg-white"
+                          />
+                          <label className="flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={addrForm.isDefault}
+                              onChange={(e) => setAddrForm({ ...addrForm, isDefault: e.target.checked })}
+                            />
+                            Set as Default Address
+                          </label>
+                        </div>
+
+                        <AddressMapPicker
+                          compact
+                          heightClass="h-36"
+                          lat={addrForm.lat}
+                          lng={addrForm.lng}
+                          onChangeCoordinates={(nextLat, nextLng) =>
+                            setAddrForm((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))
+                          }
+                          onReverseGeocoded={(geo) =>
+                            setAddrForm((prev) => ({
+                              ...prev,
+                              houseNumber: prev.houseNumber || geo.houseNumber || '',
+                              street: prev.street || geo.street || '',
+                              area: prev.area || geo.area || '',
+                              city: geo.city || prev.city,
+                              state: geo.state || prev.state,
+                              pincode: geo.pincode || prev.pincode,
+                            }))
+                          }
+                        />
+
                         <button
                           type="submit"
                           disabled={savingAddress}
                           className="w-full py-2 rounded-full text-xs font-extrabold text-white cursor-pointer disabled:opacity-50"
                           style={{ backgroundColor: 'var(--bg-accent)' }}
                         >
-                          {savingAddress ? 'Saving Address...' : 'Save & Deliver to This Address'}
+                          {savingAddress ? 'Saving Address...' : editingAddressId ? 'Update Delivery Address' : 'Save & Deliver to This Address'}
                         </button>
                       </form>
                     )}
 
-                    {!selectedAddress && user && !showAddressForm && (
+                    {!selectedAddress && user && user.addresses?.length > 0 && !showAddressForm && (
                       <p className="text-xs text-amber-800 font-semibold">
-                        No delivery address selected yet. Add an address above to place orders.
+                        Please select a saved delivery address above or add a new one.
                       </p>
                     )}
                   </div>
@@ -639,19 +787,27 @@ export function CartDrawer({
                     <strong>
                       {selectedAddress
                         ? `${selectedAddress.label ? `${selectedAddress.label} — ` : ''}${selectedAddress.line1}, ${selectedAddress.city} (${selectedAddress.pincode})`
-                        : 'Select or Add Address'}
+                        : user && !user.addresses?.length
+                        ? 'Please add your delivery address'
+                        : 'Select a saved address'}
                     </strong>
                   </span>
                   <span className="text-emerald-700 font-bold shrink-0">Saved ₹{cart.combinedSavings}</span>
                 </div>
                 <motion.button
                   whileTap={{ scale: 0.98 }}
-                  disabled={loading}
+                  disabled={loading || !selectedAddress}
                   onClick={handleCheckout}
-                  className="w-full py-4 rounded-full text-sm font-extrabold text-white flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full py-4 rounded-full text-sm font-extrabold text-white flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   style={{ backgroundColor: 'var(--bg-noir)' }}
                 >
-                  {loading ? 'Processing Secure Checkout...' : `Pay ₹${cart.combinedGrandTotal} • Place ${cart.storeCount} Order(s)`}
+                  {loading
+                    ? 'Processing Secure Checkout...'
+                    : !selectedAddress
+                    ? user && !user.addresses?.length
+                      ? 'Please add your delivery address'
+                      : 'Select Delivery Address to Pay'
+                    : `Pay ₹${cart.combinedGrandTotal} • Place ${cart.storeCount} Order(s)`}
                 </motion.button>
               </div>
             )}

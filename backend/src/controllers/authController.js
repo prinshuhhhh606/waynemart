@@ -8,6 +8,11 @@ const QuickOrder = require('../models/QuickOrder');
 const { sendSuccess, sendError, presentUser } = require('../views/apiResponseView');
 const { recordAudit } = require('../services/auditService');
 const { sendNotification } = require('../services/notificationService');
+const {
+  buildStructuredAddress,
+  normalizePhoneNumber,
+  parseOptionalCoordinates,
+} = require('../services/addressValidationService');
 
 const REFRESH_COOKIE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -196,6 +201,10 @@ async function registerSeller(req, res, next) {
     let store = null;
     if (storeName && String(storeName).trim()) {
       const cleanStoreName = String(storeName).trim();
+      const validatedPhone = normalizePhoneNumber(cleanPhone, { required: true });
+      const validatedAddress = buildStructuredAddress(address, { isStore: true });
+      const validCoords = parseOptionalCoordinates(lat, lng);
+
       const slugBase = cleanStoreName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
       const slug = `${slugBase || 'store'}-${Date.now().toString().slice(-4)}`;
       const acct = bankDetails?.accountNumber || '';
@@ -208,18 +217,14 @@ async function registerSeller(req, res, next) {
         storeCategory,
         ownerDetails: {
           fullName: user.name,
-          phone: cleanPhone,
+          phone: validatedPhone,
           email: user.email,
           mobileVerified: true,
           emailVerified: true,
         },
-        address: {
-          line1: address?.line1?.trim() || 'Commercial Main Street',
-          city: address?.city?.trim() || 'Bengaluru',
-          state: address?.state?.trim() || 'Karnataka',
-          pincode: address?.pincode?.trim() || '560038',
-        },
-        location: { type: 'Point', coordinates: [Number(lng ?? 77.5946), Number(lat ?? 12.9716)] },
+        address: validatedAddress,
+        addressVerified: false,
+        ...(validCoords ? { location: { type: 'Point', coordinates: validCoords } } : {}),
         documents: documents || {},
         bankDetails: {
           accountHolder: bankDetails?.accountHolder || user.name,

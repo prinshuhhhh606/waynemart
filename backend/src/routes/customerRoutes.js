@@ -6,6 +6,8 @@ const router = express.Router();
 
 router.use(authenticate);
 router.post('/addresses', customerController.addAddress);
+router.patch('/addresses/:addressId', customerController.editAddress);
+router.patch('/addresses/:addressId/default', customerController.setDefaultAddress);
 router.delete('/addresses/:addressId', customerController.deleteAddress);
 router.get('/wishlist', customerController.getWishlist);
 router.post('/wishlist/:productId', customerController.toggleWishlist);

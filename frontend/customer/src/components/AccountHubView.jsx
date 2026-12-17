@@ -1,6 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { Wallet, Award, Crown, MapPin, MessageSquare, Trash2, Plus, Heart, Download } from 'lucide-react';
+import { Wallet, Award, Crown, MapPin, MessageSquare, Trash2, Plus, Heart, Download, Edit3, Star } from 'lucide-react';
 import { api, resolveMediaUrl } from '../lib/api.js';
+import { AddressMapPicker } from './AddressMapPicker.jsx';
+
+const EMPTY_ACCOUNT_ADDRESS = {
+  label: 'HOME',
+  recipientName: '',
+  phone: '',
+  houseNumber: '',
+  street: '',
+  area: '',
+  landmark: '',
+  city: '',
+  state: '',
+  pincode: '',
+  lat: null,
+  lng: null,
+  isDefault: false,
+};
 
 export function AccountHubView({
   user,
@@ -14,14 +31,12 @@ export function AccountHubView({
   const [wishlist, setWishlist] = useState([]);
   const [tickets, setTickets] = useState([]);
   const [newAddress, setNewAddress] = useState({
-    label: 'HOME',
-    line1: '',
-    landmark: '',
-    city: 'Bengaluru',
-    pincode: '560038',
-    lat: 12.9718,
-    lng: 77.6412,
+    ...EMPTY_ACCOUNT_ADDRESS,
+    recipientName: user?.name || '',
+    phone: user?.phone || '',
   });
+  const [editingAddressId, setEditingAddressId] = useState(null);
+  const [addrError, setAddrError] = useState('');
   const [ticketForm, setTicketForm] = useState({ subject: '', category: 'ORDER_ISSUE', description: '' });
   const [msg, setMsg] = useState('');
 
@@ -48,9 +63,77 @@ export function AccountHubView({
 
   const handleAddAddress = async (e) => {
     e.preventDefault();
-    await api.post('/customer/addresses', { ...newAddress, isDefault: true });
-    setNewAddress({ label: 'HOME', line1: '', landmark: '', city: 'Bengaluru', pincode: '560038', lat: 12.9718, lng: 77.6412 });
-    setMsg('Delivery address saved');
+    setAddrError('');
+    if (
+      !newAddress.recipientName.trim() ||
+      !newAddress.phone.trim() ||
+      !newAddress.houseNumber.trim() ||
+      !newAddress.street.trim() ||
+      !newAddress.area.trim() ||
+      !newAddress.city.trim() ||
+      !newAddress.state.trim() ||
+      !/^\d{6}$/.test(newAddress.pincode.trim())
+    ) {
+      setAddrError('Please enter Full Name, 10-digit Mobile, House/Flat No., Street, Area, City, State & 6-digit PIN.');
+      return;
+    }
+    try {
+      const payload = {
+        label: newAddress.label,
+        recipientName: newAddress.recipientName.trim(),
+        phone: newAddress.phone.trim(),
+        houseNumber: newAddress.houseNumber.trim(),
+        street: newAddress.street.trim(),
+        area: newAddress.area.trim(),
+        landmark: newAddress.landmark.trim(),
+        city: newAddress.city.trim(),
+        state: newAddress.state.trim(),
+        pincode: newAddress.pincode.trim(),
+        isDefault: Boolean(newAddress.isDefault),
+        ...(newAddress.lat !== null && newAddress.lng !== null
+          ? { lat: newAddress.lat, lng: newAddress.lng }
+          : editingAddressId
+          ? { clearCoordinates: true }
+          : {}),
+      };
+      if (editingAddressId) {
+        await api.patch(`/customer/addresses/${editingAddressId}`, payload);
+        setMsg('Delivery address updated');
+      } else {
+        await api.post('/customer/addresses', payload);
+        setMsg('Delivery address saved');
+      }
+      setEditingAddressId(null);
+      setNewAddress({ ...EMPTY_ACCOUNT_ADDRESS, recipientName: user?.name || '', phone: user?.phone || '' });
+      await refreshMe();
+    } catch (err) {
+      setAddrError(err?.response?.data?.message || 'Failed to save address');
+    }
+  };
+
+  const handleEditAddress = (addr) => {
+    setEditingAddressId(addr._id);
+    setAddrError('');
+    setNewAddress({
+      label: addr.label || 'HOME',
+      recipientName: addr.recipientName || user?.name || '',
+      phone: addr.phone || user?.phone || '',
+      houseNumber: addr.houseNumber || '',
+      street: addr.street || addr.line1 || '',
+      area: addr.area || addr.line2 || '',
+      landmark: addr.landmark || '',
+      city: addr.city || '',
+      state: addr.state || '',
+      pincode: addr.pincode || '',
+      lat: addr.location?.coordinates?.length === 2 ? addr.location.coordinates[1] : null,
+      lng: addr.location?.coordinates?.length === 2 ? addr.location.coordinates[0] : null,
+      isDefault: Boolean(addr.isDefault),
+    });
+  };
+
+  const handleSetDefault = async (id) => {
+    await api.patch(`/customer/addresses/${id}/default`);
+    setMsg('Default delivery address updated');
     await refreshMe();
   };
 
@@ -180,58 +263,211 @@ export function AccountHubView({
           </div>
 
           <div className="space-y-2">
+            {(!user.addresses || user.addresses.length === 0) && (
+              <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900">
+                Please add your delivery address below. No default address is assigned automatically.
+              </div>
+            )}
             {(user.addresses || []).map((addr) => (
               <div
                 key={addr._id}
                 onClick={() => onSelectAddress(addr)}
-                className="p-3 rounded-2xl border flex items-center justify-between cursor-pointer"
+                className="p-3 rounded-2xl border flex items-start justify-between gap-2 cursor-pointer"
                 style={{
                   backgroundColor: selectedAddress?._id === addr._id ? 'var(--bg-pill-soft)' : 'var(--bg-elevated)',
                   borderColor: selectedAddress?._id === addr._id ? 'var(--bg-accent)' : 'var(--border-subtle)',
                 }}
               >
-                <div className="text-xs">
-                  <span className="font-extrabold uppercase mr-2">{addr.label}</span>
-                  <span>{addr.line1}, {addr.city} - {addr.pincode}</span>
+                <div className="text-xs space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-extrabold uppercase">{addr.label}</span>
+                    <span className="font-bold">{addr.recipientName || user.name}</span>
+                    {addr.phone && <span className="opacity-70">• {addr.phone}</span>}
+                    {addr.isDefault && <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">Default</span>}
+                  </div>
+                  <div>{addr.line1}, {addr.city}{addr.state ? `, ${addr.state}` : ''} - {addr.pincode}</div>
                   {addr.landmark && <div className="opacity-70 text-[11px]">Landmark: {addr.landmark}</div>}
+                  {addr.location?.coordinates?.length === 2 && (
+                    <div className="text-[10px] text-emerald-700 font-semibold">
+                      GPS: {addr.location.coordinates[1].toFixed(4)}, {addr.location.coordinates[0].toFixed(4)}
+                    </div>
+                  )}
                 </div>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleDeleteAddress(addr._id);
-                  }}
-                  className="p-1.5 rounded-full hover:bg-red-100 text-red-700 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  {!addr.isDefault && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSetDefault(addr._id);
+                      }}
+                      title="Set as Default Address"
+                      className="p-1.5 rounded-full hover:bg-black/10 cursor-pointer"
+                    >
+                      <Star className="w-3.5 h-3.5 opacity-65" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleEditAddress(addr);
+                    }}
+                    title="Edit Address"
+                    className="p-1.5 rounded-full hover:bg-black/10 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5 opacity-75" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteAddress(addr._id);
+                    }}
+                    title="Delete Address"
+                    className="p-1.5 rounded-full hover:bg-red-100 text-red-700 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
 
-          <form onSubmit={handleAddAddress} className="grid grid-cols-2 gap-2 pt-2">
-            <input
-              required
-              placeholder="Street / Apartment Line 1"
-              value={newAddress.line1}
-              onChange={(e) => setNewAddress({ ...newAddress, line1: e.target.value })}
-              className="col-span-2 px-3 py-2 rounded-xl text-xs border"
+          <form onSubmit={handleAddAddress} className="space-y-2.5 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold">{editingAddressId ? 'Edit Saved Address' : 'Add New Delivery Address'}</span>
+              <div className="flex gap-1.5">
+                {['HOME', 'WORK', 'OTHER'].map((lbl) => (
+                  <button
+                    key={lbl}
+                    type="button"
+                    onClick={() => setNewAddress({ ...newAddress, label: lbl })}
+                    className="px-2.5 py-1 rounded-full text-[10px] font-bold cursor-pointer"
+                    style={{
+                      backgroundColor: newAddress.label === lbl ? 'var(--bg-noir)' : 'var(--bg-elevated)',
+                      color: newAddress.label === lbl ? '#fff' : 'var(--text-primary)',
+                    }}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {addrError && <div className="p-2.5 rounded-xl bg-red-100 text-red-800 text-xs font-semibold">{addrError}</div>}
+
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                required
+                placeholder="Full Name *"
+                value={newAddress.recipientName}
+                onChange={(e) => setNewAddress({ ...newAddress, recipientName: e.target.value })}
+                className="px-3 py-2 rounded-xl text-xs border"
+              />
+              <input
+                required
+                placeholder="Mobile Number *"
+                value={newAddress.phone}
+                onChange={(e) => setNewAddress({ ...newAddress, phone: e.target.value })}
+                className="px-3 py-2 rounded-xl text-xs border"
+              />
+              <input
+                required
+                placeholder="House / Flat Number *"
+                value={newAddress.houseNumber}
+                onChange={(e) => setNewAddress({ ...newAddress, houseNumber: e.target.value })}
+                className="px-3 py-2 rounded-xl text-xs border"
+              />
+              <input
+                required
+                placeholder="Building / Street *"
+                value={newAddress.street}
+                onChange={(e) => setNewAddress({ ...newAddress, street: e.target.value })}
+                className="px-3 py-2 rounded-xl text-xs border"
+              />
+              <input
+                required
+                placeholder="Area / Locality *"
+                value={newAddress.area}
+                onChange={(e) => setNewAddress({ ...newAddress, area: e.target.value })}
+                className="px-3 py-2 rounded-xl text-xs border"
+              />
+              <input
+                placeholder="Landmark"
+                value={newAddress.landmark}
+                onChange={(e) => setNewAddress({ ...newAddress, landmark: e.target.value })}
+                className="px-3 py-2 rounded-xl text-xs border"
+              />
+              <input
+                required
+                placeholder="City *"
+                value={newAddress.city}
+                onChange={(e) => setNewAddress({ ...newAddress, city: e.target.value })}
+                className="px-3 py-2 rounded-xl text-xs border"
+              />
+              <input
+                required
+                placeholder="State *"
+                value={newAddress.state}
+                onChange={(e) => setNewAddress({ ...newAddress, state: e.target.value })}
+                className="px-3 py-2 rounded-xl text-xs border"
+              />
+              <input
+                required
+                maxLength={6}
+                placeholder="6-Digit PIN Code *"
+                value={newAddress.pincode}
+                onChange={(e) => setNewAddress({ ...newAddress, pincode: e.target.value.replace(/\D/g, '') })}
+                className="px-3 py-2 rounded-xl text-xs border"
+              />
+              <label className="flex items-center gap-2 text-xs font-semibold px-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newAddress.isDefault}
+                  onChange={(e) => setNewAddress({ ...newAddress, isDefault: e.target.checked })}
+                />
+                Set as default
+              </label>
+            </div>
+
+            <AddressMapPicker
+              heightClass="h-44"
+              lat={newAddress.lat}
+              lng={newAddress.lng}
+              onChangeCoordinates={(nextLat, nextLng) =>
+                setNewAddress((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))
+              }
+              onReverseGeocoded={(geo) =>
+                setNewAddress((prev) => ({
+                  ...prev,
+                  houseNumber: prev.houseNumber || geo.houseNumber || '',
+                  street: prev.street || geo.street || '',
+                  area: prev.area || geo.area || '',
+                  city: geo.city || prev.city,
+                  state: geo.state || prev.state,
+                  pincode: geo.pincode || prev.pincode,
+                }))
+              }
             />
-            <input
-              placeholder="Landmark"
-              value={newAddress.landmark}
-              onChange={(e) => setNewAddress({ ...newAddress, landmark: e.target.value })}
-              className="px-3 py-2 rounded-xl text-xs border"
-            />
-            <input
-              required
-              placeholder="Pincode"
-              value={newAddress.pincode}
-              onChange={(e) => setNewAddress({ ...newAddress, pincode: e.target.value })}
-              className="px-3 py-2 rounded-xl text-xs border"
-            />
-            <button type="submit" className="col-span-2 py-2.5 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-accent)' }}>
-              + Save New Delivery Address
-            </button>
+
+            <div className="flex gap-2">
+              {editingAddressId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingAddressId(null);
+                    setNewAddress({ ...EMPTY_ACCOUNT_ADDRESS, recipientName: user?.name || '', phone: user?.phone || '' });
+                  }}
+                  className="px-4 py-2.5 rounded-full text-xs font-bold border cursor-pointer"
+                >
+                  Cancel
+                </button>
+              )}
+              <button type="submit" className="flex-1 py-2.5 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-accent)' }}>
+                {editingAddressId ? 'Update Delivery Address' : '+ Save New Delivery Address'}
+              </button>
+            </div>
           </form>
         </div>
 

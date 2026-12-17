@@ -24,8 +24,10 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
   const [referralCode, setReferralCode] = useState('');
 
   const [storeName, setStoreName] = useState('');
-  const [storeCity, setStoreCity] = useState('Bengaluru');
   const [storeAddress, setStoreAddress] = useState('');
+  const [storeCity, setStoreCity] = useState('');
+  const [storeState, setStoreState] = useState('');
+  const [storePincode, setStorePincode] = useState('');
 
   const [vehicleType, setVehicleType] = useState('EV_SCOOTER');
   const [vehicleNumber, setVehicleNumber] = useState('');
@@ -185,6 +187,11 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
           ...(loginPortal ? { portal: loginPortal } : {}),
         });
       } else if (selectedRole === 'SELLER') {
+        if (storeName.trim() && (!storeAddress.trim() || !storeCity.trim() || !/^\d{6}$/.test(storePincode.trim()))) {
+          setError('Please enter your store street address, city, and valid 6-digit PIN code.');
+          setLoading(false);
+          return;
+        }
         res = await api.post('/auth/register-seller', {
           name: name.trim(),
           email: rawIdentifier,
@@ -195,9 +202,11 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
                 storeName: storeName.trim(),
                 storeCategory: 'Multi-Category',
                 address: {
-                  line1: storeAddress.trim() || 'Main Commercial Street',
-                  city: storeCity.trim() || 'Bengaluru',
-                  pincode: '560038',
+                  line1: storeAddress.trim(),
+                  street: storeAddress.trim(),
+                  city: storeCity.trim(),
+                  state: storeState.trim(),
+                  pincode: storePincode.trim(),
                 },
               }
             : {}),
@@ -465,14 +474,27 @@ export function AuthModal({ open, onClose, initialRole = 'CUSTOMER', onSuccess }
                     <input
                       value={storeAddress}
                       onChange={(e) => setStoreAddress(e.target.value)}
-                      placeholder="Store Address"
-                      className="px-3 py-2 rounded-xl text-xs border bg-white"
+                      placeholder="Shop / Street Address"
+                      className="px-3 py-2 rounded-xl text-xs border bg-white col-span-2"
                     />
                     <input
                       value={storeCity}
                       onChange={(e) => setStoreCity(e.target.value)}
                       placeholder="City"
                       className="px-3 py-2 rounded-xl text-xs border bg-white"
+                    />
+                    <input
+                      value={storeState}
+                      onChange={(e) => setStoreState(e.target.value)}
+                      placeholder="State"
+                      className="px-3 py-2 rounded-xl text-xs border bg-white"
+                    />
+                    <input
+                      maxLength={6}
+                      value={storePincode}
+                      onChange={(e) => setStorePincode(e.target.value.replace(/\D/g, ''))}
+                      placeholder="6-Digit PIN Code"
+                      className="px-3 py-2 rounded-xl text-xs border bg-white col-span-2"
                     />
                   </div>
                 </div>

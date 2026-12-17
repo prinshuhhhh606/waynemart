@@ -2,6 +2,7 @@ const Coupon = require('../models/Coupon');
 const PlatformConfig = require('../models/PlatformConfig');
 const CityZone = require('../models/CityZone');
 const env = require('../config/env');
+const { isValidCoordinatePair } = require('./addressValidationService');
 
 async function getPlatformPricingConfig() {
   let config = await PlatformConfig.findOne({ key: 'GLOBAL' }).lean();
@@ -139,7 +140,14 @@ async function calculateStoreOrderPricing({
   gstTotal = Number(gstTotal.toFixed(2));
   const productSavings = Math.max(0, Number((mrpTotal - itemSubtotal).toFixed(2)));
 
-  const distanceKm = haversineDistanceKm(store.location?.coordinates, deliveryCoords);
+  const hasRealDistance =
+    Array.isArray(store.location?.coordinates) &&
+    store.location.coordinates.length === 2 &&
+    Array.isArray(deliveryCoords) &&
+    deliveryCoords.length === 2 &&
+    isValidCoordinatePair(store.location.coordinates[1], store.location.coordinates[0]) &&
+    isValidCoordinatePair(deliveryCoords[1], deliveryCoords[0]);
+  const distanceKm = hasRealDistance ? haversineDistanceKm(store.location.coordinates, deliveryCoords) : 0;
   const rules = zone?.pricingRules || {};
   const freeThreshold = rules.freeDeliveryMinOrder ?? config.freeDeliveryThreshold ?? 499;
   const isPremiumMember = user && user.membershipPlan && user.membershipPlan !== 'FREE';

@@ -4,6 +4,7 @@ const Review = require('../models/Review');
 const CityZone = require('../models/CityZone');
 const PlatformConfig = require('../models/PlatformConfig');
 const { sendSuccess, sendError } = require('../views/apiResponseView');
+const { parseOptionalCoordinates } = require('../services/addressValidationService');
 const { haversineDistanceKm } = require('../services/pricingService');
 const { PUBLIC_PRODUCT_FILTER, isProductPubliclyVisible, getActiveStoreIds } = require('../services/productVisibilityService');
 const { cacheGet, cacheSet } = require('../config/redis');
@@ -27,13 +28,14 @@ async function getCategories(_req, res) {
 
 async function getNearbyStores(req, res, next) {
   try {
-    const lat = Number(req.query.lat ?? 12.9716);
-    const lng = Number(req.query.lng ?? 77.5946);
+    const validCoords = parseOptionalCoordinates(req.query.lat, req.query.lng);
     const radiusKm = Number(req.query.radiusKm ?? 15);
     const category = req.query.category || '';
     const city = req.query.city || '';
 
-    const cacheKey = `nearby:${lat.toFixed(3)}:${lng.toFixed(3)}:${radiusKm}:${category}:${city}`;
+    const cacheKey = validCoords
+      ? `nearby:${validCoords[1].toFixed(3)}:${validCoords[0].toFixed(3)}:${radiusKm}:${category}:${city}`
+      : `nearby:browse:${category}:${city}`;
     const cached = await cacheGet(cacheKey);
     if (cached) {
       return sendSuccess(res, { data: cached });
@@ -41,13 +43,15 @@ async function getNearbyStores(req, res, next) {
 
     const query = {
       status: 'ACTIVE',
-      location: {
+    };
+    if (validCoords) {
+      query.location = {
         $nearSphere: {
-          $geometry: { type: 'Point', coordinates: [lng, lat] },
+          $geometry: { type: 'Point', coordinates: validCoords },
           $maxDistance: radiusKm * 1000,
         },
-      },
-    };
+      };
+    }
     if (category && category !== 'ALL') {
       query.$or = [{ storeCategory: category }, { storeCategory: 'Multi-Category' }];
     }
@@ -55,21 +59,23 @@ async function getNearbyStores(req, res, next) {
       query['address.city'] = new RegExp(city, 'i');
     }
 
-    let stores = await Store.find(query)
+    const stores = await Store.find(query)
       .select('-bankDetails -documents.panNumber')
       .limit(20)
       .lean();
 
-    // Fallback to all active stores if coordinates are far away in a test environment
-    if (!stores.length) {
-      const fallbackFilter = { status: 'ACTIVE' };
-      if (city) fallbackFilter['address.city'] = new RegExp(city, 'i');
-      stores = await Store.find(fallbackFilter).select('-bankDetails -documents.panNumber').limit(20).lean();
-    }
-
     const enriched = stores.map((store) => {
-      const distanceKm = haversineDistanceKm([lng, lat], store.location?.coordinates);
-      const etaMinutes = Math.max(8, store.prepTimeMinutes + Math.round(distanceKm * 2.5));
+      const hasStoreCoords = Array.isArray(store.location?.coordinates) && store.location.coordinates.length === 2;
+      if (!validCoords || !hasStoreCoords) {
+        return {
+          ...store,
+          distanceKm: null,
+          etaMinutes: store.deliveryTimeMinutes || store.prepTimeMinutes || 15,
+          isServiceable: null,
+        };
+      }
+      const distanceKm = haversineDistanceKm(validCoords, store.location.coordinates);
+      const etaMinutes = Math.max(8, (store.prepTimeMinutes || 8) + Math.round(distanceKm * 2.5));
       const isServiceable = distanceKm <= (store.serviceRadiusKm || 8) + 2;
       return {
         ...store,

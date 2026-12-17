@@ -55,6 +55,9 @@ const quickOrderSchema = new mongoose.Schema(
     deliveryAddress: {
       recipientName: String,
       phone: String,
+      houseNumber: String,
+      street: String,
+      area: String,
       line1: { type: String, required: true },
       line2: String,
       landmark: String,
@@ -64,8 +67,8 @@ const quickOrderSchema = new mongoose.Schema(
       instructions: String,
       contactlessDelivery: { type: Boolean, default: false },
       location: {
-        type: { type: String, enum: ['Point'], default: 'Point' },
-        coordinates: { type: [Number], required: true }, // [lng, lat]
+        type: { type: String, enum: ['Point'] },
+        coordinates: { type: [Number], default: undefined }, // [lng, lat]
       },
     },
 

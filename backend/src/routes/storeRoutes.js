@@ -11,6 +11,7 @@ router.post('/register', storeController.registerStore);
 router.get('/my-stores', authorizeRole('SELLER', 'SELLER_STAFF', 'ADMIN'), storeController.getMyStores);
 router.get('/dashboard', authorizeRole('SELLER', 'SELLER_STAFF', 'ADMIN'), validateStore(), storeController.getSellerDashboard);
 router.patch('/settings', authorizeRole('SELLER', 'ADMIN'), validateStore({ requireActive: true }), storeController.updateStoreSettings);
+router.patch('/address', authorizeRole('SELLER', 'ADMIN'), validateStore(), storeController.updateStoreAddress);
 router.post('/staff', authorizeRole('SELLER', 'ADMIN'), validateStore({ requireActive: true }), storeController.addStoreStaff);
 router.get('/orders', authorizeRole('SELLER', 'SELLER_STAFF', 'ADMIN'), validateStore(), storeController.getSellerOrders);
 router.get('/live-deliveries', authorizeRole('SELLER', 'SELLER_STAFF', 'ADMIN'), validateStore(), storeController.getSellerLiveDeliveries);

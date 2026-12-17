@@ -38,9 +38,18 @@ async function listSellers(req, res, next) {
 async function updateSellerStatus(req, res, next) {
   try {
     const { status, rejectionReason = '' } = req.body;
+    const updatePayload = {
+      status,
+      rejectionReason,
+      ...(status === 'ACTIVE'
+        ? { addressVerified: true, addressVerifiedAt: new Date() }
+        : status === 'REJECTED' || status === 'PENDING_APPROVAL'
+        ? { addressVerified: false }
+        : {}),
+    };
     const store = await Store.findByIdAndUpdate(
       req.params.storeId,
-      { $set: { status, rejectionReason } },
+      { $set: updatePayload },
       { new: true }
     );
     if (!store) return sendError(res, { status: 404, message: 'Store not found', code: 'STORE_NOT_FOUND' });

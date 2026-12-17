@@ -13,6 +13,12 @@ const { createGatewayOrder, captureOrderPayment, processOrderRefund, createLedge
 const { sendNotification } = require('./notificationService');
 const { emitDomainEvent } = require('./auditService');
 const { isProductPubliclyVisible } = require('./productVisibilityService');
+const {
+  buildStructuredAddress,
+  parseOptionalCoordinates,
+  hasValidGeoPoint,
+  normalizePhoneNumber,
+} = require('./addressValidationService');
 
 function generateOtp() {
   return String(crypto.randomInt(1000, 9999));
@@ -67,20 +73,43 @@ async function checkoutMultiStoreCart({
     throw err;
   }
 
-  let deliveryAddress = customAddress;
-  if (!deliveryAddress && addressId) {
+  let deliveryAddress = null;
+  if (addressId) {
     deliveryAddress = user.addresses.id(addressId);
-  }
-  if (!deliveryAddress) {
-    deliveryAddress = user.addresses.find((a) => a.isDefault) || user.addresses[0];
-  }
-  if (!deliveryAddress) {
-    const err = new Error('Please select or add a delivery address before checkout');
+    if (!deliveryAddress) {
+      const err = new Error('Selected delivery address was not found. Please select or add a delivery address.');
+      err.status = 400;
+      err.code = 'ADDRESS_NOT_FOUND';
+      throw err;
+    }
+  } else if (customAddress) {
+    const validatedCustom = buildStructuredAddress(customAddress, { isStore: false });
+    const rawCoords = customAddress.location?.coordinates;
+    const customCoords =
+      Array.isArray(rawCoords) && rawCoords.length === 2
+        ? parseOptionalCoordinates(rawCoords[1], rawCoords[0])
+        : parseOptionalCoordinates(customAddress.lat, customAddress.lng);
+    deliveryAddress = {
+      ...customAddress,
+      ...validatedCustom,
+      ...(customCoords ? { location: { type: 'Point', coordinates: customCoords } } : { location: undefined }),
+    };
+  } else if (!user.addresses || user.addresses.length === 0) {
+    const err = new Error('Please add your delivery address');
     err.status = 400;
+    err.code = 'ADDRESS_REQUIRED';
     throw err;
+  } else {
+    deliveryAddress = user.addresses.find((a) => a.isDefault) || null;
+    if (!deliveryAddress) {
+      const err = new Error('Please select a delivery address before checkout');
+      err.status = 400;
+      err.code = 'ADDRESS_SELECTION_REQUIRED';
+      throw err;
+    }
   }
 
-  const deliveryCoords = deliveryAddress.location?.coordinates || [77.5946, 12.9716];
+  const deliveryCoords = hasValidGeoPoint(deliveryAddress.location) ? deliveryAddress.location.coordinates : null;
 
   // Group cart items by store
   const storeGroups = new Map();
@@ -109,12 +138,26 @@ async function checkoutMultiStoreCart({
         throw err;
       }
 
-      const distanceKm = haversineDistanceKm(store.location.coordinates, deliveryCoords);
-      if (distanceKm > store.serviceRadiusKm + 2) {
-        const err = new Error(`${store.name} does not deliver to your selected address (${distanceKm} km away)`);
-        err.status = 400;
-        err.code = 'NON_SERVICEABLE_ADDRESS';
-        throw err;
+      const hasStoreCoords = hasValidGeoPoint(store.location);
+      let distanceKm = 0;
+      if (hasStoreCoords && deliveryCoords) {
+        distanceKm = haversineDistanceKm(store.location.coordinates, deliveryCoords);
+        if (distanceKm > store.serviceRadiusKm + 2) {
+          const err = new Error(`${store.name} does not deliver to your selected address (${distanceKm} km away)`);
+          err.status = 400;
+          err.code = 'NON_SERVICEABLE_ADDRESS';
+          throw err;
+        }
+      } else {
+        const storeCity = String(store.address?.city || '').trim().toLowerCase();
+        const custCity = String(deliveryAddress.city || '').trim().toLowerCase();
+        if (storeCity && custCity && storeCity !== custCity) {
+          const err = new Error(`${store.name} only delivers within ${store.address.city}. Your selected address is in ${deliveryAddress.city}.`);
+          err.status = 400;
+          err.code = 'NON_SERVICEABLE_ADDRESS';
+          throw err;
+        }
+        distanceKm = 2;
       }
 
       const itemsWithProducts = [];
@@ -158,16 +201,19 @@ async function checkoutMultiStoreCart({
         items: pricing.pricedItems,
         deliveryAddress: {
           recipientName: deliveryAddress.recipientName || user.name,
-          phone: deliveryAddress.phone || user.phone || '9999999999',
+          phone: normalizePhoneNumber(deliveryAddress.phone || user.phone || '', { required: false }) || user.phone || '',
+          houseNumber: deliveryAddress.houseNumber || '',
+          street: deliveryAddress.street || '',
+          area: deliveryAddress.area || '',
           line1: deliveryAddress.line1,
           line2: deliveryAddress.line2 || '',
           landmark: deliveryAddress.landmark || '',
           city: deliveryAddress.city,
-          state: deliveryAddress.state || 'Karnataka',
+          state: deliveryAddress.state || '',
           pincode: deliveryAddress.pincode,
           instructions: deliveryInstructions || deliveryAddress.deliveryInstructions || '',
           contactlessDelivery: Boolean(contactlessDelivery || deliveryAddress.contactlessPreferred),
-          location: { type: 'Point', coordinates: deliveryCoords },
+          ...(deliveryCoords ? { location: { type: 'Point', coordinates: deliveryCoords } } : {}),
         },
         deliveryType,
         preferredVehicleType: preferredVehicleType || 'ANY',

@@ -4,6 +4,7 @@ const Store = require('../models/Store');
 const { sendSuccess, sendError } = require('../views/apiResponseView');
 const { calculateStoreOrderPricing } = require('../services/pricingService');
 const { isProductPubliclyVisible } = require('../services/productVisibilityService');
+const { parseOptionalCoordinates, hasValidGeoPoint } = require('../services/addressValidationService');
 
 async function buildEnrichedCart(user, lat, lng) {
   let cart = await Cart.findOne({ user: user._id });
@@ -11,10 +12,9 @@ async function buildEnrichedCart(user, lat, lng) {
     cart = await Cart.create({ user: user._id, items: [] });
   }
 
-  const deliveryCoords = [
-    Number(lng ?? user.addresses?.find((a) => a.isDefault)?.location?.coordinates?.[0] ?? 77.5946),
-    Number(lat ?? user.addresses?.find((a) => a.isDefault)?.location?.coordinates?.[1] ?? 12.9716),
-  ];
+  const queryCoords = parseOptionalCoordinates(lat, lng);
+  const defaultAddr = user.addresses?.find((a) => a.isDefault) || null;
+  const deliveryCoords = queryCoords || (hasValidGeoPoint(defaultAddr?.location) ? defaultAddr.location.coordinates : null);
 
   // Group items by store
   const storeGroupsMap = new Map();
