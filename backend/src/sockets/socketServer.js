@@ -11,9 +11,18 @@ const { isValidCoordinates, updateOrderTrackingTelemetry } = require('../service
 function initSocketServer(httpServer) {
   const io = new Server(httpServer, {
     cors: {
-      origin: env.corsOrigins,
+      origin: (origin, cb) => {
+        if (env.isOriginAllowed(origin)) {
+          cb(null, true);
+        } else {
+          cb(new Error('Socket CORS blocked origin'));
+        }
+      },
       credentials: true,
     },
+    pingTimeout: 60000,
+    pingInterval: 25000,
+    transports: ['websocket', 'polling'],
   });
 
   // Authenticate every Socket.IO connection via JWT

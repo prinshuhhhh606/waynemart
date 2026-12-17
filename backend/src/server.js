@@ -14,7 +14,9 @@ const { seedIfEmpty } = require('./seed/seedData');
 
 const dns = require("node:dns");
 
-dns.setServers(["8.8.8.8", "8.8.4.4"]);
+if (process.platform === "win32") {
+  dns.setServers(["8.8.8.8", "8.8.4.4"]);
+}
 
 
 async function startServer() {

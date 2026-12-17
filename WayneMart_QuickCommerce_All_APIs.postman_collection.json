@@ -1,0 +1,1674 @@
+{
+  "info": {
+    "_postman_id": "9b9d4c10-2026-4a7b-9a01-waynemartqc01",
+    "name": "WayneMart QuickCommerce — All APIs (Production Render)",
+    "description": "Complete WayneMart QuickCommerce MERN API collection across Auth, Customer, Multi-Store Cart, Orders, Seller Studio, Inventory & Warehouses, Delivery Partner, Strict 10 KM Dispatch, Payments & Settlements, Admin Command, Support, and Notifications.\n\nQuick Import / Copy-Paste:\n1. Copy entire file -> Postman -> Import -> Paste Raw Text -> Import.\n2. Run any Login request in '01. Auth & Privacy' (tokens auto-save to Collection Variables).\n3. Default baseUrl points to Production Render: https://waynemart.onrender.com/api/v1.\n   To test locally, set baseUrl = {{localBaseUrl}} and rootUrl = {{localRootUrl}}.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://waynemart.onrender.com/api/v1", "type": "string" },
+    { "key": "rootUrl", "value": "https://waynemart.onrender.com", "type": "string" },
+    { "key": "localBaseUrl", "value": "http://localhost:5000/api/v1", "type": "string" },
+    { "key": "localRootUrl", "value": "http://localhost:5000", "type": "string" },
+    { "key": "customerToken", "value": "", "type": "string" },
+    { "key": "sellerToken", "value": "", "type": "string" },
+    { "key": "riderToken", "value": "", "type": "string" },
+    { "key": "adminToken", "value": "", "type": "string" },
+    { "key": "refreshToken", "value": "", "type": "string" },
+    { "key": "storeId", "value": "", "type": "string" },
+    { "key": "targetStoreId", "value": "", "type": "string" },
+    { "key": "productId", "value": "", "type": "string" },
+    { "key": "addressId", "value": "", "type": "string" },
+    { "key": "orderId", "value": "", "type": "string" },
+    { "key": "assignmentId", "value": "", "type": "string" },
+    { "key": "partnerId", "value": "", "type": "string" },
+    { "key": "userId", "value": "", "type": "string" },
+    { "key": "warehouseId", "value": "", "type": "string" },
+    { "key": "settlementId", "value": "", "type": "string" },
+    { "key": "ticketId", "value": "", "type": "string" },
+    { "key": "notificationId", "value": "", "type": "string" },
+    { "key": "gatewayOrderId", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "00. System, Health & Swagger Docs",
+      "item": [
+        {
+          "name": "Root API Status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{rootUrl}}/"
+          }
+        },
+        {
+          "name": "API Health & BullMQ Stats",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/health"
+          }
+        },
+        {
+          "name": "Swagger OpenAPI UI",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{rootUrl}}/api-docs"
+          }
+        }
+      ]
+    },
+    {
+      "name": "01. Auth & Privacy (/auth)",
+      "item": [
+        {
+          "name": "Register Account (Customer / Seller / Delivery Partner)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.accessToken) pm.collectionVariables.set('customerToken', j.data.accessToken);",
+                  "if (j?.data?.refreshToken) pm.collectionVariables.set('refreshToken', j.data.refreshToken);",
+                  "if (j?.data?.user?._id) pm.collectionVariables.set('userId', j.data.user._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Aarav Sharma\",\n  \"email\": \"aarav.qc@waynemart.com\",\n  \"phone\": \"9876543210\",\n  \"password\": \"Password@123\",\n  \"role\": \"CUSTOMER\",\n  \"referralCode\": \"\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/register"
+          }
+        },
+        {
+          "name": "Login Customer (Seeded — Auto-Saves customerToken)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.accessToken) pm.collectionVariables.set('customerToken', j.data.accessToken);",
+                  "if (j?.data?.refreshToken) pm.collectionVariables.set('refreshToken', j.data.refreshToken);",
+                  "if (j?.data?.user?._id) pm.collectionVariables.set('userId', j.data.user._id);",
+                  "if (j?.data?.user?.addresses?.[0]?._id) pm.collectionVariables.set('addressId', j.data.user.addresses[0]._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"customer@waynemart.com\",\n  \"password\": \"Password@123\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "Login Seller (Seeded — Auto-Saves sellerToken)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.accessToken) pm.collectionVariables.set('sellerToken', j.data.accessToken);",
+                  "if (j?.data?.refreshToken) pm.collectionVariables.set('refreshToken', j.data.refreshToken);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"seller@waynemart.com\",\n  \"password\": \"Password@123\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "Login Delivery Partner (Seeded — Auto-Saves riderToken)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.accessToken) pm.collectionVariables.set('riderToken', j.data.accessToken);",
+                  "if (j?.data?.refreshToken) pm.collectionVariables.set('refreshToken', j.data.refreshToken);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"delivery@waynemart.com\",\n  \"password\": \"Password@123\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "Login Admin (Seeded — Auto-Saves adminToken)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.accessToken) pm.collectionVariables.set('adminToken', j.data.accessToken);",
+                  "if (j?.data?.refreshToken) pm.collectionVariables.set('refreshToken', j.data.refreshToken);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@waynemart.com\",\n  \"password\": \"Password@123\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "Refresh JWT Token",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{refreshToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/refresh"
+          }
+        },
+        {
+          "name": "Logout (Revoke Refresh Token)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{refreshToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/logout"
+          }
+        },
+        {
+          "name": "Forgot Password (Request Code)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"customer@waynemart.com\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/forgot-password"
+          }
+        },
+        {
+          "name": "Reset Password (With Code)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"customer@waynemart.com\",\n  \"code\": \"123456\",\n  \"newPassword\": \"Password@123\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/reset-password"
+          }
+        },
+        {
+          "name": "Get Current User Profile (/auth/me)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/auth/me"
+          }
+        },
+        {
+          "name": "Get Active Sessions",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/auth/sessions"
+          }
+        },
+        {
+          "name": "Revoke All Active Sessions",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/auth/sessions/revoke-all"
+          }
+        },
+        {
+          "name": "Export Personal Data (DPDP / Privacy)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/auth/privacy/export"
+          }
+        }
+      ]
+    },
+    {
+      "name": "02. Public Storefront & Discovery (/quick-commerce)",
+      "item": [
+        {
+          "name": "List Quick Commerce Categories",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/quick-commerce/categories"
+          }
+        },
+        {
+          "name": "List Active City Zones & Pincodes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/quick-commerce/zones"
+          }
+        },
+        {
+          "name": "Find Nearby Stores (Geospatial GPS)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.[0]?._id) pm.collectionVariables.set('storeId', j.data[0]._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/quick-commerce/stores/nearby?lat=12.9716&lng=77.5946&radiusKm=15"
+          }
+        },
+        {
+          "name": "Search & Filter Products",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.[0]?._id) pm.collectionVariables.set('productId', j.data[0]._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/quick-commerce/products?category=ALL&sort=popular&inStockOnly=true&page=1&limit=24"
+          }
+        },
+        {
+          "name": "Get Product Details, Reviews & Other Sellers",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/quick-commerce/products/{{productId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "03. Customer Profile, Addresses, Wishlist, Wallet & Loyalty (/customer)",
+      "item": [
+        {
+          "name": "Add Delivery Address",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "const list = j?.data || [];",
+                  "if (list.length) pm.collectionVariables.set('addressId', list[list.length - 1]._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"label\": \"HOME\",\n  \"recipientName\": \"Aarav Sharma\",\n  \"phone\": \"9876543210\",\n  \"line1\": \"42 100ft Road, Indiranagar\",\n  \"line2\": \"Near Metro Station\",\n  \"landmark\": \"Opposite Third Wave Coffee\",\n  \"city\": \"Bengaluru\",\n  \"state\": \"Karnataka\",\n  \"pincode\": \"560038\",\n  \"deliveryInstructions\": \"Ring doorbell once\",\n  \"contactlessPreferred\": true,\n  \"lat\": 12.9718,\n  \"lng\": 77.6412,\n  \"isDefault\": true\n}"
+            },
+            "url": "{{baseUrl}}/customer/addresses"
+          }
+        },
+        {
+          "name": "Delete Delivery Address",
+          "request": {
+            "method": "DELETE",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/customer/addresses/{{addressId}}"
+          }
+        },
+        {
+          "name": "Get Customer Wishlist",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/customer/wishlist"
+          }
+        },
+        {
+          "name": "Toggle Product in Wishlist",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/customer/wishlist/{{productId}}"
+          }
+        },
+        {
+          "name": "Get Wallet, Loyalty Points, Ledger & Memberships",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/customer/wallet-loyalty"
+          }
+        },
+        {
+          "name": "Top Up Customer Wallet (₹50–₹25,000)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 500\n}"
+            },
+            "url": "{{baseUrl}}/customer/wallet/topup"
+          }
+        },
+        {
+          "name": "Redeem Loyalty Points (Min 50 pts)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"points\": 50\n}"
+            },
+            "url": "{{baseUrl}}/customer/loyalty/redeem"
+          }
+        },
+        {
+          "name": "Subscribe / Cancel Membership Plan",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"plan\": \"PREMIUM_MONTHLY\"\n}"
+            },
+            "url": "{{baseUrl}}/customer/membership/subscribe"
+          }
+        },
+        {
+          "name": "Get Personalized Product Recommendations",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/customer/recommendations"
+          }
+        }
+      ]
+    },
+    {
+      "name": "04. Multi-Store Cart (/cart)",
+      "item": [
+        {
+          "name": "Get Enriched Multi-Store Cart",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/cart?lat=12.9718&lng=77.6412"
+          }
+        },
+        {
+          "name": "Add Item to Cart",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"productId\": \"{{productId}}\",\n  \"quantity\": 2,\n  \"variantLabel\": \"\",\n  \"allowSubstitution\": true\n}"
+            },
+            "url": "{{baseUrl}}/cart/items"
+          }
+        },
+        {
+          "name": "Update Cart Item Quantity (0 removes item)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"productId\": \"{{productId}}\",\n  \"quantity\": 3,\n  \"variantLabel\": \"\"\n}"
+            },
+            "url": "{{baseUrl}}/cart/items"
+          }
+        },
+        {
+          "name": "Update Cart Coupon, Delivery Slot & Wallet Toggle",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"couponCode\": \"SWAYYSL50\",\n  \"deliveryType\": \"EXPRESS\",\n  \"scheduledSlot\": \"Today 18:00 - 19:00\",\n  \"contactlessDelivery\": false,\n  \"deliveryInstructions\": \"Leave with security if busy\",\n  \"useWalletBalance\": false\n}"
+            },
+            "url": "{{baseUrl}}/cart/preferences"
+          }
+        },
+        {
+          "name": "Clear Entire Cart",
+          "request": {
+            "method": "DELETE",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/cart"
+          }
+        }
+      ]
+    },
+    {
+      "name": "05. Customer Orders, Tracking & Ratings (/orders)",
+      "item": [
+        {
+          "name": "Checkout Multi-Store Cart (Auto-Saves orderId & gatewayOrderId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.orders?.[0]?._id) pm.collectionVariables.set('orderId', j.data.orders[0]._id);",
+                  "if (j?.data?.payment?.gatewayOrderId) pm.collectionVariables.set('gatewayOrderId', j.data.payment.gatewayOrderId);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"addressId\": \"{{addressId}}\",\n  \"paymentMethod\": \"COD\",\n  \"deliveryType\": \"EXPRESS\",\n  \"preferredVehicleType\": \"ANY\",\n  \"scheduledSlot\": \"\",\n  \"contactlessDelivery\": false,\n  \"deliveryInstructions\": \"Call upon arrival\",\n  \"couponCode\": \"\",\n  \"useWalletBalance\": false,\n  \"subscriptionFrequency\": \"NONE\"\n}"
+            },
+            "url": "{{baseUrl}}/orders/checkout"
+          }
+        },
+        {
+          "name": "Get My Customer Orders",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.[0]?._id) pm.collectionVariables.set('orderId', j.data[0]._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/orders"
+          }
+        },
+        {
+          "name": "Get Single Order Details",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/orders/{{orderId}}"
+          }
+        },
+        {
+          "name": "Get Live Order GPS Tracking & Route Telemetry",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/orders/{{orderId}}/tracking"
+          }
+        },
+        {
+          "name": "Resend Customer Delivery OTP (30s Cooldown)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/orders/{{orderId}}/resend-otp"
+          }
+        },
+        {
+          "name": "Cancel Order or Partial Items",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"itemIds\": [],\n  \"reason\": \"Changed my mind\"\n}"
+            },
+            "url": "{{baseUrl}}/orders/{{orderId}}/cancel"
+          }
+        },
+        {
+          "name": "Reorder Past Order Items into Cart",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/orders/{{orderId}}/reorder"
+          }
+        },
+        {
+          "name": "Submit Store, Delivery Partner & Product Ratings",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"storeRating\": 5,\n  \"storeComment\": \"Fresh groceries packed cleanly\",\n  \"deliveryRating\": 5,\n  \"deliveryComment\": \"Delivered before ETA!\",\n  \"productRatings\": []\n}"
+            },
+            "url": "{{baseUrl}}/orders/{{orderId}}/ratings"
+          }
+        },
+        {
+          "name": "Approve / Decline Product Substitution",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"itemId\": \"ITEM_SUBDOC_ID\",\n  \"approved\": true\n}"
+            },
+            "url": "{{baseUrl}}/orders/{{orderId}}/substitution"
+          }
+        },
+        {
+          "name": "Download Order HTML Tax Invoice",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/orders/{{orderId}}/invoice"
+          }
+        }
+      ]
+    },
+    {
+      "name": "06. Seller Store, Orders & Live Dispatch (/seller/stores)",
+      "item": [
+        {
+          "name": "Register New Seller Store / Branch",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?._id) pm.collectionVariables.set('storeId', j.data._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{sellerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"WayneMart Artisan Mart Indiranagar\",\n  \"description\": \"Fresh produce, coffee & daily groceries in 11 minutes\",\n  \"storeCategory\": \"Multi-Category\",\n  \"storeType\": \"SELLER_STORE\",\n  \"address\": {\n    \"line1\": \"12th Main Road, Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  },\n  \"lat\": 12.9716,\n  \"lng\": 77.5946,\n  \"serviceRadiusKm\": 8,\n  \"prepTimeMinutes\": 8,\n  \"minOrderValue\": 99,\n  \"bankDetails\": {\n    \"accountHolder\": \"WayneMart Seller Pvt Ltd\",\n    \"accountNumber\": \"123456789012\",\n    \"ifscCode\": \"HDFC0001234\",\n    \"upiId\": \"seller@okhdfcbank\"\n  }\n}"
+            },
+            "url": "{{baseUrl}}/seller/stores/register"
+          }
+        },
+        {
+          "name": "Get My Owned / Assigned Stores",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.[0]?._id) pm.collectionVariables.set('storeId', j.data[0]._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": "{{baseUrl}}/seller/stores/my-stores"
+          }
+        },
+        {
+          "name": "Get Seller Dashboard KPIs & Recent Orders",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": "{{baseUrl}}/seller/stores/dashboard?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Update Store Settings (Pause / Radius / Prep Time)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{sellerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"isPaused\": false,\n  \"pauseReason\": \"\",\n  \"prepTimeMinutes\": 7,\n  \"deliveryTimeMinutes\": 12,\n  \"serviceRadiusKm\": 8,\n  \"minOrderValue\": 99\n}"
+            },
+            "url": "{{baseUrl}}/seller/stores/settings?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Add Store Staff / Picker / Packer",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{sellerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"staff@waynemart.com\",\n  \"role\": \"PICKER\",\n  \"permissions\": [\"MANAGE_ORDERS\", \"MANAGE_INVENTORY\"]\n}"
+            },
+            "url": "{{baseUrl}}/seller/stores/staff?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Get Seller Store Orders",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": "{{baseUrl}}/seller/stores/orders?storeId={{storeId}}&status=ALL"
+          }
+        },
+        {
+          "name": "Get Seller Live Deliveries Monitor",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": "{{baseUrl}}/seller/stores/live-deliveries?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Track Specific Seller Order Live Map",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": "{{baseUrl}}/seller/stores/orders/{{orderId}}/tracking?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Retry Automatic 10 KM Rider Dispatch (Seller)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": "{{baseUrl}}/seller/stores/orders/{{orderId}}/retry-dispatch?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Update Seller Order Status (Triggers 10 KM Dispatch at READY_FOR_PICKUP)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.dispatch?._id) pm.collectionVariables.set('assignmentId', j.data.dispatch._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{sellerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"READY_FOR_PICKUP\"\n}"
+            },
+            "url": "{{baseUrl}}/seller/stores/orders/{{orderId}}/status?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Propose Product Substitution for Order Item",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{sellerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"itemId\": \"ITEM_SUBDOC_ID\",\n  \"substituteProductId\": \"{{productId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/seller/stores/orders/{{orderId}}/substitute?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Get Seller Sales Reports (JSON or CSV)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": "{{baseUrl}}/seller/stores/reports?storeId={{storeId}}&format=json"
+          }
+        }
+      ]
+    },
+    {
+      "name": "07. Seller Product Catalogue (/seller/products)",
+      "item": [
+        {
+          "name": "Browse Global Master Product Catalogue",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": "{{baseUrl}}/seller/products/global-master?category=ALL"
+          }
+        },
+        {
+          "name": "Get Seller Store Products",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": "{{baseUrl}}/seller/products?storeId={{storeId}}&status=ALL"
+          }
+        },
+        {
+          "name": "Create Seller Product (JSON or Multipart Images)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?._id) pm.collectionVariables.set('productId', j.data._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{sellerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Organic Hass Avocados\",\n  \"brand\": \"WayneMart Fresh\",\n  \"description\": \"Hand-picked ripe avocados from Coorg orchards\",\n  \"category\": \"Fruits & Vegetables\",\n  \"subcategory\": \"Exotic Fruits\",\n  \"sellingPrice\": 149,\n  \"mrp\": 199,\n  \"sku\": \"WM-AVO-001\",\n  \"unitLabel\": \"2 pcs (350g)\",\n  \"weightGrams\": 350,\n  \"availableStock\": 40,\n  \"minStockAlert\": 8,\n  \"images\": [\n    \"https://images.unsplash.com/photo-1523049673857-eb18f1d7b578?auto=format&fit=crop&w=600&q=80\"\n  ]\n}"
+            },
+            "url": "{{baseUrl}}/seller/products?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Bulk Import Seller Products (JSON Array or CSV)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{sellerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"products\": [\n    {\n      \"name\": \"Cold Brew Concentrate\",\n      \"category\": \"Snacks & Beverages\",\n      \"sku\": \"WM-CB-101\",\n      \"sellingPrice\": 240,\n      \"mrp\": 299,\n      \"availableStock\": 25,\n      \"unitLabel\": \"250 ml\"\n    }\n  ]\n}"
+            },
+            "url": "{{baseUrl}}/seller/products/bulk-import?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Update Seller Product",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{sellerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sellingPrice\": 139,\n  \"availableStock\": 55,\n  \"isAvailable\": true\n}"
+            },
+            "url": "{{baseUrl}}/seller/products/{{productId}}?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Delete Seller Product",
+          "request": {
+            "method": "DELETE",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": "{{baseUrl}}/seller/products/{{productId}}?storeId={{storeId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "08. Seller Inventory & Warehouses (/seller/inventory)",
+      "item": [
+        {
+          "name": "Get Store Inventory, Alerts, Valuation & History",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": "{{baseUrl}}/seller/inventory?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Atomic Stock Adjustment (+ or - delta)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{sellerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"productId\": \"{{productId}}\",\n  \"delta\": 15,\n  \"actionType\": \"MANUAL_ADJUSTMENT\",\n  \"reason\": \"Morning restock arrival\",\n  \"batchNumber\": \"BCH-2026-01\"\n}"
+            },
+            "url": "{{baseUrl}}/seller/inventory/adjust?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Get Demand & Inventory Replenishment Forecast",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": "{{baseUrl}}/seller/inventory/forecast?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "List Store Warehouses / Fulfilment Centres",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.[0]?._id) pm.collectionVariables.set('warehouseId', j.data[0]._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": "{{baseUrl}}/seller/inventory/warehouses?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Create Warehouse / Dark Store Hub",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?._id) pm.collectionVariables.set('warehouseId', j.data._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{sellerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Indiranagar Dark Store Hub 1\",\n  \"code\": \"BLR-IND-01\",\n  \"city\": \"Bengaluru\",\n  \"address\": \"100ft Road, Indiranagar\",\n  \"capacityUnits\": 10000,\n  \"linkedStore\": \"{{storeId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/seller/inventory/warehouses?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Record Warehouse GRN (Goods Received Note)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{sellerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"poNumber\": \"PO-2026-1001\",\n  \"items\": [\n    {\n      \"product\": \"{{productId}}\",\n      \"receivedQty\": 20,\n      \"batchNumber\": \"LOT-A09\"\n    }\n  ]\n}"
+            },
+            "url": "{{baseUrl}}/seller/inventory/warehouses/{{warehouseId}}/grn?storeId={{storeId}}"
+          }
+        },
+        {
+          "name": "Transfer Stock Between Branches",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{sellerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fromStoreId\": \"{{storeId}}\",\n  \"toStoreId\": \"{{targetStoreId}}\",\n  \"productId\": \"{{productId}}\",\n  \"quantity\": 5\n}"
+            },
+            "url": "{{baseUrl}}/seller/inventory/transfer"
+          }
+        }
+      ]
+    },
+    {
+      "name": "09. Delivery Partner Companion (/delivery)",
+      "item": [
+        {
+          "name": "Register Delivery Partner Profile & KYC",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?._id) pm.collectionVariables.set('partnerId', j.data._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{riderToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Vikram Singh\",\n  \"phone\": \"9811122233\",\n  \"email\": \"delivery@waynemart.com\",\n  \"governmentIdType\": \"AADHAAR\",\n  \"governmentIdNumber\": \"123456789012\",\n  \"drivingLicenceNumber\": \"KA0120210044556\",\n  \"vehicleType\": \"BIKE\",\n  \"vehicleNumber\": \"KA01WM2026\",\n  \"lat\": 12.9716,\n  \"lng\": 77.5946,\n  \"bankDetails\": {\n    \"accountHolder\": \"Vikram Singh\",\n    \"accountNumber\": \"998877665544\",\n    \"ifscCode\": \"SBIN0001234\",\n    \"upiId\": \"vikram@oksbi\"\n  }\n}"
+            },
+            "url": "{{baseUrl}}/delivery/register"
+          }
+        },
+        {
+          "name": "Get Delivery Dashboard, Requests & Active Orders",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.partner?._id) pm.collectionVariables.set('partnerId', j.data.partner._id);",
+                  "if (j?.data?.availableRequests?.[0]?._id) pm.collectionVariables.set('assignmentId', j.data.availableRequests[0]._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{riderToken}}" }],
+            "url": "{{baseUrl}}/delivery/dashboard"
+          }
+        },
+        {
+          "name": "Toggle Online / Offline & Send GPS Heartbeat",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{riderToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"isOnline\": true,\n  \"gpsPermissionGranted\": true,\n  \"lat\": 12.9721,\n  \"lng\": 77.5952,\n  \"accuracy\": 12,\n  \"heading\": 90,\n  \"speedKmh\": 28\n}"
+            },
+            "url": "{{baseUrl}}/delivery/heartbeat"
+          }
+        },
+        {
+          "name": "Respond to Delivery Request (ACCEPT / REJECT)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{riderToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"ACCEPT\",\n  \"rejectionReason\": \"\"\n}"
+            },
+            "url": "{{baseUrl}}/delivery/assignments/{{assignmentId}}/respond"
+          }
+        },
+        {
+          "name": "Verify Store Pickup OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{riderToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"otp\": \"1234\"\n}"
+            },
+            "url": "{{baseUrl}}/delivery/orders/{{orderId}}/pickup"
+          }
+        },
+        {
+          "name": "Confirm Customer Delivery via OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{riderToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"otp\": \"5678\",\n  \"codCollected\": false,\n  \"deliveryProofImage\": \"\"\n}"
+            },
+            "url": "{{baseUrl}}/delivery/orders/{{orderId}}/deliver"
+          }
+        },
+        {
+          "name": "Report Delivery Issue / Return to Store",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{riderToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Customer unreachable\",\n  \"notes\": \"Called 3 times at gate\",\n  \"action\": \"ISSUE\"\n}"
+            },
+            "url": "{{baseUrl}}/delivery/orders/{{orderId}}/issue"
+          }
+        }
+      ]
+    },
+    {
+      "name": "10. Automatic 10 KM Dispatch Engine (/dispatch)",
+      "item": [
+        {
+          "name": "Get Dispatch Queue Monitor (Admin)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/dispatch/monitor"
+          }
+        },
+        {
+          "name": "Trigger Automatic 10 KM Rider Dispatch",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/dispatch/orders/{{orderId}}/auto"
+          }
+        },
+        {
+          "name": "Manually Assign / Reassign Rider (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"partnerId\": \"{{partnerId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/dispatch/orders/{{orderId}}/manual-assign"
+          }
+        }
+      ]
+    },
+    {
+      "name": "11. Payments, Ledger & Settlements (/payments)",
+      "item": [
+        {
+          "name": "Razorpay Server-to-Server Webhook",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "x-razorpay-signature", "value": "webhook_hmac_signature" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event\": \"payment.captured\",\n  \"payload\": {\n    \"payment\": {\n      \"entity\": {\n        \"id\": \"pay_demo_001\",\n        \"order_id\": \"{{gatewayOrderId}}\",\n        \"amount\": 25000\n      }\n    }\n  }\n}"
+            },
+            "url": "{{baseUrl}}/payments/webhook/razorpay"
+          }
+        },
+        {
+          "name": "Verify Razorpay Checkout Signature",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gatewayOrderId\": \"{{gatewayOrderId}}\",\n  \"gatewayPaymentId\": \"pay_demo_12345\",\n  \"signature\": \"demo_signature\"\n}"
+            },
+            "url": "{{baseUrl}}/payments/verify"
+          }
+        },
+        {
+          "name": "Get Immutable Financial Ledger (Admin)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/payments/ledger"
+          }
+        },
+        {
+          "name": "List Seller & Rider Settlements",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.[0]?._id) pm.collectionVariables.set('settlementId', j.data[0]._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/payments/settlements"
+          }
+        },
+        {
+          "name": "Generate Settlement Batch (SELLER / DELIVERY_PARTNER)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.[0]?._id) pm.collectionVariables.set('settlementId', j.data[0]._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recipientType\": \"SELLER\",\n  \"targetId\": \"{{storeId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/payments/settlements/generate"
+          }
+        },
+        {
+          "name": "Approve & Pay Settlement Statement (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/payments/settlements/{{settlementId}}/approve"
+          }
+        },
+        {
+          "name": "Initiate Eligible Refund (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderId\": \"{{orderId}}\",\n  \"amount\": 100,\n  \"reason\": \"Damaged item refund\",\n  \"refundToWallet\": true\n}"
+            },
+            "url": "{{baseUrl}}/payments/refunds"
+          }
+        }
+      ]
+    },
+    {
+      "name": "12. Admin & Super Admin Command (/admin)",
+      "item": [
+        {
+          "name": "Admin Command Overview & Live Metrics",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/overview"
+          }
+        },
+        {
+          "name": "List Users by Role / Status",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/users?role=ALL"
+          }
+        },
+        {
+          "name": "Activate / Suspend User Account",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"isActive\": true\n}"
+            },
+            "url": "{{baseUrl}}/admin/users/{{userId}}/status"
+          }
+        },
+        {
+          "name": "List Store Products for Moderation",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/products?status=PENDING_APPROVAL"
+          }
+        },
+        {
+          "name": "Approve / Reject / Suspend Product Listing",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"approvalStatus\": \"APPROVED\",\n  \"moderationReason\": \"Verified product specs and images\"\n}"
+            },
+            "url": "{{baseUrl}}/admin/products/{{productId}}/moderation"
+          }
+        },
+        {
+          "name": "List All Sellers",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/sellers?status=ALL"
+          }
+        },
+        {
+          "name": "Approve / Reject / Suspend Seller Store",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"ACTIVE\",\n  \"rejectionReason\": \"\"\n}"
+            },
+            "url": "{{baseUrl}}/admin/sellers/{{storeId}}/status"
+          }
+        },
+        {
+          "name": "Inspect Specific Seller Store Inventory",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/sellers/{{storeId}}/inventory"
+          }
+        },
+        {
+          "name": "List All Delivery Partners",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/delivery-partners"
+          }
+        },
+        {
+          "name": "Verify & Activate / Suspend Delivery Partner",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"ACTIVE\",\n  \"verified\": true\n}"
+            },
+            "url": "{{baseUrl}}/admin/delivery-partners/{{partnerId}}/status"
+          }
+        },
+        {
+          "name": "List All Platform Orders (Search / Filter)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/orders?status=ALL"
+          }
+        },
+        {
+          "name": "List City Zones (Admin)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/zones"
+          }
+        },
+        {
+          "name": "Create / Update City Zone & Geofence",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"zoneCode\": \"BLR-IND\",\n  \"city\": \"Bengaluru\",\n  \"zoneName\": \"Indiranagar Core\",\n  \"pincodes\": [\"560038\", \"560008\"],\n  \"isActive\": true,\n  \"peakSurgeFee\": 15\n}"
+            },
+            "url": "{{baseUrl}}/admin/zones"
+          }
+        },
+        {
+          "name": "List Global Master Catalogue (Admin)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/catalogue"
+          }
+        },
+        {
+          "name": "Create Global Master Catalogue Entry",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"A2 Desi Cow Ghee\",\n  \"brand\": \"WayneMart Select\",\n  \"category\": \"Dairy & Bakery\",\n  \"mrp\": 799,\n  \"gstPercent\": 12,\n  \"unitLabel\": \"500 ml\"\n}"
+            },
+            "url": "{{baseUrl}}/admin/catalogue"
+          }
+        },
+        {
+          "name": "List Coupons & Promo Campaigns (Admin)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/coupons"
+          }
+        },
+        {
+          "name": "Create / Update Coupon",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"WAYNE100\",\n  \"discountType\": \"FLAT\",\n  \"discountValue\": 100,\n  \"minOrderValue\": 499,\n  \"maxDiscountAmount\": 100,\n  \"isActive\": true\n}"
+            },
+            "url": "{{baseUrl}}/admin/coupons"
+          }
+        },
+        {
+          "name": "Get Platform Fees, Dispatch Radius & Feature Config",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/config"
+          }
+        },
+        {
+          "name": "Update Platform Fees, Commission & 10 KM Radius",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dispatchRadiusKm\": 10,\n  \"platformCommissionPercent\": 12,\n  \"baseDeliveryFee\": 25,\n  \"freeDeliveryThreshold\": 499,\n  \"handlingFee\": 5,\n  \"requireProductApproval\": false\n}"
+            },
+            "url": "{{baseUrl}}/admin/config"
+          }
+        },
+        {
+          "name": "List Admin Staff & Role Permissions",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/staff"
+          }
+        },
+        {
+          "name": "Create Admin Staff Member",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Ops Lead\",\n  \"email\": \"ops@waynemart.com\",\n  \"phone\": \"9800000011\",\n  \"role\": \"OPS_ADMIN\",\n  \"customPermissions\": [\"DISPATCH_OVERRIDE\"]\n}"
+            },
+            "url": "{{baseUrl}}/admin/staff"
+          }
+        },
+        {
+          "name": "Get Security Audit Logs, Fraud Signals & SLA Alerts",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/audit-fraud"
+          }
+        }
+      ]
+    },
+    {
+      "name": "13. Support & Dispute Tickets (/support)",
+      "item": [
+        {
+          "name": "Create Support Ticket",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?._id) pm.collectionVariables.set('ticketId', j.data._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"relatedOrderId\": \"{{orderId}}\",\n  \"category\": \"ORDER_ISSUE\",\n  \"priority\": \"HIGH\",\n  \"subject\": \"Missing bakery item in bag\",\n  \"description\": \"One sourdough loaf was missing from my delivered bag.\",\n  \"attachments\": []\n}"
+            },
+            "url": "{{baseUrl}}/support/tickets"
+          }
+        },
+        {
+          "name": "List My / All Support Tickets",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.[0]?._id) pm.collectionVariables.set('ticketId', j.data[0]._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/support/tickets"
+          }
+        },
+        {
+          "name": "Reply / Resolve Support Ticket",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"Wallet refund of ₹120 has been credited cleanly.\",\n  \"isInternalNote\": false,\n  \"status\": \"RESOLVED\",\n  \"resolutionSummary\": \"Refunded missing item to wallet\"\n}"
+            },
+            "url": "{{baseUrl}}/support/tickets/{{ticketId}}/reply"
+          }
+        }
+      ]
+    },
+    {
+      "name": "14. Notifications & Preferences (/notifications)",
+      "item": [
+        {
+          "name": "Get My Notifications & Unread Count",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j?.data?.notifications?.[0]?._id) pm.collectionVariables.set('notificationId', j.data.notifications[0]._id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/notifications"
+          }
+        },
+        {
+          "name": "Mark Notification(s) Read (use 'all' or {{notificationId}})",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/notifications/all/read"
+          }
+        },
+        {
+          "name": "Update Notification Channel Preferences",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"inApp\": true,\n  \"push\": true,\n  \"email\": true,\n  \"sms\": false,\n  \"whatsapp\": false\n}"
+            },
+            "url": "{{baseUrl}}/notifications/preferences"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Wallet, Award, Crown, MapPin, MessageSquare, Trash2, Plus, Heart, Download } from 'lucide-react';
-import { api } from '../lib/api.js';
+import { api, resolveMediaUrl } from '../lib/api.js';
 
 export function AccountHubView({
   user,
@@ -246,7 +246,7 @@ export function AccountHubView({
               {wishlist.map((p) => (
                 <div key={p._id} className="p-2.5 rounded-2xl flex items-center justify-between" style={{ backgroundColor: 'var(--bg-elevated)' }}>
                   <div className="flex items-center gap-2.5">
-                    <img src={p.images?.[0]} alt="" className="w-10 h-10 rounded-xl object-cover" />
+                    <img src={resolveMediaUrl(p.images?.[0])} alt="" className="w-10 h-10 rounded-xl object-cover" />
                     <div>
                       <div className="text-xs font-bold">{p.name}</div>
                       <div className="text-[11px] opacity-70">₹{p.sellingPrice} • {p.store?.name}</div>

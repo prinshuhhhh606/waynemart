@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Star, Heart, Plus, ShoppingBag, Store, Sparkles, Check, Share2, Zap, Eye } from 'lucide-react';
-import { api } from '../lib/api.js';
+import { api, resolveMediaUrl } from '../lib/api.js';
 
 export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, wishlistIds, onToggleWishlist }) {
   const [loading, setLoading] = useState(false);
@@ -124,7 +124,7 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
                     key={activeImage}
                     initial={{ opacity: 0.6, scale: 0.97 }}
                     animate={{ opacity: 1, scale: 1 }}
-                    src={product.images?.[activeImage] || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=800&q=80'}
+                    src={resolveMediaUrl(product.images?.[activeImage]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=800&q=80'}
                     alt={product.name}
                     className="w-full h-64 sm:h-72 object-cover rounded-3xl my-4 border border-white/10"
                   />
@@ -139,7 +139,7 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
                             activeImage === i ? 'border-white' : 'border-transparent opacity-60'
                           }`}
                         >
-                          <img src={img} alt="" className="w-full h-full object-cover" />
+                          <img src={resolveMediaUrl(img)} alt="" className="w-full h-full object-cover" />
                         </button>
                       ))}
                     </div>

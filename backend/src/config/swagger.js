@@ -9,7 +9,10 @@ const options = {
       description:
         'Production MVC REST API for WayneMart Quick Commerce across Customer, Seller, Delivery Partner, and Admin panels.',
     },
-    servers: [{ url: '/api/v1', description: 'API v1' }],
+    servers: [
+      { url: 'https://waynemart.onrender.com/api/v1', description: 'Production Render API' },
+      { url: '/api/v1', description: 'API v1' },
+    ],
     components: {
       securitySchemes: {
         bearerAuth: {

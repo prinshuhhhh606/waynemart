@@ -24,7 +24,7 @@ import {
   Eye,
   Search,
 } from 'lucide-react';
-import { api, SOCKET_URL } from './lib/api.js';
+import { api, SOCKET_URL, CUSTOMER_PORTAL_URL, resolveMediaUrl } from './lib/api.js';
 import { ThemeProvider, ThemeSwitcher } from './context/ThemeContext.jsx';
 
 function consumeSsoHash(tokenKey, refreshKey) {
@@ -335,6 +335,12 @@ function AdminCommandCenter() {
         </div>
 
         <div className="flex items-center gap-2">
+          <a
+            href={CUSTOMER_PORTAL_URL}
+            className="hidden sm:inline-flex items-center px-3 py-1 rounded-full text-[11px] font-bold bg-white/15 hover:bg-white/25"
+          >
+            Storefront ↗
+          </a>
           <ThemeSwitcher />
           <button
             onClick={() => {
@@ -585,7 +591,7 @@ function AdminCommandCenter() {
                 {productsList.map((p) => (
                   <div key={p._id} className="themed-card rounded-[24px] p-4 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <img src={p.images?.[0] || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=200&q=80'} alt="" className="w-14 h-14 rounded-2xl object-cover shrink-0" />
+                      <img src={resolveMediaUrl(p.images?.[0]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=200&q=80'} alt="" className="w-14 h-14 rounded-2xl object-cover shrink-0" />
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <span className="font-bold text-sm truncate">{p.name}</span>
@@ -890,7 +896,7 @@ function AdminCommandCenter() {
                 <h3 className="font-editorial text-2xl font-bold">Listing Review</h3>
                 <button onClick={() => setPreviewProduct(null)} className="p-1 rounded-full cursor-pointer"><X className="w-4 h-4" /></button>
               </div>
-              <img src={previewProduct.images?.[0] || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80'} alt="" className="w-full h-44 object-cover rounded-2xl" />
+              <img src={resolveMediaUrl(previewProduct.images?.[0]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80'} alt="" className="w-full h-44 object-cover rounded-2xl" />
               <div className="text-xs space-y-1">
                 <div className="font-bold text-base">{previewProduct.name}</div>
                 <div className="opacity-70">{previewProduct.category} • SKU {previewProduct.sku} • ₹{previewProduct.sellingPrice}</div>

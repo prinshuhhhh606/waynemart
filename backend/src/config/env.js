@@ -11,10 +11,30 @@ const env = {
   jwtRefreshSecret: process.env.JWT_REFRESH_SECRET || 'waynemart_qc_refresh_secret_dev_2026',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '2h',
   jwtRefreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '30d',
-  corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:5174,http://localhost:5175,http://localhost:5176')
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter(Boolean),
+  corsOrigins: Array.from(
+    new Set(
+      [
+        'https://waynemart.vercel.app',
+        'https://waynemart-customer.vercel.app',
+        'https://waynemart-seller.vercel.app',
+        'https://waynemart-delivery.vercel.app',
+        'https://waynemart.onrender.com',
+        'http://localhost:5173',
+        'http://localhost:5174',
+        'http://localhost:5175',
+        'http://localhost:5176',
+        ...(process.env.CORS_ORIGINS || '').split(','),
+      ]
+        .map((origin) => origin.trim().replace(/\/+$/, ''))
+        .filter(Boolean)
+    )
+  ),
+  isOriginAllowed(origin) {
+    if (!origin || this.nodeEnv !== 'production') return true;
+    const normalized = String(origin).trim().replace(/\/+$/, '');
+    if (this.corsOrigins.includes(normalized)) return true;
+    return /^https:\/\/waynemart(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(normalized);
+  },
   razorpayKeyId: process.env.RAZORPAY_KEY_ID || '',
   razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || '',
   razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || 'waynemart_webhook_secret_dev',

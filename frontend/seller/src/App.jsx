@@ -32,7 +32,7 @@ import {
   Sparkles,
   Search,
 } from 'lucide-react';
-import { api, API_BASE, SOCKET_URL } from './lib/api.js';
+import { api, API_BASE, SOCKET_URL, CUSTOMER_PORTAL_URL, resolveMediaUrl } from './lib/api.js';
 import { ThemeProvider, ThemeSwitcher } from './context/ThemeContext.jsx';
 import { LiveTrackingMap } from './components/LiveTrackingMap.jsx';
 
@@ -634,7 +634,13 @@ function SellerConsole() {
               <div className="font-editorial text-3xl font-bold">WayneMart Seller Studio</div>
               <p className="text-xs opacity-75">Seeded Seller: seller@waynemart.com / Password@123</p>
             </div>
-            <ThemeSwitcher />
+            <a
+            href={CUSTOMER_PORTAL_URL}
+            className="hidden sm:inline-flex items-center px-3 py-1 rounded-full text-[11px] font-bold bg-white/15 hover:bg-white/25"
+          >
+            Storefront ↗
+          </a>
+          <ThemeSwitcher />
           </div>
           <form onSubmit={handleAuth} className="p-6 space-y-3.5">
             <div className="flex gap-2 p-1 rounded-full" style={{ backgroundColor: 'var(--bg-pill-soft)' }}>
@@ -722,6 +728,12 @@ function SellerConsole() {
               ))}
             </select>
           )}
+          <a
+            href={CUSTOMER_PORTAL_URL}
+            className="hidden sm:inline-flex items-center px-3 py-1 rounded-full text-[11px] font-bold bg-white/15 hover:bg-white/25"
+          >
+            Storefront ↗
+          </a>
           <ThemeSwitcher />
           <button
             onClick={() => {
@@ -1192,7 +1204,7 @@ function SellerConsole() {
                   <div key={p._id} className="themed-card rounded-[24px] p-4 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
                       <img
-                        src={p.images?.[0] || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=200&q=80'}
+                        src={resolveMediaUrl(p.images?.[0]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=200&q=80'}
                         alt={p.name}
                         className="w-14 h-14 rounded-2xl object-cover shrink-0"
                       />
@@ -1327,7 +1339,7 @@ function SellerConsole() {
                           ))}
                           {urlImages.map((u, idx) => (
                             <div key={`u-${idx}`} className="relative w-20 h-20 rounded-xl overflow-hidden border">
-                              <img src={u} alt="" className="w-full h-full object-cover" />
+                              <img src={resolveMediaUrl(u)} alt="" className="w-full h-full object-cover" />
                               <button
                                 type="button"
                                 onClick={() => setUrlImages((p) => p.filter((_, i) => i !== idx))}
@@ -1660,7 +1672,7 @@ function SellerConsole() {
                 <button onClick={() => setPreviewOpen(false)} className="p-1.5 rounded-full hover:bg-black/10 cursor-pointer"><X className="w-4 h-4" /></button>
               </div>
               <img
-                src={uploadedFiles[0]?.previewUrl || urlImages[0] || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80'}
+                src={uploadedFiles[0]?.previewUrl || resolveMediaUrl(urlImages[0]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80'}
                 alt="Preview"
                 className="w-full h-48 object-cover rounded-2xl"
               />

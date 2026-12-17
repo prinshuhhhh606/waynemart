@@ -14,7 +14,7 @@ import {
   Navigation,
   KeyRound,
 } from 'lucide-react';
-import { api, API_BASE, SOCKET_URL } from '../lib/api.js';
+import { api, API_BASE, SOCKET_URL, resolveMediaUrl } from '../lib/api.js';
 import { LiveTrackingModal } from './LiveTrackingModal.jsx';
 
 const STATUS_STEPS = ['PLACED', 'ACCEPTED', 'PREPARING', 'PACKED', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY', 'DELIVERED'];
@@ -279,7 +279,7 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
                     >
                       <div className="flex items-center gap-2.5">
                         <img
-                          src={item.image || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=200&q=80'}
+                          src={resolveMediaUrl(item.image) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=200&q=80'}
                           alt=""
                           className="w-10 h-10 rounded-xl object-cover"
                         />

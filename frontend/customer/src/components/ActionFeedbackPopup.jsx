@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, ShoppingBag, Heart, CheckCircle2, ArrowRight, Sparkles } from 'lucide-react';
+import { resolveMediaUrl } from '../lib/api.js';
 
 export function ActionFeedbackPopup({ popup, onClose, onPrimaryAction }) {
   useEffect(() => {
@@ -86,7 +87,7 @@ export function ActionFeedbackPopup({ popup, onClose, onPrimaryAction }) {
               >
                 <img
                   src={
-                    popup.product.images?.[0] ||
+                    resolveMediaUrl(popup.product.images?.[0]) ||
                     'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80'
                   }
                   alt={popup.product.name}

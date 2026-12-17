@@ -1,11 +1,26 @@
 import axios from 'axios';
 
-export const API_BASE =
-  import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:5000/api/v1' : '/api/v1');
-export const SOCKET_URL =
-  import.meta.env.VITE_SOCKET_URL || (import.meta.env.DEV ? 'http://localhost:5000' : window.location.origin);
+const PROD_API_URL = 'https://waynemart.onrender.com/api/v1';
+const PROD_SOCKET_URL = 'https://waynemart.onrender.com';
 
-export const api = axios.create({ baseURL: API_BASE, timeout: 15000 });
+export const API_BASE =
+  import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:5000/api/v1' : PROD_API_URL);
+export const SOCKET_URL =
+  import.meta.env.VITE_SOCKET_URL || (import.meta.env.DEV ? 'http://localhost:5000' : PROD_SOCKET_URL);
+export const BACKEND_ORIGIN = API_BASE.replace(/\/api\/v1\/?$/, '').replace(/\/+$/, '');
+export const CUSTOMER_PORTAL_URL =
+  import.meta.env.VITE_CUSTOMER_URL || (import.meta.env.DEV ? 'http://localhost:5173' : 'https://waynemart-customer.vercel.app');
+
+export function resolveMediaUrl(url) {
+  if (!url) return '';
+  const trimmed = String(url).trim();
+  if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/uploads/')) return `${BACKEND_ORIGIN}${trimmed}`;
+  if (trimmed.startsWith('uploads/')) return `${BACKEND_ORIGIN}/${trimmed}`;
+  return trimmed;
+}
+
+export const api = axios.create({ baseURL: API_BASE, timeout: 35000 });
 
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('waynemart_delivery_token');

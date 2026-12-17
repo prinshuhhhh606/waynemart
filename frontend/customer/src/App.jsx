@@ -26,7 +26,7 @@ import {
   Loader2,
   SearchX,
 } from 'lucide-react';
-import { api } from './lib/api.js';
+import { api, resolveMediaUrl } from './lib/api.js';
 import { navigateToExternalPortal } from './lib/portals.js';
 import { ThemeProvider, useTheme } from './context/ThemeContext.jsx';
 import { ThemeSwitcher } from './components/ThemeSwitcher.jsx';
@@ -794,7 +794,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                     <div key={product._id} className="themed-card rounded-[26px] overflow-hidden flex flex-col justify-between">
                       <div className="relative cursor-pointer" onClick={() => setDetailProductId(product._id)}>
                         <img
-                          src={product.images?.[0] || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80'}
+                          src={resolveMediaUrl(product.images?.[0]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80'}
                           alt={product.name}
                           className="w-full h-40 object-cover"
                         />
@@ -1055,7 +1055,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                           <div className="relative cursor-pointer" onClick={() => setDetailProductId(product._id)}>
                             <img
                               src={
-                                product.images?.[0] ||
+                                resolveMediaUrl(product.images?.[0]) ||
                                 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80'
                               }
                               alt={product.name}

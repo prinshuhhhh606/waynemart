@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Trash2, Plus, Minus, Tag, ShieldCheck, Clock, Sparkles, CreditCard, Banknote, Wallet, Bike } from 'lucide-react';
-import { api } from '../lib/api.js';
+import { api, resolveMediaUrl } from '../lib/api.js';
 
 export function CartDrawer({ open, onClose, cart, user, selectedAddress, onRefreshCart, onCheckoutComplete, onRequireAuth }) {
   const [couponInput, setCouponInput] = useState('');
@@ -158,7 +158,7 @@ export function CartDrawer({ open, onClose, cart, user, selectedAddress, onRefre
                         {bucket.items.map((item) => (
                           <div key={item._id} className="flex items-center gap-3">
                             <img
-                              src={item.product.images?.[0] || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=300&q=80'}
+                              src={resolveMediaUrl(item.product.images?.[0]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=300&q=80'}
                               alt={item.product.name}
                               className="w-12 h-12 rounded-xl object-cover shrink-0"
                             />

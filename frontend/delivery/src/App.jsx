@@ -18,7 +18,7 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
-import { api, SOCKET_URL } from './lib/api.js';
+import { api, SOCKET_URL, CUSTOMER_PORTAL_URL } from './lib/api.js';
 import { ThemeProvider, ThemeSwitcher } from './context/ThemeContext.jsx';
 
 function consumeSsoHash(tokenKey, refreshKey) {
@@ -485,6 +485,12 @@ function DeliveryPartnerApp() {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          <a
+            href={CUSTOMER_PORTAL_URL}
+            className="hidden sm:inline-flex items-center px-3 py-1 rounded-full text-[11px] font-bold bg-white/15 hover:bg-white/25"
+          >
+            Storefront ↗
+          </a>
           <ThemeSwitcher />
           <button
             onClick={() => {

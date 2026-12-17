@@ -28,12 +28,13 @@ const notificationRoutes = require('./routes/notificationRoutes');
 
 function createApp() {
   const app = express();
+  app.set('trust proxy', 1);
 
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(
     cors({
       origin: (origin, cb) => {
-        if (!origin || env.corsOrigins.includes(origin) || env.nodeEnv !== 'production') {
+        if (env.isOriginAllowed(origin)) {
           cb(null, true);
         } else {
           cb(new Error('CORS blocked origin'));
@@ -48,6 +49,19 @@ function createApp() {
   if (env.nodeEnv !== 'test') {
     app.use(morgan('dev'));
   }
+
+  app.get('/', (_req, res) => {
+    res.json({
+      success: true,
+      name: 'WayneMart QuickCommerce API',
+      status: 'running',
+      apiBase: '/api/v1',
+      health: '/api/v1/health',
+      docs: '/api-docs',
+    });
+  });
+
+  app.get('/favicon.ico', (_req, res) => res.status(204).end());
 
   app.use('/uploads', express.static(uploadsDir));
   app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
