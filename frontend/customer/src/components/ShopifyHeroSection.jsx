@@ -133,8 +133,8 @@ export function FullscreenVideoHero({
 
       <div className="h-28 sm:h-32 shrink-0" />
 
-      <div className="relative z-10 max-w-7xl w-full mx-auto px-4 sm:px-8 py-4 grid lg:grid-cols-12 gap-8 items-center my-auto">
-        <div className="lg:col-span-7 space-y-5">
+      <div className="relative z-10 max-w-7xl w-full mx-auto px-4 sm:px-8 py-6 grid lg:grid-cols-12 gap-8 items-center my-auto">
+        <div className="lg:col-span-9 space-y-5">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="px-3.5 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-[#0f291c]/80 backdrop-blur-md border border-emerald-400/30 inline-flex items-center gap-1.5">
               <Zap className="w-3.5 h-3.5 text-emerald-400" /> WAYNEMART INDIA QUICK COMMERCE
@@ -171,36 +171,7 @@ export function FullscreenVideoHero({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 pt-1">
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.97 }}
-              onClick={onJumpToCatalog}
-              className="px-6 py-3.5 rounded-full text-xs sm:text-sm font-extrabold text-white flex items-center gap-2.5 shadow-lg cursor-pointer"
-              style={{
-                background: 'linear-gradient(135deg, #22c55e 0%, #15803d 100%)',
-                boxShadow: '0 10px 28px -6px rgba(34, 197, 94, 0.55)',
-              }}
-            >
-              <ShoppingCart className="w-4 h-4" /> Start Shopping <ArrowRight className="w-4 h-4" />
-            </motion.button>
-
-            <button
-              onClick={() => onOpenAuth('SELLER')}
-              className="px-5 py-3.5 rounded-full text-xs sm:text-sm font-bold bg-black/45 hover:bg-black/65 backdrop-blur-md border border-white/30 flex items-center gap-2 cursor-pointer transition-colors"
-            >
-              <Users className="w-4 h-4" /> Seller Login / Register
-            </button>
-
-            <button
-              onClick={() => onOpenAuth('DELIVERY_PARTNER')}
-              className="px-5 py-3.5 rounded-full text-xs sm:text-sm font-bold bg-black/45 hover:bg-black/65 backdrop-blur-md border border-white/30 flex items-center gap-2 cursor-pointer transition-colors"
-            >
-              <Bike className="w-4 h-4" /> Delivery Partner
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-4 max-w-3xl">
             {HERO_TRUST_PILLARS.map((item) => {
               const Icon = item.icon;
               return (
@@ -217,94 +188,9 @@ export function FullscreenVideoHero({
             })}
           </div>
         </div>
-
-        <div className="lg:col-span-5">
-          <motion.div
-            initial={{ opacity: 0, y: 24 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.55 }}
-            className="rounded-[28px] overflow-hidden shadow-2xl border border-white/25"
-            style={{
-              background: 'linear-gradient(135deg, #0d2b1b 0%, #163d28 60%, #102a1c 100%)',
-            }}
-          >
-            <div className="px-5 py-4 flex items-center justify-between text-white">
-              <span className="px-3 py-1 rounded-full text-[10px] font-extrabold tracking-wider bg-black/40 border border-emerald-400/25 flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" /> LIVE EXPRESS HUB
-              </span>
-              <span className="text-[11px] font-bold tracking-wider opacity-85">
-                WAYNEMART° ₹{featuredStore?.minOrderValue || 99}
-              </span>
-            </div>
-
-            <div className="p-5 rounded-t-[24px]" style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>
-              <div className="flex items-center gap-3.5">
-                <img
-                  src="https://images.unsplash.com/photo-1517701550927-30cf4ba1dba5?auto=format&fit=crop&w=300&q=80"
-                  alt="Store hub"
-                  className="w-14 h-14 rounded-full object-cover border-2 border-white shadow-md shrink-0"
-                />
-                <div className="min-w-0 flex-1">
-                  <span
-                    className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white mb-1"
-                    style={{ backgroundColor: '#16a34a' }}
-                  >
-                    • {featuredStore?.etaMinutes ?? 8} Mins • {featuredStore?.distanceKm ?? 0.4} km
-                  </span>
-                  <h3 className="font-extrabold text-base truncate">{featuredStore?.name || 'WayneMart Atelier Fresh & Roast'}</h3>
-                  <p className="text-[11px] opacity-75 truncate">
-                    ★ {featuredStore?.ratingAverage?.toFixed(1) || '4.8'} • Artisan Groceries &amp; Beverages • {stores.length} Hubs
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 mt-4">
-                <div className="p-3 rounded-2xl border" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-                  <div className="text-[11px] opacity-70 flex items-center gap-1">
-                    <ShoppingCart className="w-3 h-3" /> Active Basket
-                  </div>
-                  <div className="font-extrabold text-xs mt-1">
-                    {cart?.totalItemsCount || 0} Item(s) • ₹{cart?.combinedGrandTotal || 0}
-                  </div>
-                </div>
-                <div className="p-3 rounded-2xl border" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-                  <div className="text-[11px] opacity-70 flex items-center gap-1">
-                    <Clock className="w-3 h-3" /> Dispatch Window
-                  </div>
-                  <div className="font-extrabold text-xs mt-1">Live Now</div>
-                </div>
-              </div>
-
-              <motion.button
-                whileTap={{ scale: 0.98 }}
-                onClick={() => (cart && cart.totalItemsCount > 0 ? onOpenCart() : onJumpToCatalog())}
-                className="mt-4 w-full py-3.5 rounded-full text-xs font-extrabold text-white flex items-center justify-center gap-2 cursor-pointer"
-                style={{ backgroundColor: 'var(--bg-accent)' }}
-              >
-                {cart && cart.totalItemsCount > 0 ? `Pay ₹${cart.combinedGrandTotal} • Open Bag` : 'Browse Live Aisles'}
-                <ArrowRight className="w-3.5 h-3.5" />
-              </motion.button>
-            </div>
-          </motion.div>
-        </div>
       </div>
 
-      <div className="relative z-10 pb-14 px-4 flex flex-wrap items-center justify-center gap-2.5">
-        <button
-          onClick={onJumpToCatalog}
-          className="px-5 py-2 rounded-full text-xs font-bold bg-black/65 backdrop-blur-md border border-white/25 flex items-center gap-1.5 hover:bg-black/80 cursor-pointer"
-        >
-          Explore Storefront &amp; Videos <ChevronDown className="w-3.5 h-3.5 animate-bounce" />
-        </button>
-        <button
-          onClick={() => setBgMode((m) => (m === 'video' ? 'photo' : 'video'))}
-          className="px-3.5 py-2 rounded-full text-[11px] font-bold bg-black/50 backdrop-blur-md border border-white/20 flex items-center gap-1.5 hover:bg-black/75 cursor-pointer"
-          title="Switch Hero Backdrop Mode"
-        >
-          {bgMode === 'video' ? <ImageIcon className="w-3.5 h-3.5" /> : <Video className="w-3.5 h-3.5" />}
-          {bgMode === 'video' ? 'Fresh Photo' : 'Live Video'}
-        </button>
-      </div>
+      <div className="h-8 shrink-0" />
     </section>
   );
 }
@@ -419,18 +305,12 @@ export function ShopifyHeroSection({
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <span className="text-[11px] uppercase tracking-widest text-emerald-300 font-bold">
-              Unified Multi-Panel Architecture
+              Unified Express Commerce
             </span>
             <h2 className="font-editorial text-3xl sm:text-5xl font-bold mt-1 leading-tight">
               Show up everywhere. Without going anywhere.
             </h2>
           </div>
-          <button
-            onClick={() => onSwitchPortal('seller')}
-            className="px-4 py-2 rounded-full text-xs font-extrabold bg-white text-black cursor-pointer"
-          >
-            Open Seller Command →
-          </button>
         </div>
 
         <div className="grid lg:grid-cols-12 gap-6 items-center">

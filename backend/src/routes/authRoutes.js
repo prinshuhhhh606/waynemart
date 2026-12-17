@@ -30,14 +30,20 @@ const registerSellerSchema = z.object({
   storeCategory: z.string().optional(),
   address: z
     .object({
+      shopNumber: z.string().optional(),
+      houseNumber: z.string().optional(),
+      street: z.string().optional(),
+      area: z.string().optional(),
+      landmark: z.string().optional(),
       line1: z.string().min(2).optional(),
+      line2: z.string().optional(),
       city: z.string().min(2).optional(),
       state: z.string().optional(),
       pincode: z.string().min(4).optional(),
     })
     .optional(),
-  lat: z.number().optional(),
-  lng: z.number().optional(),
+  lat: z.number().nullable().optional(),
+  lng: z.number().nullable().optional(),
   documents: z.record(z.any()).optional(),
   bankDetails: z.record(z.any()).optional(),
 });

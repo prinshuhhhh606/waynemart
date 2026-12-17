@@ -26,6 +26,7 @@ export function CartDrawer({
   cart,
   user,
   selectedAddress,
+  detectedCoords,
   onSelectAddress,
   onUserUpdated,
   onRefreshCart,
@@ -214,8 +215,11 @@ export function CartDrawer({
     setError('');
     try {
       const idempotencyKey = `WEB-${user.id}-${Date.now()}`;
+      const hasAddrGps = Array.isArray(selectedAddress.location?.coordinates) && selectedAddress.location.coordinates.length === 2;
+      const hasDetectedGps = detectedCoords?.lat !== null && detectedCoords?.lat !== undefined && detectedCoords?.lng !== null && detectedCoords?.lng !== undefined;
       const res = await api.post('/orders/checkout', {
         addressId: selectedAddress._id,
+        ...( !hasAddrGps && hasDetectedGps ? { checkoutGps: { lat: detectedCoords.lat, lng: detectedCoords.lng } } : {}),
         paymentMethod,
         idempotencyKey,
         deliveryType,

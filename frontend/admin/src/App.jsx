@@ -793,14 +793,27 @@ function AdminCommandCenter() {
               {filteredSellers.map((s) => (
                 <div key={s._id} className="themed-card rounded-[26px] p-5 flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-extrabold text-base">{s.name}</span>
                       <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white" style={{ backgroundColor: s.status === 'ACTIVE' ? 'var(--botanical)' : '#b45309' }}>
                         {s.status}
                       </span>
+                      {s.addressVerified ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-900">Address Verified</span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900">Pending Address Check</span>
+                      )}
                     </div>
+                    <p className="text-xs opacity-80 mt-0.5">
+                      Owner: {s.ownerDetails?.fullName} ({s.ownerDetails?.phone}) • GST: {s.documents?.gstNumber || 'N/A'}
+                    </p>
                     <p className="text-xs opacity-75">
-                      Owner: {s.ownerDetails?.fullName} • {s.address?.line1}, {s.address?.city} • GST: {s.documents?.gstNumber || 'N/A'}
+                      Store Address: {[s.address?.shopNumber, s.address?.street, s.address?.area, s.address?.line1].filter(Boolean).join(', ')}{s.address?.landmark ? ` (Near ${s.address.landmark})` : ''}, {s.address?.city}{s.address?.state ? `, ${s.address.state}` : ''} - {s.address?.pincode}
+                    </p>
+                    <p className="text-[11px] font-semibold mt-0.5">
+                      {s.location?.coordinates?.length === 2
+                        ? `GPS Pin [lng, lat]: [${s.location.coordinates[0].toFixed(4)}, ${s.location.coordinates[1].toFixed(4)}] • Radius: ${s.serviceRadiusKm} km`
+                        : 'GPS Pin: Manual address (no map coordinates saved)'}
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">

@@ -41,6 +41,7 @@ async function checkoutMultiStoreCart({
   user,
   addressId,
   customAddress,
+  checkoutGps,
   paymentMethod = 'RAZORPAY',
   idempotencyKey,
   deliveryType = 'EXPRESS',
@@ -109,7 +110,11 @@ async function checkoutMultiStoreCart({
     }
   }
 
-  const deliveryCoords = hasValidGeoPoint(deliveryAddress.location) ? deliveryAddress.location.coordinates : null;
+  const orderTimeGpsCoords = checkoutGps
+    ? parseOptionalCoordinates(checkoutGps.lat, checkoutGps.lng)
+    : null;
+  const deliveryCoords =
+    (hasValidGeoPoint(deliveryAddress.location) ? deliveryAddress.location.coordinates : null) || orderTimeGpsCoords;
 
   // Group cart items by store
   const storeGroups = new Map();

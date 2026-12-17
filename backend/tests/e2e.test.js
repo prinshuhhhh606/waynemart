@@ -742,3 +742,251 @@ test('8. Admin Product Approval & Publishing Workflow (pending -> review -> appr
   assert.ok(histRes.body.data.auditEntries.length >= 2);
 });
 
+test('9. Dynamic Customer & Seller Address System (no hardcoded Bengaluru, CRUD, geospatial, serviceability & re-verification)', async () => {
+  const uniqueTag = Date.now();
+
+  // 1) New customer registers -> addresses MUST be empty (no automatic default address)
+  const regCust = await request(app).post('/api/v1/auth/register').send({
+    name: 'Jaipur Shopper',
+    email: `jaipur_cust_${uniqueTag}@waynemart.com`,
+    phone: `9829${String(uniqueTag).slice(-6)}`,
+    password: 'Password@123',
+  });
+  assert.equal(regCust.status, 201);
+  const custTok = regCust.body.data.accessToken;
+  assert.equal((regCust.body.data.user.addresses || []).length, 0);
+
+  // 2) Seller registers store in Jaipur with actual dynamic address & GPS pin [lng, lat]
+  const regSeller = await request(app).post('/api/v1/auth/register-seller').send({
+    name: 'Jaipur Owner',
+    email: `jaipur_seller_${uniqueTag}@waynemart.com`,
+    phone: `9828${String(uniqueTag).slice(-6)}`,
+    password: 'Password@123',
+    storeName: `Pink City Fresh ${uniqueTag}`,
+    storeCategory: 'Groceries',
+    address: {
+      shopNumber: '42',
+      street: 'MI Road',
+      area: 'C-Scheme',
+      landmark: 'Panch Batti',
+      city: 'Jaipur',
+      state: 'Rajasthan',
+      pincode: '302001',
+    },
+    lat: 26.9124,
+    lng: 75.7873,
+  });
+  assert.equal(regSeller.status, 201);
+  const jaipurSellerTok = regSeller.body.data.accessToken;
+  const jaipurStore = regSeller.body.data.store;
+  assert.equal(jaipurStore.status, 'PENDING_APPROVAL');
+  assert.equal(jaipurStore.address.city, 'Jaipur');
+  assert.equal(jaipurStore.address.state, 'Rajasthan');
+  assert.equal(jaipurStore.address.pincode, '302001');
+  assert.deepEqual(jaipurStore.location.coordinates, [75.7873, 26.9124]);
+
+  // Approve Jaipur store & add an approved product
+  const approveJaipurStore = await request(app)
+    .patch(`/api/v1/admin/sellers/${jaipurStore._id}/status`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ status: 'ACTIVE' });
+  assert.equal(approveJaipurStore.status, 200);
+  assert.equal(approveJaipurStore.body.data.addressVerified, true);
+
+  const prodSubmit = await request(app)
+    .post(`/api/v1/seller/products?storeId=${jaipurStore._id}`)
+    .set('Authorization', `Bearer ${jaipurSellerTok}`)
+    .send({
+      name: `Jaipur Millet Flour ${uniqueTag}`,
+      category: 'Groceries',
+      sellingPrice: 140,
+      mrp: 160,
+      sku: `JPR-${uniqueTag}`,
+      availableStock: 25,
+    });
+  assert.equal(prodSubmit.status, 201);
+  const jprProductId = prodSubmit.body.data._id;
+
+  const approveJprProd = await request(app)
+    .patch(`/api/v1/admin/products/${jprProductId}/approve`)
+    .set('Authorization', `Bearer ${adminToken}`);
+  assert.equal(approveJprProd.status, 200);
+
+  // 3) Nearby store search uses actual saved Jaipur coordinates
+  const jprNearby = await request(app).get('/api/v1/quick-commerce/stores/nearby?lat=26.9150&lng=75.7900&radiusKm=10');
+  assert.equal(jprNearby.status, 200);
+  assert.ok(jprNearby.body.data.some((s) => s._id === jaipurStore._id));
+
+  // Unpinned browse mode works cleanly without faking GPS or crashing
+  const browseNoGps = await request(app).get('/api/v1/quick-commerce/stores/nearby');
+  assert.equal(browseNoGps.status, 200);
+  assert.ok(Array.isArray(browseNoGps.body.data));
+
+  // 4) Customer without an address adds product -> checkout MUST fail with "Please add your delivery address"
+  const cartAdd = await request(app)
+    .post('/api/v1/cart/items')
+    .set('Authorization', `Bearer ${custTok}`)
+    .send({ productId: jprProductId, quantity: 1 });
+  assert.equal(cartAdd.status, 200);
+
+  const noAddrCheckout = await request(app)
+    .post('/api/v1/orders/checkout')
+    .set('Authorization', `Bearer ${custTok}`)
+    .send({ paymentMethod: 'COD', idempotencyKey: `NO-ADDR-${uniqueTag}` });
+  assert.equal(noAddrCheckout.status, 400);
+  assert.ok(noAddrCheckout.body.message.includes('Please add your delivery address'));
+
+  // Validation rejects invalid PIN and invalid GPS coordinates
+  const badPinRes = await request(app)
+    .post('/api/v1/customer/addresses')
+    .set('Authorization', `Bearer ${custTok}`)
+    .send({
+      recipientName: 'Jaipur Shopper',
+      phone: '9829001122',
+      houseNumber: '10',
+      street: 'Tonk Road',
+      area: 'Bapu Nagar',
+      city: 'Jaipur',
+      state: 'Rajasthan',
+      pincode: '123',
+    });
+  assert.equal(badPinRes.status, 400);
+
+  const badGpsRes = await request(app)
+    .post('/api/v1/customer/addresses')
+    .set('Authorization', `Bearer ${custTok}`)
+    .send({
+      recipientName: 'Jaipur Shopper',
+      phone: '9829001122',
+      houseNumber: '10',
+      street: 'Tonk Road',
+      area: 'Bapu Nagar',
+      city: 'Jaipur',
+      state: 'Rajasthan',
+      pincode: '302015',
+      lat: 199,
+      lng: 75.79,
+    });
+  assert.equal(badGpsRes.status, 400);
+
+  // 5) Customer saves multiple dynamic addresses (with GPS, manual without GPS, and another city) - NO automatic default
+  const addJpr = await request(app)
+    .post('/api/v1/customer/addresses')
+    .set('Authorization', `Bearer ${custTok}`)
+    .send({
+      label: 'HOME',
+      recipientName: 'Jaipur Shopper',
+      phone: '9829001122',
+      houseNumber: '14',
+      street: 'Prithviraj Road',
+      area: 'C-Scheme',
+      landmark: 'Statue Circle',
+      city: 'Jaipur',
+      state: 'Rajasthan',
+      pincode: '302001',
+      lat: 26.915,
+      lng: 75.792,
+    });
+  assert.equal(addJpr.status, 201);
+  assert.equal(addJpr.body.data[0].isDefault, false);
+  const jprAddrId = addJpr.body.data[0]._id;
+
+  const addManualPune = await request(app)
+    .post('/api/v1/customer/addresses')
+    .set('Authorization', `Bearer ${custTok}`)
+    .send({
+      label: 'WORK',
+      recipientName: 'Jaipur Shopper',
+      phone: '9829001122',
+      houseNumber: '88',
+      street: 'FC Road',
+      area: 'Shivajinagar',
+      city: 'Pune',
+      state: 'Maharashtra',
+      pincode: '411004',
+    });
+  assert.equal(addManualPune.status, 201);
+  const puneAddr = addManualPune.body.data.find((a) => a.city === 'Pune');
+  assert.ok(!puneAddr.location?.coordinates?.length, 'Manual address without GPS must NOT get fake Bengaluru coords');
+
+  const addDelhi = await request(app)
+    .post('/api/v1/customer/addresses')
+    .set('Authorization', `Bearer ${custTok}`)
+    .send({
+      label: 'OTHER',
+      recipientName: 'Jaipur Shopper',
+      phone: '9829001122',
+      houseNumber: '9',
+      street: 'Janpath',
+      area: 'Connaught Place',
+      city: 'New Delhi',
+      state: 'Delhi',
+      pincode: '110001',
+      lat: 28.6289,
+      lng: 77.2194,
+    });
+  assert.equal(addDelhi.status, 201);
+  const delhiAddrId = addDelhi.body.data.find((a) => a.pincode === '110001')._id;
+
+  // Edit Jaipur address & manually set default
+  const editJpr = await request(app)
+    .patch(`/api/v1/customer/addresses/${jprAddrId}`)
+    .set('Authorization', `Bearer ${custTok}`)
+    .send({ landmark: 'Near Central Park' });
+  assert.equal(editJpr.status, 200);
+  assert.equal(editJpr.body.data.find((a) => a._id === jprAddrId).landmark, 'Near Central Park');
+
+  const setDefRes = await request(app)
+    .patch(`/api/v1/customer/addresses/${jprAddrId}/default`)
+    .set('Authorization', `Bearer ${custTok}`);
+  assert.equal(setDefRes.status, 200);
+  assert.equal(setDefRes.body.data.find((a) => a._id === jprAddrId).isDefault, true);
+
+  // 6) Serviceability blocks out-of-range GPS & mismatched manual city address
+  const outOfRangeCheckout = await request(app)
+    .post('/api/v1/orders/checkout')
+    .set('Authorization', `Bearer ${custTok}`)
+    .send({ addressId: delhiAddrId, paymentMethod: 'COD', idempotencyKey: `DELHI-${uniqueTag}` });
+  assert.equal(outOfRangeCheckout.status, 400);
+  assert.equal(outOfRangeCheckout.body.code, 'NON_SERVICEABLE_ADDRESS');
+
+  const mismatchManualCheckout = await request(app)
+    .post('/api/v1/orders/checkout')
+    .set('Authorization', `Bearer ${custTok}`)
+    .send({ addressId: puneAddr._id, paymentMethod: 'COD', idempotencyKey: `PUNE-${uniqueTag}` });
+  assert.equal(mismatchManualCheckout.status, 400);
+  assert.equal(mismatchManualCheckout.body.code, 'NON_SERVICEABLE_ADDRESS');
+
+  // 7) Checkout succeeds with serviceable Jaipur address and preserves actual address & coords
+  const validCheckout = await request(app)
+    .post('/api/v1/orders/checkout')
+    .set('Authorization', `Bearer ${custTok}`)
+    .send({ addressId: jprAddrId, paymentMethod: 'COD', idempotencyKey: `JPR-OK-${uniqueTag}` });
+  assert.equal(validCheckout.status, 201);
+  const placedOrder = validCheckout.body.data.orders[0];
+  assert.equal(placedOrder.deliveryAddress.city, 'Jaipur');
+  assert.equal(placedOrder.deliveryAddress.pincode, '302001');
+  assert.deepEqual(placedOrder.deliveryAddress.location.coordinates, [75.792, 26.915]);
+
+  // 8) Seller changes ACTIVE store's address/GPS -> triggers re-verification back to PENDING_APPROVAL
+  const changeLocRes = await request(app)
+    .patch(`/api/v1/seller/stores/address?storeId=${jaipurStore._id}`)
+    .set('Authorization', `Bearer ${jaipurSellerTok}`)
+    .send({
+      address: {
+        shopNumber: '99',
+        street: 'JLN Marg',
+        area: 'Malviya Nagar',
+        city: 'Jaipur',
+        state: 'Rajasthan',
+        pincode: '302017',
+      },
+      lat: 26.8549,
+      lng: 75.8243,
+    });
+  assert.equal(changeLocRes.status, 200);
+  assert.equal(changeLocRes.body.data.status, 'PENDING_APPROVAL');
+  assert.equal(changeLocRes.body.data.addressVerified, false);
+  assert.equal(changeLocRes.body.meta.reverificationTriggered, true);
+});
+

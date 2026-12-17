@@ -185,28 +185,25 @@ export function EditorialFooter({ onSwitchPortal, onSelectCategory, onScrollTop 
 
           <div className="space-y-2">
             <div className="font-extrabold uppercase tracking-wider text-[11px]" style={{ color: 'var(--bg-accent)' }}>
-              Platform Portals
+              Quick Links
             </div>
             {[
-              { id: 'customer', label: 'Customer Storefront', icon: Sparkles },
-              { id: 'seller', label: 'Seller & Dark-Store Hub', icon: Store },
-              { id: 'delivery', label: 'Delivery Partner App', icon: Bike },
-              { id: 'admin', label: 'Enterprise Admin Console', icon: ShieldCheck },
-            ].map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => {
-                    onSwitchPortal(item.id);
-                    onScrollTop?.();
-                  }}
-                  className="flex items-center gap-1.5 opacity-80 hover:opacity-100 hover:underline cursor-pointer"
-                >
-                  <Icon className="w-3.5 h-3.5" /> {item.label}
-                </button>
-              );
-            })}
+              { label: 'Express Catalog', category: 'ALL' },
+              { label: 'Groceries & Staples', category: 'Groceries' },
+              { label: 'Fresh Fruits & Veg', category: 'Fruits & Vegetables' },
+              { label: 'Bakery & Coffee', category: 'Dairy & Bakery' },
+            ].map((item) => (
+              <button
+                key={item.label}
+                onClick={() => {
+                  onSelectCategory?.(item.category);
+                  onScrollTop?.();
+                }}
+                className="flex items-center gap-1.5 opacity-80 hover:opacity-100 hover:underline cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" /> {item.label}
+              </button>
+            ))}
           </div>
 
           <div className="space-y-2">

@@ -35,6 +35,7 @@ import {
 import { api, API_BASE, SOCKET_URL, CUSTOMER_PORTAL_URL, resolveMediaUrl } from './lib/api.js';
 import { ThemeProvider, ThemeSwitcher } from './context/ThemeContext.jsx';
 import { LiveTrackingMap } from './components/LiveTrackingMap.jsx';
+import { AddressMapPicker } from './components/AddressMapPicker.jsx';
 
 function consumeSsoHash(tokenKey, refreshKey) {
   try {
@@ -99,9 +100,9 @@ const EMPTY_PRODUCT_FORM = {
   weightGrams: 500,
   videoUrl: '',
   imageUrlsText: '',
-  pickupCity: 'Bengaluru',
-  pickupLocality: 'Indiranagar',
-  pickupPincode: '560038',
+  pickupCity: '',
+  pickupLocality: '',
+  pickupPincode: '',
   sellerPickupAvailable: true,
   customerPickupAvailable: false,
   platformDeliveryAvailable: true,
@@ -119,9 +120,15 @@ function SellerConsole() {
     password: 'Password@123',
     storeName: '',
     storeCategory: 'Multi-Category',
-    line1: '',
-    city: 'Bengaluru',
-    pincode: '560038',
+    shopNumber: '',
+    street: '',
+    area: '',
+    landmark: '',
+    city: '',
+    state: '',
+    pincode: '',
+    lat: null,
+    lng: null,
   });
 
   const [stores, setStores] = useState([]);
@@ -164,14 +171,36 @@ function SellerConsole() {
 
   const [storeReg, setStoreReg] = useState({
     name: '',
+    ownerName: '',
+    storePhone: '',
     storeCategory: 'Multi-Category',
-    line1: '',
-    city: 'Bengaluru',
-    pincode: '560038',
+    shopNumber: '',
+    street: '',
+    area: '',
+    landmark: '',
+    city: '',
+    state: '',
+    pincode: '',
+    lat: null,
+    lng: null,
     gstNumber: '',
     fssaiLicense: '',
     accountNumber: '',
     ifscCode: '',
+  });
+  const [storeAddressForm, setStoreAddressForm] = useState({
+    name: '',
+    ownerName: '',
+    storePhone: '',
+    shopNumber: '',
+    street: '',
+    area: '',
+    landmark: '',
+    city: '',
+    state: '',
+    pincode: '',
+    lat: null,
+    lng: null,
   });
   const [storeSettingsForm, setStoreSettingsForm] = useState({
     prepTimeMinutes: 8,
@@ -232,6 +261,20 @@ function SellerConsole() {
         serviceRadiusKm: chosenStore.serviceRadiusKm || 10,
         minOrderValue: chosenStore.minOrderValue || 99,
         description: chosenStore.description || '',
+      });
+      setStoreAddressForm({
+        name: chosenStore.name || '',
+        ownerName: chosenStore.ownerDetails?.fullName || '',
+        storePhone: chosenStore.ownerDetails?.phone || '',
+        shopNumber: chosenStore.address?.shopNumber || '',
+        street: chosenStore.address?.street || chosenStore.address?.line1 || '',
+        area: chosenStore.address?.area || chosenStore.address?.line2 || '',
+        landmark: chosenStore.address?.landmark || '',
+        city: chosenStore.address?.city || '',
+        state: chosenStore.address?.state || '',
+        pincode: chosenStore.address?.pincode || '',
+        lat: chosenStore.location?.coordinates?.length === 2 ? chosenStore.location.coordinates[1] : null,
+        lng: chosenStore.location?.coordinates?.length === 2 ? chosenStore.location.coordinates[0] : null,
       });
 
       const q = `?storeId=${sid}`;
@@ -328,6 +371,10 @@ function SellerConsole() {
           setAuthError('Please enter your Store / Business Name.');
           return;
         }
+        if (!authForm.shopNumber.trim() || !authForm.street.trim() || !authForm.area.trim() || !authForm.city.trim() || !authForm.state.trim() || !/^\d{6}$/.test(authForm.pincode.trim())) {
+          setAuthError('Please enter complete store address (Shop No., Street, Area, City, State & 6-digit PIN).');
+          return;
+        }
         res = await api.post('/auth/register-seller', {
           name: authForm.name.trim(),
           email: authForm.email.trim(),
@@ -336,10 +383,15 @@ function SellerConsole() {
           storeName: authForm.storeName.trim(),
           storeCategory: authForm.storeCategory || 'Multi-Category',
           address: {
-            line1: authForm.line1.trim() || 'Main Commercial Street',
-            city: authForm.city.trim() || 'Bengaluru',
-            pincode: authForm.pincode.trim() || '560038',
+            shopNumber: authForm.shopNumber.trim(),
+            street: authForm.street.trim(),
+            area: authForm.area.trim(),
+            landmark: authForm.landmark.trim(),
+            city: authForm.city.trim(),
+            state: authForm.state.trim(),
+            pincode: authForm.pincode.trim(),
           },
+          ...(authForm.lat !== null && authForm.lng !== null ? { lat: authForm.lat, lng: authForm.lng } : {}),
         });
       }
       const { user: authedUser, accessToken, refreshToken } = res.data.data;
@@ -443,9 +495,11 @@ function SellerConsole() {
     setSavingProduct(true);
     try {
       const pickupLocation = {
-        city: formState.pickupCity,
-        locality: formState.pickupLocality,
-        pincode: formState.pickupPincode,
+        state: activeStore?.address?.state || '',
+        city: formState.pickupCity.trim() || activeStore?.address?.city || '',
+        area: formState.pickupLocality.trim() || activeStore?.address?.area || activeStore?.address?.line1 || '',
+        pincode: formState.pickupPincode.trim() || activeStore?.address?.pincode || '',
+        address: activeStore?.address?.line1 || '',
       };
       const deliveryPreferences = {
         sellerPickupAvailable: formState.sellerPickupAvailable,
@@ -644,19 +698,108 @@ function SellerConsole() {
     await loadSellerData();
   };
 
+  const handleUpdateStoreAddress = async (e) => {
+    e.preventDefault();
+    if (!activeStoreId) return;
+    if (
+      !storeAddressForm.shopNumber.trim() ||
+      !storeAddressForm.street.trim() ||
+      !storeAddressForm.area.trim() ||
+      !storeAddressForm.city.trim() ||
+      !storeAddressForm.state.trim() ||
+      !/^\d{6}$/.test(storeAddressForm.pincode.trim())
+    ) {
+      notify('Please complete Shop No., Street, Area, City, State & 6-digit PIN Code.');
+      return;
+    }
+    try {
+      const res = await api.patch(`/seller/stores/address?storeId=${activeStoreId}`, {
+        name: storeAddressForm.name.trim(),
+        ownerDetails: {
+          fullName: storeAddressForm.ownerName.trim(),
+          phone: storeAddressForm.storePhone.trim(),
+        },
+        address: {
+          shopNumber: storeAddressForm.shopNumber.trim(),
+          street: storeAddressForm.street.trim(),
+          area: storeAddressForm.area.trim(),
+          landmark: storeAddressForm.landmark.trim(),
+          city: storeAddressForm.city.trim(),
+          state: storeAddressForm.state.trim(),
+          pincode: storeAddressForm.pincode.trim(),
+        },
+        ...(storeAddressForm.lat !== null && storeAddressForm.lng !== null
+          ? { lat: storeAddressForm.lat, lng: storeAddressForm.lng }
+          : { clearCoordinates: true }),
+      });
+      notify(res.data.message || 'Store address updated');
+      await loadSellerData(activeStoreId);
+    } catch (err) {
+      notify(err?.response?.data?.message || 'Could not update store address');
+    }
+  };
+
   const handleRegisterStore = async (e) => {
     e.preventDefault();
-    await api.post('/seller/stores/register', {
-      name: storeReg.name,
-      storeCategory: storeReg.storeCategory,
-      address: { line1: storeReg.line1, city: storeReg.city, pincode: storeReg.pincode },
-      documents: { gstNumber: storeReg.gstNumber, fssaiLicense: storeReg.fssaiLicense },
-      bankDetails: { accountNumber: storeReg.accountNumber, ifscCode: storeReg.ifscCode },
-    });
-    setStoreReg({ name: '', storeCategory: 'Multi-Category', line1: '', city: 'Bengaluru', pincode: '560038', gstNumber: '', fssaiLicense: '', accountNumber: '', ifscCode: '' });
-    notify('Store submitted for Admin approval!');
-    await loadSellerData();
-    setTab('overview');
+    if (
+      !storeReg.name.trim() ||
+      !storeReg.shopNumber.trim() ||
+      !storeReg.street.trim() ||
+      !storeReg.area.trim() ||
+      !storeReg.city.trim() ||
+      !storeReg.state.trim() ||
+      !/^\d{6}$/.test(storeReg.pincode.trim())
+    ) {
+      notify('Please fill complete business address details including 6-digit PIN Code.');
+      return;
+    }
+    try {
+      await api.post('/seller/stores/register', {
+        name: storeReg.name.trim(),
+        storeCategory: storeReg.storeCategory,
+        ownerDetails: {
+          fullName: storeReg.ownerName.trim() || user?.name,
+          phone: storeReg.storePhone.trim() || user?.phone,
+          email: user?.email,
+        },
+        address: {
+          shopNumber: storeReg.shopNumber.trim(),
+          street: storeReg.street.trim(),
+          area: storeReg.area.trim(),
+          landmark: storeReg.landmark.trim(),
+          city: storeReg.city.trim(),
+          state: storeReg.state.trim(),
+          pincode: storeReg.pincode.trim(),
+        },
+        ...(storeReg.lat !== null && storeReg.lng !== null ? { lat: storeReg.lat, lng: storeReg.lng } : {}),
+        documents: { gstNumber: storeReg.gstNumber, fssaiLicense: storeReg.fssaiLicense },
+        bankDetails: { accountNumber: storeReg.accountNumber, ifscCode: storeReg.ifscCode },
+      });
+      setStoreReg({
+        name: '',
+        ownerName: '',
+        storePhone: '',
+        storeCategory: 'Multi-Category',
+        shopNumber: '',
+        street: '',
+        area: '',
+        landmark: '',
+        city: '',
+        state: '',
+        pincode: '',
+        lat: null,
+        lng: null,
+        gstNumber: '',
+        fssaiLicense: '',
+        accountNumber: '',
+        ifscCode: '',
+      });
+      notify('Store submitted for Admin approval!');
+      await loadSellerData();
+      setTab('overview');
+    } catch (err) {
+      notify(err?.response?.data?.message || 'Store submission failed');
+    }
   };
 
   const handleRaiseTicket = async (e) => {
@@ -746,21 +889,41 @@ function SellerConsole() {
             </div>
             {authError && <div className="text-xs px-3 py-2 rounded-xl bg-red-100 text-red-800 font-medium">{authError}</div>}
             {authMode === 'register' && (
-              <>
-                <input required placeholder="Owner Full Name" value={authForm.name} onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })} className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
-                <input required placeholder="10-Digit Mobile Number" value={authForm.phone} onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })} className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
-                <input required placeholder="Store / Business Name" value={authForm.storeName} onChange={(e) => setAuthForm({ ...authForm, storeName: e.target.value })} className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
+              <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+                <input required placeholder="Owner Full Name *" value={authForm.name} onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })} className="w-full px-4 py-2 rounded-xl text-xs border" />
+                <input required placeholder="Store Phone / Mobile *" value={authForm.phone} onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })} className="w-full px-4 py-2 rounded-xl text-xs border" />
+                <input required placeholder="Store / Business Name *" value={authForm.storeName} onChange={(e) => setAuthForm({ ...authForm, storeName: e.target.value })} className="w-full px-4 py-2 rounded-xl text-xs border" />
+                <select value={authForm.storeCategory} onChange={(e) => setAuthForm({ ...authForm, storeCategory: e.target.value })} className="w-full px-3 py-2 rounded-xl text-xs border">
+                  {['Multi-Category', ...ALL_CATEGORIES].map((c) => <option key={c}>{c}</option>)}
+                </select>
                 <div className="grid grid-cols-2 gap-2">
-                  <select value={authForm.storeCategory} onChange={(e) => setAuthForm({ ...authForm, storeCategory: e.target.value })} className="px-3 py-2 rounded-xl text-xs border">
-                    {['Multi-Category', ...ALL_CATEGORIES].map((c) => <option key={c}>{c}</option>)}
-                  </select>
-                  <input required placeholder="City" value={authForm.city} onChange={(e) => setAuthForm({ ...authForm, city: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                  <input required placeholder="Shop / Building No. *" value={authForm.shopNumber} onChange={(e) => setAuthForm({ ...authForm, shopNumber: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                  <input required placeholder="Street *" value={authForm.street} onChange={(e) => setAuthForm({ ...authForm, street: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                  <input required placeholder="Area / Locality *" value={authForm.area} onChange={(e) => setAuthForm({ ...authForm, area: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                  <input placeholder="Landmark" value={authForm.landmark} onChange={(e) => setAuthForm({ ...authForm, landmark: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                  <input required placeholder="City *" value={authForm.city} onChange={(e) => setAuthForm({ ...authForm, city: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                  <input required placeholder="State *" value={authForm.state} onChange={(e) => setAuthForm({ ...authForm, state: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  <input required placeholder="Store Address" value={authForm.line1} onChange={(e) => setAuthForm({ ...authForm, line1: e.target.value })} className="col-span-2 px-3 py-2 rounded-xl text-xs border" />
-                  <input required placeholder="Pincode" value={authForm.pincode} onChange={(e) => setAuthForm({ ...authForm, pincode: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
-                </div>
-              </>
+                <input required maxLength={6} placeholder="6-Digit PIN Code *" value={authForm.pincode} onChange={(e) => setAuthForm({ ...authForm, pincode: e.target.value.replace(/\D/g, '') })} className="w-full px-3 py-2 rounded-xl text-xs border" />
+                <AddressMapPicker
+                  compact
+                  heightClass="h-32"
+                  lat={authForm.lat}
+                  lng={authForm.lng}
+                  onChangeCoordinates={(nextLat, nextLng) => setAuthForm((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))}
+                  onReverseGeocoded={(geo) =>
+                    setAuthForm((prev) => ({
+                      ...prev,
+                      shopNumber: prev.shopNumber || geo.shopNumber || '',
+                      street: prev.street || geo.street || '',
+                      area: prev.area || geo.area || '',
+                      city: geo.city || prev.city,
+                      state: geo.state || prev.state,
+                      pincode: geo.pincode || prev.pincode,
+                    }))
+                  }
+                />
+              </div>
             )}
             <input required type="email" placeholder="Seller Email" value={authForm.email} onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
             <input required type="password" placeholder="Password" value={authForm.password} onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })} className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
@@ -1659,41 +1822,112 @@ function SellerConsole() {
           {tab === 'store-settings' && (
             <div className="grid lg:grid-cols-2 gap-5">
               {activeStore && (
-                <form onSubmit={handleSaveStoreSettings} className="themed-card rounded-[28px] p-6 space-y-3 h-fit">
-                  <h2 className="font-editorial text-2xl font-bold">Store Operating Rules</h2>
-                  <div>
-                    <label className="text-xs font-bold block mb-1">Preparation Time (minutes)</label>
-                    <input type="number" min={2} max={60} value={storeSettingsForm.prepTimeMinutes} onChange={(e) => setStoreSettingsForm({ ...storeSettingsForm, prepTimeMinutes: Number(e.target.value) })} className="w-full px-3.5 py-2 rounded-xl text-xs border" />
-                  </div>
-                  <div>
-                    <label className="text-xs font-bold block mb-1">Service Radius (km)</label>
-                    <input type="number" min={1} max={10} value={storeSettingsForm.serviceRadiusKm} onChange={(e) => setStoreSettingsForm({ ...storeSettingsForm, serviceRadiusKm: Number(e.target.value) })} className="w-full px-3.5 py-2 rounded-xl text-xs border" />
-                  </div>
-                  <div>
-                    <label className="text-xs font-bold block mb-1">Minimum Order Value (₹)</label>
-                    <input type="number" min={0} value={storeSettingsForm.minOrderValue} onChange={(e) => setStoreSettingsForm({ ...storeSettingsForm, minOrderValue: Number(e.target.value) })} className="w-full px-3.5 py-2 rounded-xl text-xs border" />
-                  </div>
-                  <button type="submit" className="w-full py-2.5 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-accent)' }}>
-                    Save Store Parameters
-                  </button>
-                </form>
+                <div className="space-y-5">
+                  <form onSubmit={handleSaveStoreSettings} className="themed-card rounded-[28px] p-6 space-y-3 h-fit">
+                    <h2 className="font-editorial text-2xl font-bold">Store Operating Rules</h2>
+                    <div>
+                      <label className="text-xs font-bold block mb-1">Preparation Time (minutes)</label>
+                      <input type="number" min={2} max={60} value={storeSettingsForm.prepTimeMinutes} onChange={(e) => setStoreSettingsForm({ ...storeSettingsForm, prepTimeMinutes: Number(e.target.value) })} className="w-full px-3.5 py-2 rounded-xl text-xs border" />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold block mb-1">Service Radius (km)</label>
+                      <input type="number" min={1} max={10} value={storeSettingsForm.serviceRadiusKm} onChange={(e) => setStoreSettingsForm({ ...storeSettingsForm, serviceRadiusKm: Number(e.target.value) })} className="w-full px-3.5 py-2 rounded-xl text-xs border" />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold block mb-1">Minimum Order Value (₹)</label>
+                      <input type="number" min={0} value={storeSettingsForm.minOrderValue} onChange={(e) => setStoreSettingsForm({ ...storeSettingsForm, minOrderValue: Number(e.target.value) })} className="w-full px-3.5 py-2 rounded-xl text-xs border" />
+                    </div>
+                    <button type="submit" className="w-full py-2.5 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-accent)' }}>
+                      Save Store Parameters
+                    </button>
+                  </form>
+
+                  <form onSubmit={handleUpdateStoreAddress} className="themed-card rounded-[28px] p-6 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="font-editorial text-2xl font-bold">Verified Business Address &amp; Map</h2>
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900">
+                        {activeStore.addressVerified ? 'Location Verified' : activeStore.status}
+                      </span>
+                    </div>
+                    <p className="text-[11px] opacity-75">
+                      Changing an active store&apos;s address or GPS coordinates triggers Admin re-verification before going live again.
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input required placeholder="Store Name *" value={storeAddressForm.name} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, name: e.target.value })} className="col-span-2 px-3 py-2 rounded-xl text-xs border" />
+                      <input required placeholder="Owner Full Name *" value={storeAddressForm.ownerName} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, ownerName: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                      <input required placeholder="Store Phone *" value={storeAddressForm.storePhone} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, storePhone: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                      <input required placeholder="Shop / Building No. *" value={storeAddressForm.shopNumber} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, shopNumber: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                      <input required placeholder="Street *" value={storeAddressForm.street} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, street: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                      <input required placeholder="Area / Locality *" value={storeAddressForm.area} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, area: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                      <input placeholder="Landmark" value={storeAddressForm.landmark} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, landmark: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                      <input required placeholder="City *" value={storeAddressForm.city} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, city: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                      <input required placeholder="State *" value={storeAddressForm.state} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, state: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
+                    </div>
+                    <input required maxLength={6} placeholder="6-Digit PIN Code *" value={storeAddressForm.pincode} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, pincode: e.target.value.replace(/\D/g, '') })} className="w-full px-3 py-2 rounded-xl text-xs border" />
+                    <AddressMapPicker
+                      heightClass="h-44"
+                      lat={storeAddressForm.lat}
+                      lng={storeAddressForm.lng}
+                      onChangeCoordinates={(nextLat, nextLng) => setStoreAddressForm((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))}
+                      onReverseGeocoded={(geo) =>
+                        setStoreAddressForm((prev) => ({
+                          ...prev,
+                          shopNumber: prev.shopNumber || geo.shopNumber || '',
+                          street: prev.street || geo.street || '',
+                          area: prev.area || geo.area || '',
+                          city: geo.city || prev.city,
+                          state: geo.state || prev.state,
+                          pincode: geo.pincode || prev.pincode,
+                        }))
+                      }
+                    />
+                    <button type="submit" className="w-full py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>
+                      Update Business Address &amp; Coordinates
+                    </button>
+                  </form>
+                </div>
               )}
 
-              <form onSubmit={handleRegisterStore} className="themed-card rounded-[28px] p-6 space-y-3">
+              <form onSubmit={handleRegisterStore} className="themed-card rounded-[28px] p-6 space-y-3 h-fit">
                 <h2 className="font-editorial text-2xl font-bold">Register New Store / Branch</h2>
-                <input required placeholder="Store / Branch Name" value={storeReg.name} onChange={(e) => setStoreReg({ ...storeReg, name: e.target.value })} className="w-full px-4 py-2.5 rounded-xl text-xs border" />
-                <select value={storeReg.storeCategory} onChange={(e) => setStoreReg({ ...storeReg, storeCategory: e.target.value })} className="w-full px-4 py-2.5 rounded-xl text-xs border">
+                <input required placeholder="Store / Brand Name *" value={storeReg.name} onChange={(e) => setStoreReg({ ...storeReg, name: e.target.value })} className="w-full px-4 py-2.5 rounded-xl text-xs border" />
+                <div className="grid grid-cols-2 gap-2.5">
+                  <input required placeholder="Owner Full Name *" value={storeReg.ownerName} onChange={(e) => setStoreReg({ ...storeReg, ownerName: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
+                  <input required placeholder="Store Phone *" value={storeReg.storePhone} onChange={(e) => setStoreReg({ ...storeReg, storePhone: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
+                </div>
+                <select value={storeReg.storeCategory} onChange={(e) => setStoreReg({ ...storeReg, storeCategory: e.target.value })} className="w-full px-4 py-2 rounded-xl text-xs border">
                   {['Multi-Category', ...ALL_CATEGORIES].map((c) => <option key={c}>{c}</option>)}
                 </select>
-                <input required placeholder="Store Address Line 1" value={storeReg.line1} onChange={(e) => setStoreReg({ ...storeReg, line1: e.target.value })} className="w-full px-4 py-2.5 rounded-xl text-xs border" />
-                <div className="grid grid-cols-2 gap-3">
-                  <input required placeholder="City" value={storeReg.city} onChange={(e) => setStoreReg({ ...storeReg, city: e.target.value })} className="px-4 py-2.5 rounded-xl text-xs border" />
-                  <input required placeholder="Pincode" value={storeReg.pincode} onChange={(e) => setStoreReg({ ...storeReg, pincode: e.target.value })} className="px-4 py-2.5 rounded-xl text-xs border" />
-                  <input placeholder="GST Number" value={storeReg.gstNumber} onChange={(e) => setStoreReg({ ...storeReg, gstNumber: e.target.value })} className="px-4 py-2.5 rounded-xl text-xs border" />
-                  <input placeholder="FSSAI License" value={storeReg.fssaiLicense} onChange={(e) => setStoreReg({ ...storeReg, fssaiLicense: e.target.value })} className="px-4 py-2.5 rounded-xl text-xs border" />
-                  <input placeholder="Bank Account Number" value={storeReg.accountNumber} onChange={(e) => setStoreReg({ ...storeReg, accountNumber: e.target.value })} className="px-4 py-2.5 rounded-xl text-xs border" />
-                  <input placeholder="IFSC Code" value={storeReg.ifscCode} onChange={(e) => setStoreReg({ ...storeReg, ifscCode: e.target.value })} className="px-4 py-2.5 rounded-xl text-xs border" />
+                <div className="grid grid-cols-2 gap-2.5">
+                  <input required placeholder="Shop / Building No. *" value={storeReg.shopNumber} onChange={(e) => setStoreReg({ ...storeReg, shopNumber: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
+                  <input required placeholder="Street *" value={storeReg.street} onChange={(e) => setStoreReg({ ...storeReg, street: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
+                  <input required placeholder="Area / Locality *" value={storeReg.area} onChange={(e) => setStoreReg({ ...storeReg, area: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
+                  <input placeholder="Landmark" value={storeReg.landmark} onChange={(e) => setStoreReg({ ...storeReg, landmark: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
+                  <input required placeholder="City *" value={storeReg.city} onChange={(e) => setStoreReg({ ...storeReg, city: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
+                  <input required placeholder="State *" value={storeReg.state} onChange={(e) => setStoreReg({ ...storeReg, state: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
+                  <input required maxLength={6} placeholder="6-Digit PIN Code *" value={storeReg.pincode} onChange={(e) => setStoreReg({ ...storeReg, pincode: e.target.value.replace(/\D/g, '') })} className="px-3.5 py-2 rounded-xl text-xs border" />
+                  <input placeholder="GST Number" value={storeReg.gstNumber} onChange={(e) => setStoreReg({ ...storeReg, gstNumber: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
+                  <input placeholder="FSSAI License" value={storeReg.fssaiLicense} onChange={(e) => setStoreReg({ ...storeReg, fssaiLicense: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
+                  <input placeholder="Bank Account Number" value={storeReg.accountNumber} onChange={(e) => setStoreReg({ ...storeReg, accountNumber: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
+                  <input placeholder="IFSC Code" value={storeReg.ifscCode} onChange={(e) => setStoreReg({ ...storeReg, ifscCode: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border col-span-2" />
                 </div>
+                <AddressMapPicker
+                  heightClass="h-44"
+                  lat={storeReg.lat}
+                  lng={storeReg.lng}
+                  onChangeCoordinates={(nextLat, nextLng) => setStoreReg((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))}
+                  onReverseGeocoded={(geo) =>
+                    setStoreReg((prev) => ({
+                      ...prev,
+                      shopNumber: prev.shopNumber || geo.shopNumber || '',
+                      street: prev.street || geo.street || '',
+                      area: prev.area || geo.area || '',
+                      city: geo.city || prev.city,
+                      state: geo.state || prev.state,
+                      pincode: geo.pincode || prev.pincode,
+                    }))
+                  }
+                />
                 <button type="submit" className="w-full py-3 rounded-full text-xs font-extrabold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>
                   Submit Store for Admin Verification
                 </button>

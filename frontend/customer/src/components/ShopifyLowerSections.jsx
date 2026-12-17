@@ -10,27 +10,24 @@ import {
   Lock,
 } from 'lucide-react';
 
-const BENTO_ROLES = [
+const EXPERIENCE_HIGHLIGHTS = [
   {
-    title: 'Get started fast',
-    subtitle: 'Local Sellers & Dark Stores',
-    quote: 'Onboard your store with GST/FSSAI docs, import CSV catalogs, and receive instant express orders.',
+    title: 'Discover Local Stores',
+    subtitle: 'Verified Neighbourhood Hubs',
+    quote: 'Browse nearby grocery, fresh produce, and bakery storefronts dynamically matched to your delivery address.',
     img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/a420720ef25dc8a2fe3a9331c68ef6a9.jpg?originalWidth=916&originalHeight=600',
-    portal: 'seller',
   },
   {
-    title: 'Deliver with precision',
-    subtitle: 'Mobile-First Rider Fleet',
-    quote: 'Smart geospatial batching, acceptance countdowns, pickup/drop OTP, and live wallet settlements.',
+    title: 'Precision Order Dispatch',
+    subtitle: 'Live GPS Route Tracking',
+    quote: 'Automated nearest-rider assignment, OTP verification at doorstep drop, and instant status updates.',
     img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/22f0b7bb3db0778cddc07b921c57434b.jpg?originalWidth=916&originalHeight=600',
-    portal: 'delivery',
   },
   {
-    title: 'Raise the operational bar',
-    subtitle: 'Enterprise Admin Command',
-    quote: 'Monitor GMV vs Net Revenue, override dispatch queues, audit stock ledgers, and manage multi-city zones.',
+    title: 'Quality Verified Inventory',
+    subtitle: 'Direct From Store Shelves',
+    quote: 'Atomic stock reservations prevent out-of-stock surprises while transparent GST invoices arrive instantly.',
     img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/f857190a577f2873635fe3e045dec233.png?originalWidth=916&originalHeight=600',
-    portal: 'admin',
   },
 ];
 
@@ -107,16 +104,16 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
             <h2 className="font-editorial text-3xl sm:text-4xl font-bold">
-              For shoppers, local sellers &amp; enterprise fleets
+              Built for neighbourhood speed &amp; freshness
             </h2>
             <p className="text-xs sm:text-sm mt-1" style={{ color: 'var(--text-muted)' }}>
-              Four independent React + JavaScript MERN portals connected live over Socket.IO.
+              Shop verified local stores with real-time order tracking and OTP-secured delivery.
             </p>
           </div>
         </div>
 
         <div className="grid md:grid-cols-3 gap-5">
-          {BENTO_ROLES.map((card, i) => (
+          {EXPERIENCE_HIGHLIGHTS.map((card, i) => (
             <motion.div
               key={card.title}
               initial={{ opacity: 0, y: 16 }}
@@ -124,7 +121,7 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
               viewport={{ once: true }}
               transition={{ delay: i * 0.08 }}
               whileHover={{ y: -4 }}
-              onClick={() => onSwitchPortal(card.portal)}
+              onClick={onJumpToCatalog}
               className="themed-card rounded-[28px] overflow-hidden cursor-pointer flex flex-col justify-between group"
             >
               <div className="relative h-52 overflow-hidden">
@@ -145,7 +142,7 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
                   </p>
                 </div>
                 <div className="mt-4 text-xs font-extrabold flex items-center gap-1" style={{ color: 'var(--bg-accent)' }}>
-                  Launch {card.portal} workspace <ArrowUpRight className="w-3.5 h-3.5" />
+                  Explore Catalog <ArrowUpRight className="w-3.5 h-3.5" />
                 </div>
               </div>
             </motion.div>
@@ -231,7 +228,7 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
               Shop Catalog
             </button>
             <button onClick={onOpenAuth} className="px-5 py-2.5 rounded-full text-xs font-bold bg-white/15 hover:bg-white/25 cursor-pointer">
-              Sign In / Register
+              Sign In
             </button>
           </div>
         </div>

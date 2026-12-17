@@ -189,6 +189,16 @@ async function registerSeller(req, res, next) {
       });
     }
 
+    let validatedStoreInputs = null;
+    if (storeName && String(storeName).trim()) {
+      validatedStoreInputs = {
+        cleanStoreName: String(storeName).trim(),
+        validatedPhone: normalizePhoneNumber(cleanPhone, { required: true }),
+        validatedAddress: buildStructuredAddress(address, { isStore: true }),
+        validCoords: parseOptionalCoordinates(lat, lng),
+      };
+    }
+
     const user = await User.create({
       name: name.trim(),
       email: email.toLowerCase().trim(),
@@ -199,11 +209,8 @@ async function registerSeller(req, res, next) {
     });
 
     let store = null;
-    if (storeName && String(storeName).trim()) {
-      const cleanStoreName = String(storeName).trim();
-      const validatedPhone = normalizePhoneNumber(cleanPhone, { required: true });
-      const validatedAddress = buildStructuredAddress(address, { isStore: true });
-      const validCoords = parseOptionalCoordinates(lat, lng);
+    if (validatedStoreInputs) {
+      const { cleanStoreName, validatedPhone, validatedAddress, validCoords } = validatedStoreInputs;
 
       const slugBase = cleanStoreName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
       const slug = `${slugBase || 'store'}-${Date.now().toString().slice(-4)}`;

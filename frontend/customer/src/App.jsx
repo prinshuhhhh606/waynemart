@@ -713,19 +713,10 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                 <div className="flex items-center gap-1.5">
                   <button
                     onClick={() => {
-                      setAuthRolePreset('SELLER');
-                      setAuthOpen(true);
-                    }}
-                    className="hidden sm:inline-flex px-3 py-1.5 rounded-full text-[11px] font-bold border border-white/35 bg-white/10 hover:bg-white/20 cursor-pointer"
-                  >
-                    Seller / Rider Auth
-                  </button>
-                  <button
-                    onClick={() => {
                       setAuthRolePreset('CUSTOMER');
                       setAuthOpen(true);
                     }}
-                    className="px-3.5 py-1.5 rounded-full text-xs font-extrabold cursor-pointer bg-white text-[#1b120e] hover:bg-emerald-300 transition-colors"
+                    className="px-4 py-1.5 rounded-full text-xs font-extrabold cursor-pointer bg-white text-[#1b120e] hover:bg-emerald-300 transition-colors"
                   >
                     Sign In
                   </button>
@@ -1414,6 +1405,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
         cart={cart}
         user={user}
         selectedAddress={selectedAddress}
+        detectedCoords={coords}
         onSelectAddress={(addr) => {
           setSelectedAddress(addr);
           if (addr) {
