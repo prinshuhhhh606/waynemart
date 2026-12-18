@@ -254,6 +254,9 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     ['/signup', '/register'].includes(window.location.pathname.replace(/\/+$/, '')) ? 'register' : 'login'
   );
   const [authRole, setAuthRole] = useState('CUSTOMER');
+  const [authShowPortalTabs, setAuthShowPortalTabs] = useState(() =>
+    ['/login', '/signin'].includes(window.location.pathname.replace(/\/+$/, ''))
+  );
   const pendingRedirectRef = useRef(null);
   const isInitialCatalogMount = useRef(true);
   const [coords, setCoords] = useState({
@@ -321,14 +324,16 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     }
   };
 
-  const openAuthPage = useCallback((mode = 'login', redirectAction = null, role = 'CUSTOMER') => {
+  const openAuthPage = useCallback((mode = 'login', redirectAction = null, role = 'CUSTOMER', showPortals = false) => {
     setMobileMenuOpen(false);
     setCategoryMenuOpen(false);
     setNotifOpen(false);
     if (redirectAction) {
       pendingRedirectRef.current = redirectAction;
     }
-    const nextRole = ['CUSTOMER', 'SELLER', 'DELIVERY_PARTNER', 'ADMIN'].includes(role) ? role : 'CUSTOMER';
+    const nextShowPortals = Boolean(showPortals);
+    setAuthShowPortalTabs(nextShowPortals);
+    const nextRole = nextShowPortals && ['CUSTOMER', 'SELLER', 'DELIVERY_PARTNER', 'ADMIN'].includes(role) ? role : 'CUSTOMER';
     setAuthRole(nextRole);
     const normalized = nextRole === 'ADMIN' ? 'login' : mode === 'register' ? 'register' : 'login';
     setAuthMode(normalized);
@@ -372,7 +377,9 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
       setTab(getCustomerTabFromPath(clean));
       setCartOpen(clean === '/cart');
       if (AUTH_ROUTE_PATHS.includes(clean)) {
-        setAuthMode(clean === '/signup' || clean === '/register' ? 'register' : 'login');
+        const isReg = clean === '/signup' || clean === '/register';
+        setAuthMode(isReg ? 'register' : 'login');
+        setAuthShowPortalTabs(!isReg);
         setAuthOpen(true);
       } else {
         setAuthOpen(false);
@@ -1061,7 +1068,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
               ) : (
                 <div className="flex items-center gap-1.5">
                   <button
-                    onClick={() => openAuthPage('login')}
+                    onClick={() => openAuthPage('login', null, 'CUSTOMER', true)}
                     className="px-4 py-1.5 rounded-full text-xs font-extrabold cursor-pointer bg-white text-[#1b120e] hover:bg-emerald-300 transition-colors"
                   >
                     Sign In
@@ -1643,7 +1650,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
             <Suspense fallback={<div className="h-40" />}>
               <EditorialFooter
                 onSwitchPortal={(target) => onSwitchPortal(target, undefined, showToast)}
-                onOpenPortalAuth={(targetRole, targetMode = 'login') => openAuthPage(targetMode, null, targetRole)}
+                onOpenPortalAuth={(targetRole, targetMode = 'login') => openAuthPage(targetMode, null, targetRole, true)}
                 onSelectCategory={(cat) => {
                   navigateTab('shop');
                   setActiveCategory(cat);
@@ -1804,6 +1811,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
             open={authOpen}
             initialMode={authMode}
             initialRole={authRole}
+            showPortalTabs={authShowPortalTabs}
             onClose={closeAuthPage}
             onSuccess={(u, targetPortal, tokens) => {
               if (targetPortal !== 'customer') {

@@ -38,9 +38,9 @@ const ROLE_OPTIONS = [
   },
 ];
 
-export function AuthModal({ open, onClose, initialMode = 'login', initialRole = 'CUSTOMER', onSuccess }) {
+export function AuthModal({ open, onClose, initialMode = 'login', initialRole = 'CUSTOMER', showPortalTabs = false, onSuccess }) {
   const [role, setRole] = useState(() =>
-    ROLE_OPTIONS.some((r) => r.id === initialRole) ? initialRole : 'CUSTOMER'
+    showPortalTabs && ROLE_OPTIONS.some((r) => r.id === initialRole) ? initialRole : 'CUSTOMER'
   );
   const [mode, setMode] = useState(() => (initialRole === 'ADMIN' ? 'login' : initialMode));
   const [name, setName] = useState('');
@@ -62,7 +62,7 @@ export function AuthModal({ open, onClose, initialMode = 'login', initialRole = 
       setStatusNote('');
       return;
     }
-    const safeRole = ROLE_OPTIONS.some((r) => r.id === initialRole) ? initialRole : 'CUSTOMER';
+    const safeRole = showPortalTabs && ROLE_OPTIONS.some((r) => r.id === initialRole) ? initialRole : 'CUSTOMER';
     const safeConfig = ROLE_OPTIONS.find((r) => r.id === safeRole) || ROLE_OPTIONS[0];
     const nextMode = safeConfig.canRegister && initialMode === 'register' ? 'register' : 'login';
     setRole(safeRole);
@@ -86,7 +86,7 @@ export function AuthModal({ open, onClose, initialMode = 'login', initialRole = 
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, initialMode, initialRole, onClose]);
+  }, [open, initialMode, initialRole, showPortalTabs, onClose]);
 
   const handleRoleChange = (nextRole) => {
     const nextConfig = ROLE_OPTIONS.find((r) => r.id === nextRole) || ROLE_OPTIONS[0];
@@ -322,28 +322,30 @@ export function AuthModal({ open, onClose, initialMode = 'login', initialRole = 
             </div>
 
             <form onSubmit={handleSubmit} className="p-5 sm:p-6 -mt-4 rounded-t-[26px] space-y-3.5" style={{ backgroundColor: 'var(--bg-card)' }}>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                {ROLE_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => handleRoleChange(opt.id)}
-                    className="py-1.5 px-2 rounded-xl text-[11px] font-bold transition-all cursor-pointer truncate"
-                    style={{
-                      backgroundColor: role === opt.id ? 'var(--bg-noir)' : 'transparent',
-                      color: role === opt.id ? '#fff' : 'var(--text-primary)',
-                    }}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+              {showPortalTabs && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                  {ROLE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleRoleChange(opt.id)}
+                      className="py-1.5 px-2 rounded-xl text-[11px] font-bold transition-all cursor-pointer truncate"
+                      style={{
+                        backgroundColor: role === opt.id ? 'var(--bg-noir)' : 'transparent',
+                        color: role === opt.id ? '#fff' : 'var(--text-primary)',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {roleConfig.canRegister ? (
                 <div className="flex gap-2 p-1 rounded-full" style={{ backgroundColor: 'var(--bg-pill-soft)' }}>
                   {[
                     { id: 'login', label: 'Sign In' },
-                    { id: 'register', label: 'Register' },
+                    { id: 'register', label: showPortalTabs ? 'Register' : 'Sign Up' },
                   ].map((tabItem) => (
                     <button
                       key={tabItem.id}
