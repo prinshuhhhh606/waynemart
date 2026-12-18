@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Search,
@@ -36,17 +36,39 @@ import {
 } from 'lucide-react';
 import { api, resolveMediaUrl } from './lib/api.js';
 import { navigateToExternalPortal } from './lib/portals.js';
+import { dedupedFetch, getInstantCache, optimizeImageUrl } from './lib/fastCache.js';
 import { ThemeProvider, useTheme } from './context/ThemeContext.jsx';
 import { ThemeSwitcher } from './components/ThemeSwitcher.jsx';
-import { AuthModal } from './components/AuthModal.jsx';
-import { ProductDetailModal } from './components/ProductDetailModal.jsx';
-import { CartDrawer } from './components/CartDrawer.jsx';
-import { OrdersView } from './components/OrdersView.jsx';
-import { AccountHubView } from './components/AccountHubView.jsx';
-import { EditorialFooter } from './components/EditorialFooter.jsx';
 import { ShopifyHeroSection, FullscreenVideoHero } from './components/ShopifyHeroSection.jsx';
-import { ShopifyLowerSections } from './components/ShopifyLowerSections.jsx';
-import { ActionFeedbackPopup } from './components/ActionFeedbackPopup.jsx';
+import {
+  ApiErrorBanner,
+  CategoryStripSkeleton,
+  ProductGridSkeleton,
+  StoreStripSkeleton,
+  AccountHubSkeleton,
+  OrdersListSkeleton,
+  useDelayedLoading,
+} from './components/Skeleton.jsx';
+
+const AuthModal = lazy(() => import('./components/AuthModal.jsx').then((m) => ({ default: m.AuthModal })));
+const ProductDetailModal = lazy(() =>
+  import('./components/ProductDetailModal.jsx').then((m) => ({ default: m.ProductDetailModal }))
+);
+const CartDrawer = lazy(() => import('./components/CartDrawer.jsx').then((m) => ({ default: m.CartDrawer })));
+const OrdersView = lazy(() => import('./components/OrdersView.jsx').then((m) => ({ default: m.OrdersView })));
+const AccountHubView = lazy(() => import('./components/AccountHubView.jsx').then((m) => ({ default: m.AccountHubView })));
+const EditorialFooter = lazy(() =>
+  import('./components/EditorialFooter.jsx').then((m) => ({ default: m.EditorialFooter }))
+);
+const ShopifyLowerSections = lazy(() =>
+  import('./components/ShopifyLowerSections.jsx').then((m) => ({ default: m.ShopifyLowerSections }))
+);
+const ActionFeedbackPopup = lazy(() =>
+  import('./components/ActionFeedbackPopup.jsx').then((m) => ({ default: m.ActionFeedbackPopup }))
+);
+
+const AUTH_ROUTE_PATHS = ['/login', '/signin', '/signup', '/register'];
+const PROTECTED_TABS = ['orders', 'account', 'wishlist'];
 
 const CATEGORY_VISUAL_MAP = {
   Groceries: { bg: '#FDE7DA', fg: '#EA580C', Icon: ShoppingBasket },
@@ -67,19 +89,172 @@ const STORE_BANNER_FALLBACKS = [
 
 function getCustomerTabFromPath(pathname) {
   const clean = pathname.replace(/\/+$/, '') || '/';
-  if (clean === '/' || clean === '/cart') return 'shop';
+  if (clean === '/' || clean === '/cart' || AUTH_ROUTE_PATHS.includes(clean)) return 'shop';
   if (clean === '/orders') return 'orders';
   if (clean === '/account') return 'account';
   if (clean === '/wishlist') return 'wishlist';
   return 'notfound';
 }
 
+const StoreCard = memo(function StoreCard({ store, active, fav, coverSrc, viewAllStores, onToggleSelect, onToggleFav }) {
+  return (
+    <div
+      onClick={() => onToggleSelect(store._id, active)}
+      className={`rounded-[18px] overflow-hidden border transition-all duration-200 cursor-pointer shrink-0 snap-start hover:-translate-y-0.5 ${
+        viewAllStores ? 'w-full' : 'w-[228px] sm:w-[275px]'
+      }`}
+      style={{
+        backgroundColor: 'var(--bg-elevated)',
+        borderColor: active ? 'var(--bg-accent)' : 'var(--border-subtle)',
+        boxShadow: active ? '0 0 0 2px var(--bg-accent)' : undefined,
+      }}
+    >
+      <div className="relative h-24 w-full overflow-hidden">
+        <img
+          src={optimizeImageUrl(coverSrc, 560, 72)}
+          alt={store.name}
+          width={275}
+          height={96}
+          loading="lazy"
+          decoding="async"
+          className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
+        />
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleFav(store._id);
+          }}
+          aria-label="Favorite store"
+          className="absolute top-2 right-2 w-7 h-7 rounded-full bg-white/85 backdrop-blur flex items-center justify-center shadow-sm cursor-pointer"
+        >
+          <Heart className="w-3.5 h-3.5" fill={fav ? '#ef4444' : 'none'} stroke={fav ? '#ef4444' : '#374151'} />
+        </button>
+      </div>
+
+      <div className="p-3 flex items-start gap-2.5">
+        <span className="px-2 py-0.5 rounded-lg text-[11px] font-extrabold text-white shrink-0 mt-0.5" style={{ backgroundColor: '#16a34a' }}>
+          {store.etaMinutes || store.deliveryTimeMinutes || 10}m
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="font-bold text-sm leading-snug line-clamp-2">{store.name}</h3>
+          <p className="text-[11px] opacity-70 mt-0.5 truncate">
+            {store.distanceKm ?? 1.2} km • Min ₹{store.minOrderValue ?? 99}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const ProductCard = memo(function ProductCard({ product, wished, added, wishPending, cartPending, onOpenDetail, onToggleWishlist, onAddToCart }) {
+  const imageSrc = optimizeImageUrl(
+    resolveMediaUrl(product.images?.[0]) ||
+      'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80',
+    480,
+    75
+  );
+  return (
+    <div className="themed-card rounded-[24px] sm:rounded-[28px] overflow-hidden flex flex-col justify-between group min-w-0 transition-transform duration-200 hover:-translate-y-1">
+      <div className="relative cursor-pointer" onClick={() => onOpenDetail(product._id)}>
+        <img
+          src={imageSrc}
+          alt={product.name}
+          width={320}
+          height={176}
+          loading="lazy"
+          decoding="async"
+          className="w-full h-36 sm:h-44 object-cover group-hover:scale-105 transition-transform duration-300"
+        />
+        <div className="absolute inset-x-2.5 top-2.5 flex items-center justify-between">
+          {product.discountPercent > 0 ? (
+            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-black/75 text-white">
+              {product.discountPercent}% OFF
+            </span>
+          ) : (
+            <span />
+          )}
+          <button
+            disabled={wishPending}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleWishlist(product._id, product);
+            }}
+            aria-label="Toggle wishlist"
+            className="w-8 h-8 rounded-full bg-black/50 flex items-center justify-center text-white cursor-pointer disabled:opacity-50"
+          >
+            <Heart className="w-3.5 h-3.5" fill={wished ? '#ef4444' : 'none'} stroke={wished ? '#ef4444' : '#ffffff'} />
+          </button>
+        </div>
+        <span
+          className="absolute left-2.5 bottom-2.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white"
+          style={{ backgroundColor: product.availableStock > 0 ? 'var(--botanical)' : '#b91c1c' }}
+        >
+          {product.availableStock > 0
+            ? product.availableStock <= product.minStockAlert
+              ? `Only ${product.availableStock} left`
+              : 'In Stock'
+            : 'Out of Stock'}
+        </span>
+      </div>
+
+      <div className="p-3 sm:p-4 flex-1 flex flex-col justify-between min-w-0">
+        <div onClick={() => onOpenDetail(product._id)} className="cursor-pointer min-w-0">
+          <div className="text-[10px] font-bold uppercase tracking-wider opacity-60 truncate">{product.store?.name || product.brand}</div>
+          <h3 className="font-bold text-xs sm:text-sm mt-0.5 line-clamp-2 leading-snug">{product.name}</h3>
+          <p className="text-[11px] opacity-70 mt-1">{product.unitLabel}</p>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mt-3 pt-2.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="whitespace-nowrap">
+            <span className="font-extrabold text-sm sm:text-base">₹{product.sellingPrice}</span>
+            {product.mrp > product.sellingPrice && <span className="text-[11px] line-through opacity-50 ml-1.5">₹{product.mrp}</span>}
+          </div>
+
+          <button
+            type="button"
+            disabled={product.availableStock <= 0 || cartPending}
+            onClick={() => onAddToCart(product._id, '', product)}
+            className="w-full sm:w-auto px-3 sm:px-3.5 py-2 rounded-full text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5 shadow-md cursor-pointer disabled:opacity-40 whitespace-nowrap active:scale-95 transition-transform"
+            style={{ backgroundColor: added ? 'var(--botanical)' : 'var(--bg-noir)' }}
+            title="Add to cart"
+          >
+            {cartPending ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Adding...</span>
+              </>
+            ) : added ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                <span>Added</span>
+              </>
+            ) : (
+              <>
+                <ShoppingCart className="w-3.5 h-3.5" />
+                <span>{product.availableStock <= 0 ? 'Out' : 'Add to Cart'}</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+});
+
 function CustomerExperience({ onSwitchPortal, portalBar }) {
   const { theme } = useTheme();
   const [user, setUser] = useState(null);
+  const [checkingSession, setCheckingSession] = useState(() =>
+    Boolean(localStorage.getItem('waynemart_customer_token') || localStorage.getItem('waynemart_customer_refresh'))
+  );
   const [tab, setTab] = useState(() => getCustomerTabFromPath(window.location.pathname));
   const [scrolled, setScrolled] = useState(false);
-  const [authRolePreset, setAuthRolePreset] = useState('CUSTOMER');
+  const [authMode, setAuthMode] = useState(() =>
+    ['/signup', '/register'].includes(window.location.pathname.replace(/\/+$/, '')) ? 'register' : 'login'
+  );
+  const pendingRedirectRef = useRef(null);
+  const isInitialCatalogMount = useRef(true);
   const [coords, setCoords] = useState({
     lat: null,
     lng: null,
@@ -111,8 +286,10 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   const [navHidden, setNavHidden] = useState(false);
   const lastScrollYRef = useRef(0);
 
-  const [authOpen, setAuthOpen] = useState(false);
-  const [cartOpen, setCartOpen] = useState(() => window.location.pathname === '/cart');
+  const [authOpen, setAuthOpen] = useState(() =>
+    AUTH_ROUTE_PATHS.includes(window.location.pathname.replace(/\/+$/, ''))
+  );
+  const [cartOpen, setCartOpen] = useState(() => window.location.pathname.replace(/\/+$/, '') === '/cart');
   const [detailProductId, setDetailProductId] = useState(() => {
     const p = new URLSearchParams(window.location.search).get('product');
     return p || null;
@@ -125,11 +302,17 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   const [viewAllStores, setViewAllStores] = useState(false);
   const storeRailRef = useRef(null);
   const [toast, setToast] = useState('');
+  const [loadingDiscovery, setLoadingDiscovery] = useState(true);
+  const [discoveryError, setDiscoveryError] = useState('');
   const [loadingProducts, setLoadingProducts] = useState(true);
+  const [productsError, setProductsError] = useState('');
 
-  const toggleFavoriteStore = (storeId) => {
+  const showDiscoverySkeleton = useDelayedLoading(loadingDiscovery, stores.length > 0 && categories.length > 0, 120);
+  const showProductsSkeleton = useDelayedLoading(loadingProducts, products.length > 0, 120);
+
+  const toggleFavoriteStore = useCallback((storeId) => {
     setFavoriteStoreIds((prev) => (prev.includes(storeId) ? prev.filter((id) => id !== storeId) : [...prev, storeId]));
-  };
+  }, []);
 
   const scrollStoresRight = () => {
     if (storeRailRef.current) {
@@ -137,7 +320,31 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     }
   };
 
-  const navigateTab = (nextTab) => {
+  const openAuthPage = useCallback((mode = 'login', redirectAction = null) => {
+    setMobileMenuOpen(false);
+    setCategoryMenuOpen(false);
+    setNotifOpen(false);
+    if (redirectAction) {
+      pendingRedirectRef.current = redirectAction;
+    }
+    const normalized = mode === 'register' ? 'register' : 'login';
+    setAuthMode(normalized);
+    const targetUrl = normalized === 'register' ? '/signup' : '/login';
+    if (window.location.pathname !== targetUrl) {
+      window.history.pushState({}, '', targetUrl);
+    }
+    setAuthOpen(true);
+  }, []);
+
+  const closeAuthPage = useCallback(() => {
+    setAuthOpen(false);
+    const clean = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (AUTH_ROUTE_PATHS.includes(clean)) {
+      window.history.replaceState({}, '', '/');
+    }
+  }, []);
+
+  const navigateTab = useCallback((nextTab) => {
     setTab(nextTab);
     setMobileMenuOpen(false);
     setCategoryMenuOpen(false);
@@ -154,12 +361,19 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
       window.history.pushState({}, '', nextPath);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  }, []);
 
   useEffect(() => {
     const onPopState = () => {
-      setTab(getCustomerTabFromPath(window.location.pathname));
-      setCartOpen(window.location.pathname === '/cart');
+      const clean = window.location.pathname.replace(/\/+$/, '') || '/';
+      setTab(getCustomerTabFromPath(clean));
+      setCartOpen(clean === '/cart');
+      if (AUTH_ROUTE_PATHS.includes(clean)) {
+        setAuthMode(clean === '/signup' || clean === '/register' ? 'register' : 'login');
+        setAuthOpen(true);
+      } else {
+        setAuthOpen(false);
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -235,6 +449,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     const token = localStorage.getItem('waynemart_customer_token');
     const refresh = localStorage.getItem('waynemart_customer_refresh');
     if (token || refresh) {
+      setCheckingSession(true);
       try {
         const meRes = await api.get('/auth/me');
         const u = meRes.data.data.user;
@@ -250,7 +465,11 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
       } catch {
         localStorage.removeItem('waynemart_customer_token');
         localStorage.removeItem('waynemart_customer_refresh');
+      } finally {
+        setCheckingSession(false);
       }
+    } else {
+      setCheckingSession(false);
     }
   };
 
@@ -267,38 +486,83 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     }
   };
 
-  const fetchDiscovery = async () => {
+  const fetchDiscovery = async (forceRefresh = false) => {
     const hasCoords = coords.lat !== null && coords.lng !== null;
     const nearbyUrl = hasCoords
       ? `/quick-commerce/stores/nearby?lat=${coords.lat}&lng=${coords.lng}`
       : '/quick-commerce/stores/nearby';
-    const [catRes, storeRes] = await Promise.all([
-      api.get('/quick-commerce/categories'),
-      api.get(nearbyUrl),
-    ]);
-    setCategories(catRes.data.data || []);
-    setStores(storeRes.data.data || []);
+    const discoveryKey = `discovery:${hasCoords ? `${coords.lat},${coords.lng}` : 'all'}`;
+    const cached = !forceRefresh ? getInstantCache(discoveryKey, 90000) : null;
+    if (cached) {
+      setCategories(cached.categories || []);
+      setStores(cached.stores || []);
+      setLoadingDiscovery(false);
+      setDiscoveryError('');
+    } else {
+      setLoadingDiscovery(true);
+      setDiscoveryError('');
+    }
+    try {
+      const payload = await dedupedFetch(discoveryKey, async () => {
+        const [catRes, storeRes] = await Promise.all([api.get('/quick-commerce/categories'), api.get(nearbyUrl)]);
+        return {
+          categories: catRes.data.data || [],
+          stores: storeRes.data.data || [],
+        };
+      });
+      setCategories(payload.categories);
+      setStores(payload.stores);
+      setDiscoveryError('');
+    } catch (err) {
+      if (!cached) {
+        setDiscoveryError(err?.response?.data?.message || 'Unable to load nearby stores and aisles right now.');
+      }
+    } finally {
+      setLoadingDiscovery(false);
+    }
   };
 
-  const fetchProducts = async () => {
-    setLoadingProducts(true);
-    try {
-      const params = new URLSearchParams();
-      if (selectedStoreId) params.set('storeId', selectedStoreId);
-      if (activeCategory !== 'ALL') params.set('category', activeCategory);
-      if (searchQuery.trim()) params.set('search', searchQuery.trim());
-      if (inStockOnly) params.set('inStockOnly', 'true');
-      if (minPrice.trim()) params.set('minPrice', minPrice.trim());
-      if (maxPrice.trim()) params.set('maxPrice', maxPrice.trim());
-      if (conditionFilter !== 'ALL') params.set('condition', conditionFilter);
-      params.set('sort', sortBy);
-      params.set('page', String(page));
-      params.set('limit', '12');
+  const fetchProducts = async (forceRefresh = false) => {
+    const params = new URLSearchParams();
+    if (selectedStoreId) params.set('storeId', selectedStoreId);
+    if (activeCategory !== 'ALL') params.set('category', activeCategory);
+    if (searchQuery.trim()) params.set('search', searchQuery.trim());
+    if (inStockOnly) params.set('inStockOnly', 'true');
+    if (minPrice.trim()) params.set('minPrice', minPrice.trim());
+    if (maxPrice.trim()) params.set('maxPrice', maxPrice.trim());
+    if (conditionFilter !== 'ALL') params.set('condition', conditionFilter);
+    params.set('sort', sortBy);
+    params.set('page', String(page));
+    params.set('limit', '12');
 
-      const res = await api.get(`/quick-commerce/products?${params.toString()}`);
-      setProducts(res.data.data || []);
-      setTotalPages(res.data.meta?.totalPages || 1);
-      setTotalCatalogCount(res.data.meta?.total ?? (res.data.data?.length || 0));
+    const queryStr = params.toString();
+    const cacheKey = `catalog:${queryStr}`;
+    const cached = !forceRefresh ? getInstantCache(cacheKey, 45000) : null;
+    if (cached) {
+      setProducts(cached.items || []);
+      setTotalPages(cached.totalPages || 1);
+      setTotalCatalogCount(cached.total ?? (cached.items?.length || 0));
+      setProductsError('');
+      setLoadingProducts(false);
+      return;
+    }
+
+    setLoadingProducts(true);
+    setProductsError('');
+    try {
+      const payload = await dedupedFetch(cacheKey, async () => {
+        const res = await api.get(`/quick-commerce/products?${queryStr}`);
+        return {
+          items: res.data.data || [],
+          totalPages: res.data.meta?.totalPages || 1,
+          total: res.data.meta?.total ?? (res.data.data?.length || 0),
+        };
+      });
+      setProducts(payload.items);
+      setTotalPages(payload.totalPages);
+      setTotalCatalogCount(payload.total);
+    } catch (err) {
+      setProductsError(err?.response?.data?.message || 'Unable to load products. Please check your connection and retry.');
     } finally {
       setLoadingProducts(false);
     }
@@ -319,9 +583,38 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   }, [selectedStoreId, activeCategory, searchQuery, sortBy, inStockOnly, minPrice, maxPrice, conditionFilter]);
 
   useEffect(() => {
-    const timer = setTimeout(fetchProducts, 180);
+    if (isInitialCatalogMount.current) {
+      isInitialCatalogMount.current = false;
+      fetchProducts();
+      return;
+    }
+    const timer = setTimeout(fetchProducts, 150);
     return () => clearTimeout(timer);
   }, [selectedStoreId, activeCategory, searchQuery, sortBy, inStockOnly, minPrice, maxPrice, conditionFilter, page]);
+
+  useEffect(() => {
+    if (!checkingSession && !user && PROTECTED_TABS.includes(tab)) {
+      const requestedTab = tab;
+      setTab('shop');
+      openAuthPage('login', { type: 'tab', tab: requestedTab });
+    }
+  }, [checkingSession, user, tab, openAuthPage]);
+
+  const userRef = useRef(user);
+  userRef.current = user;
+  const productsRef = useRef(products);
+  productsRef.current = products;
+  const wishlistProductsRef = useRef(wishlistProducts);
+  wishlistProductsRef.current = wishlistProducts;
+  const actionLockRef = useRef({});
+
+  const handleSelectStore = useCallback((storeId, isActive) => {
+    setSelectedStoreId(isActive ? '' : storeId);
+  }, []);
+
+  const handleOpenDetail = useCallback((productId) => {
+    setDetailProductId(productId);
+  }, []);
 
   const detectGpsLocation = () => {
     if (!navigator.geolocation) {
@@ -344,112 +637,145 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     );
   };
 
-  const handleAddToCart = async (productId, variantLabel = '', productSnapshot) => {
-    if (!user) {
-      setAuthOpen(true);
-      return;
-    }
-    const lockKey = `cart:${productId}`;
-    if (pendingActionMap[lockKey]) return;
-    setPendingActionMap((prev) => ({ ...prev, [lockKey]: true }));
-    try {
-      const res = await api.post('/cart/items', { productId, quantity: 1, variantLabel });
-      const updatedCart = res.data.data;
-      setCart(updatedCart);
-      setJustAddedMap((p) => ({ ...p, [productId]: true }));
-      setTimeout(() => setJustAddedMap((p) => ({ ...p, [productId]: false })), 1100);
-
-      const matched =
-        productSnapshot ||
-        products.find((item) => item._id === productId) ||
-        wishlistProducts.find((item) => item._id === productId) ||
-        updatedCart.storeBuckets?.flatMap((b) => b.items).find((i) => i.product?._id === productId)?.product;
-      if (matched) {
-        setActionPopup({
-          type: 'CART',
-          product: matched,
-          quantity: 1,
-          totalCount: updatedCart.totalItemsCount || 1,
-        });
+  const handleAddToCart = useCallback(
+    async (productId, variantLabel = '', productSnapshot) => {
+      if (!userRef.current) {
+        openAuthPage('login', { type: 'cartAdd', productId, variantLabel, snapshot: productSnapshot });
+        return;
       }
-    } catch (err) {
-      const msg = err?.response?.data?.message || 'Could not add item';
-      showToast(msg);
-    } finally {
-      setPendingActionMap((prev) => ({ ...prev, [lockKey]: false }));
-    }
-  };
+      const lockKey = `cart:${productId}`;
+      if (actionLockRef.current[lockKey]) return;
+      actionLockRef.current[lockKey] = true;
+      setPendingActionMap((prev) => ({ ...prev, [lockKey]: true }));
+      try {
+        const res = await api.post('/cart/items', { productId, quantity: 1, variantLabel });
+        const updatedCart = res.data.data;
+        setCart(updatedCart);
+        setJustAddedMap((p) => ({ ...p, [productId]: true }));
+        setTimeout(() => setJustAddedMap((p) => ({ ...p, [productId]: false })), 1100);
 
-  const handleBuyNow = async (product, variantLabel = '') => {
-    if (!user) {
-      setAuthOpen(true);
-      return;
-    }
-    const lockKey = `cart:${product._id}`;
-    if (pendingActionMap[lockKey]) return;
-    setPendingActionMap((prev) => ({ ...prev, [lockKey]: true }));
-    try {
-      const res = await api.post('/cart/items', { productId: product._id, quantity: 1, variantLabel });
-      setCart(res.data.data);
-      setDetailProductId(null);
-      setActionPopup(null);
-      setCartOpen(true);
-    } catch (err) {
-      const msg = err?.response?.data?.message || 'Could not process express buy';
-      showToast(msg);
-    } finally {
-      setPendingActionMap((prev) => ({ ...prev, [lockKey]: false }));
-    }
-  };
-
-  const handleToggleWishlist = async (productId, productSnapshot) => {
-    if (!user) {
-      setAuthOpen(true);
-      return;
-    }
-    const lockKey = `wish:${productId}`;
-    if (pendingActionMap[lockKey]) return;
-    setPendingActionMap((prev) => ({ ...prev, [lockKey]: true }));
-    const wasWished = user.wishlist?.includes(productId) || false;
-    try {
-      const res = await api.post(`/customer/wishlist/${productId}`);
-      const nextIds = res.data.data.wishlistIds || [];
-      setUser((prev) => (prev ? { ...prev, wishlist: nextIds } : prev));
-      fetchWishlistProducts();
-
-      if (wasWished) {
-        showToast('Removed from Wishlist');
-      } else {
-        let matched =
+        const matched =
           productSnapshot ||
-          products.find((item) => item._id === productId) ||
-          wishlistProducts.find((item) => item._id === productId);
-        if (!matched) {
-          try {
-            const pRes = await api.get(`/quick-commerce/products/${productId}`);
-            matched = pRes.data?.data?.product;
-          } catch {
-            matched = undefined;
-          }
-        }
+          productsRef.current.find((item) => item._id === productId) ||
+          wishlistProductsRef.current.find((item) => item._id === productId) ||
+          updatedCart.storeBuckets?.flatMap((b) => b.items).find((i) => i.product?._id === productId)?.product;
         if (matched) {
           setActionPopup({
-            type: 'WISHLIST',
+            type: 'CART',
             product: matched,
             quantity: 1,
-            totalCount: nextIds.length,
+            totalCount: updatedCart.totalItemsCount || 1,
           });
-        } else {
-          showToast('Added to Your Wishlist!');
         }
+      } catch (err) {
+        const msg = err?.response?.data?.message || 'Could not add item';
+        showToast(msg);
+      } finally {
+        actionLockRef.current[lockKey] = false;
+        setPendingActionMap((prev) => ({ ...prev, [lockKey]: false }));
       }
-    } catch (err) {
-      const msg = err?.response?.data?.message || 'Could not update wishlist';
-      showToast(msg);
-    } finally {
-      setPendingActionMap((prev) => ({ ...prev, [lockKey]: false }));
+    },
+    [openAuthPage]
+  );
+
+  const handleBuyNow = useCallback(
+    async (product, variantLabel = '') => {
+      if (!userRef.current) {
+        openAuthPage('login', { type: 'buyNow', product, variantLabel });
+        return;
+      }
+      const lockKey = `cart:${product._id}`;
+      if (actionLockRef.current[lockKey]) return;
+      actionLockRef.current[lockKey] = true;
+      setPendingActionMap((prev) => ({ ...prev, [lockKey]: true }));
+      try {
+        const res = await api.post('/cart/items', { productId: product._id, quantity: 1, variantLabel });
+        setCart(res.data.data);
+        setDetailProductId(null);
+        setActionPopup(null);
+        setCartOpen(true);
+      } catch (err) {
+        const msg = err?.response?.data?.message || 'Could not process express buy';
+        showToast(msg);
+      } finally {
+        actionLockRef.current[lockKey] = false;
+        setPendingActionMap((prev) => ({ ...prev, [lockKey]: false }));
+      }
+    },
+    [openAuthPage]
+  );
+
+  const handleToggleWishlist = useCallback(
+    async (productId, productSnapshot) => {
+      const currentUser = userRef.current;
+      if (!currentUser) {
+        openAuthPage('login', { type: 'wishlist', productId, snapshot: productSnapshot });
+        return;
+      }
+      const lockKey = `wish:${productId}`;
+      if (actionLockRef.current[lockKey]) return;
+      actionLockRef.current[lockKey] = true;
+      setPendingActionMap((prev) => ({ ...prev, [lockKey]: true }));
+      const wasWished = currentUser.wishlist?.includes(productId) || false;
+      try {
+        const res = await api.post(`/customer/wishlist/${productId}`);
+        const nextIds = res.data.data.wishlistIds || [];
+        setUser((prev) => (prev ? { ...prev, wishlist: nextIds } : prev));
+        fetchWishlistProducts();
+
+        if (wasWished) {
+          showToast('Removed from Wishlist');
+        } else {
+          let matched =
+            productSnapshot ||
+            productsRef.current.find((item) => item._id === productId) ||
+            wishlistProductsRef.current.find((item) => item._id === productId);
+          if (!matched) {
+            try {
+              const pRes = await api.get(`/quick-commerce/products/${productId}`);
+              matched = pRes.data?.data?.product;
+            } catch {
+              matched = undefined;
+            }
+          }
+          if (matched) {
+            setActionPopup({
+              type: 'WISHLIST',
+              product: matched,
+              quantity: 1,
+              totalCount: nextIds.length,
+            });
+          } else {
+            showToast('Added to Your Wishlist!');
+          }
+        }
+      } catch (err) {
+        const msg = err?.response?.data?.message || 'Could not update wishlist';
+        showToast(msg);
+      } finally {
+        actionLockRef.current[lockKey] = false;
+        setPendingActionMap((prev) => ({ ...prev, [lockKey]: false }));
+      }
+    },
+    [openAuthPage]
+  );
+
+  useEffect(() => {
+    if (!user || !pendingRedirectRef.current) return;
+    const pending = pendingRedirectRef.current;
+    pendingRedirectRef.current = null;
+    if (pending.type === 'tab') {
+      navigateTab(pending.tab);
+    } else if (pending.type === 'cart') {
+      setCartOpen(true);
+    } else if (pending.type === 'cartAdd') {
+      handleAddToCart(pending.productId, pending.variantLabel, pending.snapshot);
+    } else if (pending.type === 'buyNow') {
+      handleBuyNow(pending.product, pending.variantLabel);
+    } else if (pending.type === 'wishlist') {
+      handleToggleWishlist(pending.productId, pending.snapshot);
     }
-  };
+  }, [user, navigateTab, handleAddToCart, handleBuyNow, handleToggleWishlist]);
 
   const handleMarkNotifRead = async (id) => {
     try {
@@ -543,12 +869,12 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
               {[
                 { id: 'shop', title: 'Storefront', sub: `${stores.length} Nearby Hubs` },
                 { id: 'orders', title: 'Track Orders', sub: 'Live Order GPS' },
-                { id: 'account', title: 'Club & Wallet', sub: user ? `₹${user.walletBalance}` : 'Sign In' },
+                { id: 'account', title: 'Club & Wallet', sub: user ? `₹${user.walletBalance}` : 'Member Hub' },
               ].map((item) => (
                 <button
                   key={item.id}
                   onClick={() => {
-                    if (item.id !== 'shop' && !user) setAuthOpen(true);
+                    if (item.id !== 'shop' && !user) openAuthPage('login', { type: 'tab', tab: item.id });
                     else navigateTab(item.id);
                   }}
                   className={`text-left transition-opacity cursor-pointer ${tab === item.id ? 'opacity-100' : 'opacity-75 hover:opacity-100'}`}
@@ -636,7 +962,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
 
             <div className="flex items-center gap-2 xl:gap-2.5 shrink-0 whitespace-nowrap">
               <button
-                onClick={() => (user ? navigateTab('account') : setAuthOpen(true))}
+                onClick={() => (user ? navigateTab('account') : openAuthPage('login', { type: 'tab', tab: 'account' }))}
                 className="hidden lg:flex flex-col items-center justify-center opacity-90 hover:opacity-100 cursor-pointer px-1"
                 title="Account"
               >
@@ -645,7 +971,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
               </button>
 
               <button
-                onClick={() => (user ? navigateTab('wishlist') : setAuthOpen(true))}
+                onClick={() => (user ? navigateTab('wishlist') : openAuthPage('login', { type: 'tab', tab: 'wishlist' }))}
                 className="hidden lg:flex flex-col items-center justify-center opacity-90 hover:opacity-100 cursor-pointer px-1 relative"
                 title="Wishlist"
               >
@@ -732,10 +1058,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
               ) : (
                 <div className="flex items-center gap-1.5">
                   <button
-                    onClick={() => {
-                      setAuthRolePreset('CUSTOMER');
-                      setAuthOpen(true);
-                    }}
+                    onClick={() => openAuthPage('login')}
                     className="px-4 py-1.5 rounded-full text-xs font-extrabold cursor-pointer bg-white text-[#1b120e] hover:bg-emerald-300 transition-colors"
                   >
                     Sign In
@@ -783,7 +1106,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                   <button
                     key={t}
                     onClick={() => {
-                      if (t !== 'shop' && !user) setAuthOpen(true);
+                      if (t !== 'shop' && !user) openAuthPage('login', { type: 'tab', tab: t });
                       else navigateTab(t);
                     }}
                     className="px-3 py-2 rounded-2xl text-xs font-bold capitalize border cursor-pointer"
@@ -829,15 +1152,11 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
               )}
               {!user && (
                 <button
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    setAuthRolePreset('CUSTOMER');
-                    setAuthOpen(true);
-                  }}
-                  className="w-full py-2.5 min-h-[44px] rounded-full text-xs font-extrabold text-white cursor-pointer"
-                  style={{ backgroundColor: 'var(--bg-noir)' }}
+                  onClick={() => openAuthPage('register')}
+                  className="w-full py-2.5 min-h-[44px] rounded-full text-xs font-extrabold border cursor-pointer"
+                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                 >
-                  Sign In / Create Account
+                  Create Customer Account
                 </button>
               )}
             </div>
@@ -868,10 +1187,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
           cart={cart}
           onJumpToCatalog={() => document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' })}
           onOpenCart={() => setCartOpen(true)}
-          onOpenAuth={(role) => {
-            setAuthRolePreset(role);
-            setAuthOpen(true);
-          }}
+          onOpenAuth={(mode) => openAuthPage(mode === 'register' ? 'register' : 'login')}
         />
       )}
 
@@ -899,6 +1215,12 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                 Return to WayneMart Storefront
               </button>
             </div>
+          ) : checkingSession && tab === 'orders' ? (
+            <OrdersListSkeleton />
+          ) : checkingSession && tab === 'account' ? (
+            <AccountHubSkeleton />
+          ) : checkingSession && tab === 'wishlist' ? (
+            <ProductGridSkeleton count={8} />
           ) : tab === 'wishlist' && user ? (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -934,8 +1256,17 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                     <div key={product._id} className="themed-card rounded-[26px] overflow-hidden flex flex-col justify-between">
                       <div className="relative cursor-pointer" onClick={() => setDetailProductId(product._id)}>
                         <img
-                          src={resolveMediaUrl(product.images?.[0]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80'}
+                          src={optimizeImageUrl(
+                            resolveMediaUrl(product.images?.[0]) ||
+                              'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80',
+                            480,
+                            75
+                          )}
                           alt={product.name}
+                          width={320}
+                          height={160}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-40 object-cover"
                         />
                         <button
@@ -971,24 +1302,28 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
               )}
             </div>
           ) : tab === 'orders' && user ? (
-            <OrdersView onRefreshCart={fetchCart} onOpenCart={() => setCartOpen(true)} />
+            <Suspense fallback={<OrdersListSkeleton />}>
+              <OrdersView onRefreshCart={fetchCart} onOpenCart={() => setCartOpen(true)} />
+            </Suspense>
           ) : tab === 'account' && user ? (
-            <AccountHubView
-              user={user}
-              onUserUpdated={syncUserAndAddressState}
-              selectedAddress={selectedAddress}
-              onSelectAddress={(addr) => {
-                setSelectedAddress(addr);
-                const hasGeo = Array.isArray(addr?.location?.coordinates) && addr.location.coordinates.length === 2;
-                setCoords({
-                  lat: hasGeo ? addr.location.coordinates[1] : null,
-                  lng: hasGeo ? addr.location.coordinates[0] : null,
-                  label: `${addr.line1}, ${addr.city}`,
-                });
-              }}
-              onAddToCart={(pid) => handleAddToCart(pid)}
-              onToggleWishlist={(pid) => handleToggleWishlist(pid)}
-            />
+            <Suspense fallback={<AccountHubSkeleton />}>
+              <AccountHubView
+                user={user}
+                onUserUpdated={syncUserAndAddressState}
+                selectedAddress={selectedAddress}
+                onSelectAddress={(addr) => {
+                  setSelectedAddress(addr);
+                  const hasGeo = Array.isArray(addr?.location?.coordinates) && addr.location.coordinates.length === 2;
+                  setCoords({
+                    lat: hasGeo ? addr.location.coordinates[1] : null,
+                    lng: hasGeo ? addr.location.coordinates[0] : null,
+                    label: `${addr.line1}, ${addr.city}`,
+                  });
+                }}
+                onAddToCart={(pid) => handleAddToCart(pid)}
+                onToggleWishlist={(pid) => handleToggleWishlist(pid)}
+              />
+            </Suspense>
           ) : (
             <>
               <ShopifyHeroSection
@@ -1023,139 +1358,104 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                     </div>
                   </div>
 
-                  <div className="relative">
-                    <div
-                      ref={storeRailRef}
-                      className={
-                        viewAllStores
-                          ? 'grid sm:grid-cols-2 lg:grid-cols-3 gap-4'
-                          : 'flex gap-4 overflow-x-auto pb-1 pr-6 scrollbar-none snap-x'
-                      }
-                    >
-                      {stores.map((st, idx) => {
-                        const active = selectedStoreId === st._id;
-                        const fav = favoriteStoreIds.includes(st._id);
-                        const coverSrc =
-                          resolveMediaUrl(st.bannerImage) ||
-                          STORE_BANNER_FALLBACKS[idx % STORE_BANNER_FALLBACKS.length];
-                        return (
-                          <motion.div
-                            key={st._id}
-                            initial={{ opacity: 0, y: 10 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            transition={{ delay: idx * 0.05 }}
-                            onClick={() => setSelectedStoreId(active ? '' : st._id)}
-                            className={`rounded-[18px] overflow-hidden border transition-all cursor-pointer shrink-0 snap-start ${
-                              viewAllStores ? 'w-full' : 'w-[228px] sm:w-[275px]'
-                            }`}
-                            style={{
-                              backgroundColor: 'var(--bg-elevated)',
-                              borderColor: active ? 'var(--bg-accent)' : 'var(--border-subtle)',
-                              boxShadow: active ? '0 0 0 2px var(--bg-accent)' : undefined,
-                            }}
-                          >
-                            <div className="relative h-24 w-full overflow-hidden">
-                              <img
-                                src={coverSrc}
-                                alt={st.name}
-                                className="w-full h-full object-cover hover:scale-105 transition-transform duration-500"
-                              />
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleFavoriteStore(st._id);
-                                }}
-                                aria-label="Favorite store"
-                                className="absolute top-2 right-2 w-7 h-7 rounded-full bg-white/85 backdrop-blur flex items-center justify-center shadow-sm cursor-pointer"
-                              >
-                                <Heart
-                                  className="w-3.5 h-3.5"
-                                  fill={fav ? '#ef4444' : 'none'}
-                                  stroke={fav ? '#ef4444' : '#374151'}
-                                />
-                              </button>
-                            </div>
-
-                            <div className="p-3 flex items-start gap-2.5">
-                              <span
-                                className="px-2 py-0.5 rounded-lg text-[11px] font-extrabold text-white shrink-0 mt-0.5"
-                                style={{ backgroundColor: '#16a34a' }}
-                              >
-                                {st.etaMinutes || st.deliveryTimeMinutes || 10}m
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <h3 className="font-bold text-sm leading-snug line-clamp-2">{st.name}</h3>
-                                <p className="text-[11px] opacity-70 mt-0.5 truncate">
-                                  {st.distanceKm ?? 1.2} km • Min ₹{st.minOrderValue ?? 99}
-                                </p>
-                              </div>
-                            </div>
-                          </motion.div>
-                        );
-                      })}
-                    </div>
-
-                    {!viewAllStores && stores.length > 2 && (
-                      <button
-                        type="button"
-                        onClick={scrollStoresRight}
-                        aria-label="Scroll more stores"
-                        className="hidden sm:flex absolute right-0 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white text-black shadow-lg border items-center justify-center cursor-pointer hover:scale-105 transition-transform"
-                        style={{ borderColor: 'var(--border-subtle)' }}
+                  {discoveryError && stores.length === 0 ? (
+                    <ApiErrorBanner message={discoveryError} onRetry={() => fetchDiscovery(true)} compact />
+                  ) : showDiscoverySkeleton ? (
+                    <StoreStripSkeleton count={4} />
+                  ) : (
+                    <div className="relative">
+                      <div
+                        ref={storeRailRef}
+                        className={
+                          viewAllStores
+                            ? 'grid sm:grid-cols-2 lg:grid-cols-3 gap-4'
+                            : 'flex gap-4 overflow-x-auto pb-1 pr-6 scrollbar-none snap-x'
+                        }
                       >
-                        <ChevronRight className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
+                        {stores.map((st, idx) => {
+                          const coverSrc =
+                            resolveMediaUrl(st.bannerImage) ||
+                            STORE_BANNER_FALLBACKS[idx % STORE_BANNER_FALLBACKS.length];
+                          return (
+                            <StoreCard
+                              key={st._id}
+                              store={st}
+                              active={selectedStoreId === st._id}
+                              fav={favoriteStoreIds.includes(st._id)}
+                              coverSrc={coverSrc}
+                              viewAllStores={viewAllStores}
+                              onToggleSelect={handleSelectStore}
+                              onToggleFav={toggleFavoriteStore}
+                            />
+                          );
+                        })}
+                      </div>
+
+                      {!viewAllStores && stores.length > 2 && (
+                        <button
+                          type="button"
+                          onClick={scrollStoresRight}
+                          aria-label="Scroll more stores"
+                          className="hidden sm:flex absolute right-0 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white text-black shadow-lg border items-center justify-center cursor-pointer hover:scale-105 transition-transform"
+                          style={{ borderColor: 'var(--border-subtle)' }}
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </section>
 
               <section className="space-y-4">
                 <div className="themed-card rounded-[28px] px-4 sm:px-6 py-4">
-                  <div className="flex items-start justify-between gap-4 overflow-x-auto pb-1 scrollbar-none">
-                    {categories.map((cat) => {
-                      const vis = CATEGORY_VISUAL_MAP[cat.id] || { bg: '#F2ECE1', fg: '#2B1810', Icon: ShoppingBag };
-                      const IconComp = vis.Icon;
-                      const isActive = activeCategory === cat.id;
-                      return (
-                        <button
-                          key={cat.id}
-                          onClick={() => setActiveCategory(isActive ? 'ALL' : cat.id)}
-                          className="group flex flex-col items-center gap-2 min-w-[78px] sm:min-w-[92px] text-center cursor-pointer shrink-0"
-                        >
-                          <div
-                            className={`w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center transition-all group-hover:scale-105 ${
-                              isActive ? 'ring-2 ring-offset-2 ring-black' : ''
-                            }`}
-                            style={{ backgroundColor: vis.bg }}
+                  {showDiscoverySkeleton ? (
+                    <CategoryStripSkeleton count={8} />
+                  ) : (
+                    <div className="flex items-start justify-between gap-4 overflow-x-auto pb-1 scrollbar-none">
+                      {categories.map((cat) => {
+                        const vis = CATEGORY_VISUAL_MAP[cat.id] || { bg: '#F2ECE1', fg: '#2B1810', Icon: ShoppingBag };
+                        const IconComp = vis.Icon;
+                        const isActive = activeCategory === cat.id;
+                        return (
+                          <button
+                            key={cat.id}
+                            onClick={() => setActiveCategory(isActive ? 'ALL' : cat.id)}
+                            className="group flex flex-col items-center gap-2 min-w-[78px] sm:min-w-[92px] text-center cursor-pointer shrink-0"
                           >
-                            <IconComp className="w-6 h-6 sm:w-7 sm:h-7" style={{ color: vis.fg }} />
-                          </div>
-                          <span className={`text-[11px] sm:text-xs leading-tight font-semibold ${isActive ? 'font-extrabold underline' : ''}`}>
-                            {cat.name}
-                          </span>
-                        </button>
-                      );
-                    })}
+                            <div
+                              className={`w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center transition-transform group-hover:scale-105 ${
+                                isActive ? 'ring-2 ring-offset-2 ring-black' : ''
+                              }`}
+                              style={{ backgroundColor: vis.bg }}
+                            >
+                              <IconComp className="w-6 h-6 sm:w-7 sm:h-7" style={{ color: vis.fg }} />
+                            </div>
+                            <span className={`text-[11px] sm:text-xs leading-tight font-semibold ${isActive ? 'font-extrabold underline' : ''}`}>
+                              {cat.name}
+                            </span>
+                          </button>
+                        );
+                      })}
 
-                    <button
-                      onClick={() => setActiveCategory('ALL')}
-                      className="group flex flex-col items-center gap-2 min-w-[78px] sm:min-w-[92px] text-center cursor-pointer shrink-0"
-                    >
-                      <div
-                        className={`w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center transition-all group-hover:scale-105 ${
-                          activeCategory === 'ALL' ? 'ring-2 ring-offset-2 ring-black' : ''
-                        }`}
-                        style={{ backgroundColor: '#F2ECE1' }}
+                      <button
+                        onClick={() => setActiveCategory('ALL')}
+                        className="group flex flex-col items-center gap-2 min-w-[78px] sm:min-w-[92px] text-center cursor-pointer shrink-0"
                       >
-                        <MoreHorizontal className="w-6 h-6 text-black" />
-                      </div>
-                      <span className={`text-[11px] sm:text-xs leading-tight font-semibold ${activeCategory === 'ALL' ? 'font-extrabold underline' : ''}`}>
-                        More
-                      </span>
-                    </button>
-                  </div>
+                        <div
+                          className={`w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center transition-transform group-hover:scale-105 ${
+                            activeCategory === 'ALL' ? 'ring-2 ring-offset-2 ring-black' : ''
+                          }`}
+                          style={{ backgroundColor: '#F2ECE1' }}
+                        >
+                          <MoreHorizontal className="w-6 h-6 text-black" />
+                        </div>
+                        <span className={`text-[11px] sm:text-xs leading-tight font-semibold ${activeCategory === 'ALL' ? 'font-extrabold underline' : ''}`}>
+                          More
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="md:hidden flex items-center justify-between gap-2">
@@ -1271,13 +1571,11 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                   <span className="text-xs font-semibold opacity-70">{totalCatalogCount} item(s)</span>
                 </div>
 
-                {loadingProducts ? (
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-                    {[1, 2, 3, 4].map((i) => (
-                      <div key={i} className="themed-card rounded-[24px] sm:rounded-[26px] h-72 animate-pulse" />
-                    ))}
-                  </div>
-                ) : products.length === 0 ? (
+                {productsError ? (
+                  <ApiErrorBanner message={productsError} onRetry={() => fetchProducts(true)} />
+                ) : showProductsSkeleton ? (
+                  <ProductGridSkeleton count={8} />
+                ) : products.length === 0 && !loadingProducts ? (
                   <div className="themed-card rounded-[28px] p-12 text-center">
                     <Package className="w-10 h-10 mx-auto mb-2 opacity-40" />
                     <p className="font-bold">No matching products found</p>
@@ -1285,105 +1583,19 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-                    {products.map((product, index) => {
-                      const wished = user?.wishlist?.includes(product._id) || false;
-                      const added = justAddedMap[product._id];
-                      return (
-                        <motion.div
-                          key={product._id}
-                          initial={{ opacity: 0, y: 16 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ delay: Math.min(index * 0.03, 0.3) }}
-                          whileHover={{ y: -4 }}
-                          className="themed-card rounded-[24px] sm:rounded-[28px] overflow-hidden flex flex-col justify-between group min-w-0"
-                        >
-                          <div className="relative cursor-pointer" onClick={() => setDetailProductId(product._id)}>
-                            <img
-                              src={
-                                resolveMediaUrl(product.images?.[0]) ||
-                                'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80'
-                              }
-                              alt={product.name}
-                              className="w-full h-36 sm:h-44 object-cover group-hover:scale-105 transition-transform duration-500"
-                            />
-                            <div className="absolute inset-x-2.5 top-2.5 flex items-center justify-between">
-                              {product.discountPercent > 0 ? (
-                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-black/75 text-white backdrop-blur">
-                                  {product.discountPercent}% OFF
-                                </span>
-                              ) : (
-                                <span />
-                              )}
-                              <button
-                                disabled={pendingActionMap[`wish:${product._id}`]}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleToggleWishlist(product._id, product);
-                                }}
-                                className="w-8 h-8 rounded-full bg-black/45 backdrop-blur flex items-center justify-center text-white cursor-pointer disabled:opacity-50"
-                              >
-                                <Heart className="w-3.5 h-3.5" fill={wished ? '#ef4444' : 'none'} stroke={wished ? '#ef4444' : '#ffffff'} />
-                              </button>
-                            </div>
-                            <span
-                              className="absolute left-2.5 bottom-2.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white"
-                              style={{ backgroundColor: product.availableStock > 0 ? 'var(--botanical)' : '#b91c1c' }}
-                            >
-                              {product.availableStock > 0
-                                ? product.availableStock <= product.minStockAlert
-                                  ? `Only ${product.availableStock} left`
-                                  : 'In Stock'
-                                : 'Out of Stock'}
-                            </span>
-                          </div>
-
-                          <div className="p-3 sm:p-4 flex-1 flex flex-col justify-between min-w-0">
-                            <div onClick={() => setDetailProductId(product._id)} className="cursor-pointer min-w-0">
-                              <div className="text-[10px] font-bold uppercase tracking-wider opacity-60 truncate">
-                                {product.store?.name || product.brand}
-                              </div>
-                              <h3 className="font-bold text-xs sm:text-sm mt-0.5 line-clamp-2 leading-snug">{product.name}</h3>
-                              <p className="text-[11px] opacity-70 mt-1">{product.unitLabel}</p>
-                            </div>
-
-                            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mt-3 pt-2.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                              <div className="whitespace-nowrap">
-                                <span className="font-extrabold text-sm sm:text-base">₹{product.sellingPrice}</span>
-                                {product.mrp > product.sellingPrice && (
-                                  <span className="text-[11px] line-through opacity-50 ml-1.5">₹{product.mrp}</span>
-                                )}
-                              </div>
-
-                              <motion.button
-                                whileTap={{ scale: 0.94 }}
-                                disabled={product.availableStock <= 0 || pendingActionMap[`cart:${product._id}`]}
-                                onClick={() => handleAddToCart(product._id, '', product)}
-                                className="w-full sm:w-auto px-3 sm:px-3.5 py-2 rounded-full text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5 shadow-md cursor-pointer disabled:opacity-40 whitespace-nowrap"
-                                style={{ backgroundColor: added ? 'var(--botanical)' : 'var(--bg-noir)' }}
-                                title="Add to cart"
-                              >
-                                {pendingActionMap[`cart:${product._id}`] ? (
-                                  <>
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                    <span>Adding...</span>
-                                  </>
-                                ) : added ? (
-                                  <>
-                                    <Check className="w-3.5 h-3.5" />
-                                    <span>Added</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <ShoppingCart className="w-3.5 h-3.5" />
-                                    <span>{product.availableStock <= 0 ? 'Out' : 'Add to Cart'}</span>
-                                  </>
-                                )}
-                              </motion.button>
-                            </div>
-                          </div>
-                        </motion.div>
-                      );
-                    })}
+                    {products.map((product) => (
+                      <ProductCard
+                        key={product._id}
+                        product={product}
+                        wished={user?.wishlist?.includes(product._id) || false}
+                        added={Boolean(justAddedMap[product._id])}
+                        wishPending={Boolean(pendingActionMap[`wish:${product._id}`])}
+                        cartPending={Boolean(pendingActionMap[`cart:${product._id}`])}
+                        onOpenDetail={handleOpenDetail}
+                        onToggleWishlist={handleToggleWishlist}
+                        onAddToCart={handleAddToCart}
+                      />
+                    ))}
                   </div>
                 )}
 
@@ -1412,26 +1624,31 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                 )}
               </section>
 
-              <ShopifyLowerSections
-                onSwitchPortal={(target) => onSwitchPortal(target, undefined, showToast)}
-                onJumpToCatalog={() => document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' })}
-                onOpenAuth={() => {
-                  setAuthRolePreset('CUSTOMER');
-                  setAuthOpen(true);
-                }}
-              />
+              <div className="cv-auto">
+                <Suspense fallback={<div className="h-48" />}>
+                  <ShopifyLowerSections
+                    onSwitchPortal={(target) => onSwitchPortal(target, undefined, showToast)}
+                    onJumpToCatalog={() => document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' })}
+                    onOpenAuth={() => openAuthPage('login')}
+                  />
+                </Suspense>
+              </div>
             </>
           )}
 
-          <EditorialFooter
-            onSwitchPortal={(target) => onSwitchPortal(target, undefined, showToast)}
-            onSelectCategory={(cat) => {
-              navigateTab('shop');
-              setActiveCategory(cat);
-              setTimeout(() => document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' }), 80);
-            }}
-            onScrollTop={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-          />
+          <div className="cv-auto">
+            <Suspense fallback={<div className="h-40" />}>
+              <EditorialFooter
+                onSwitchPortal={(target) => onSwitchPortal(target, undefined, showToast)}
+                onSelectCategory={(cat) => {
+                  navigateTab('shop');
+                  setActiveCategory(cat);
+                  setTimeout(() => document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' }), 80);
+                }}
+                onScrollTop={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+              />
+            </Suspense>
+          </div>
         </main>
       </div>
 
@@ -1577,72 +1794,91 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
         )}
       </AnimatePresence>
 
-      <AuthModal
-        key={authRolePreset}
-        open={authOpen}
-        initialRole={authRolePreset}
-        onClose={() => setAuthOpen(false)}
-        onSuccess={(u, targetPortal, tokens) => {
-          if (targetPortal !== 'customer') {
-            onSwitchPortal(targetPortal, tokens, showToast);
-            return;
-          }
-          setUser(u);
-          bootstrapSession();
-          fetchCart();
-        }}
-      />
+      {authOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            open={authOpen}
+            initialMode={authMode}
+            onClose={closeAuthPage}
+            onSuccess={(u, targetPortal, tokens) => {
+              if (targetPortal !== 'customer') {
+                onSwitchPortal(targetPortal, tokens, showToast);
+                return;
+              }
+              setUser(u);
+              setCheckingSession(false);
+              closeAuthPage();
+              bootstrapSession();
+              fetchCart();
+            }}
+          />
+        </Suspense>
+      )}
 
-      <ProductDetailModal
-        productId={detailProductId}
-        onClose={() => setDetailProductId(null)}
-        onAddToCart={(pid, variantLabel) => handleAddToCart(pid, variantLabel)}
-        onBuyNow={handleBuyNow}
-        wishlistIds={user?.wishlist || []}
-        onToggleWishlist={(pid) => handleToggleWishlist(pid)}
-      />
+      {Boolean(detailProductId) && (
+        <Suspense fallback={null}>
+          <ProductDetailModal
+            productId={detailProductId}
+            onClose={() => setDetailProductId(null)}
+            onAddToCart={(pid, variantLabel) => handleAddToCart(pid, variantLabel)}
+            onBuyNow={handleBuyNow}
+            wishlistIds={user?.wishlist || []}
+            onToggleWishlist={(pid) => handleToggleWishlist(pid)}
+          />
+        </Suspense>
+      )}
 
-      <ActionFeedbackPopup
-        popup={actionPopup}
-        onClose={() => setActionPopup(null)}
-        onPrimaryAction={() => {
-          if (actionPopup?.type === 'CART') {
-            setCartOpen(true);
-          } else {
-            navigateTab('wishlist');
-          }
-        }}
-      />
+      {Boolean(actionPopup) && (
+        <Suspense fallback={null}>
+          <ActionFeedbackPopup
+            popup={actionPopup}
+            onClose={() => setActionPopup(null)}
+            onPrimaryAction={() => {
+              if (actionPopup?.type === 'CART') {
+                setCartOpen(true);
+              } else {
+                navigateTab('wishlist');
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
-      <CartDrawer
-        open={cartOpen}
-        onClose={() => setCartOpen(false)}
-        cart={cart}
-        user={user}
-        selectedAddress={selectedAddress}
-        detectedCoords={coords}
-        onSelectAddress={(addr) => {
-          setSelectedAddress(addr);
-          if (addr) {
-            const hasGeo = Array.isArray(addr.location?.coordinates) && addr.location.coordinates.length === 2;
-            setCoords({
-              lat: hasGeo ? addr.location.coordinates[1] : null,
-              lng: hasGeo ? addr.location.coordinates[0] : null,
-              label: `${addr.line1}, ${addr.city}`,
-            });
-          }
-        }}
-        onUserUpdated={syncUserAndAddressState}
-        onRefreshCart={fetchCart}
-        onCheckoutComplete={() => {
-          navigateTab('orders');
-          showToast('Order placed & confirmed! Switching to live tracking.');
-        }}
-        onRequireAuth={() => {
-          setAuthRolePreset('CUSTOMER');
-          setAuthOpen(true);
-        }}
-      />
+      {cartOpen && (
+        <Suspense fallback={null}>
+          <CartDrawer
+            open={cartOpen}
+            onClose={() => {
+              setCartOpen(false);
+              if (window.location.pathname.replace(/\/+$/, '') === '/cart') {
+                window.history.replaceState({}, '', '/');
+              }
+            }}
+            cart={cart}
+            user={user}
+            selectedAddress={selectedAddress}
+            detectedCoords={coords}
+            onSelectAddress={(addr) => {
+              setSelectedAddress(addr);
+              if (addr) {
+                const hasGeo = Array.isArray(addr.location?.coordinates) && addr.location.coordinates.length === 2;
+                setCoords({
+                  lat: hasGeo ? addr.location.coordinates[1] : null,
+                  lng: hasGeo ? addr.location.coordinates[0] : null,
+                  label: `${addr.line1}, ${addr.city}`,
+                });
+              }
+            }}
+            onUserUpdated={syncUserAndAddressState}
+            onRefreshCart={fetchCart}
+            onCheckoutComplete={() => {
+              navigateTab('orders');
+              showToast('Order placed & confirmed! Switching to live tracking.');
+            }}
+            onRequireAuth={() => openAuthPage('login', { type: 'cart' })}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

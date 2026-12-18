@@ -90,19 +90,23 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
             className="w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-[32px] shadow-2xl border border-white/15 my-auto"
             style={{ backgroundColor: 'var(--bg-card)' }}
           >
-            {loading ? (
-              <div className="p-16 text-center text-sm opacity-70">Loading product craftsmanship...</div>
+            {showSkeleton || (loading && !product) ? (
+              <ProductDetailSkeleton />
             ) : loadError || !product ? (
-              <div className="p-12 text-center space-y-4">
-                <div className="font-editorial text-2xl font-bold">Listing Unavailable</div>
-                <p className="text-xs opacity-75">{loadError || 'This product is no longer published.'}</p>
-                <button
-                  onClick={onClose}
-                  className="px-5 py-2 rounded-full text-xs font-bold text-white cursor-pointer"
-                  style={{ backgroundColor: 'var(--bg-noir)' }}
-                >
-                  Close
-                </button>
+              <div className="p-8 sm:p-10 space-y-4">
+                <ApiErrorBanner
+                  message={loadError || 'This product is no longer published.'}
+                  onRetry={() => setRetryCount((c) => c + 1)}
+                />
+                <div className="text-center">
+                  <button
+                    onClick={onClose}
+                    className="px-5 py-2 rounded-full text-xs font-bold text-white cursor-pointer"
+                    style={{ backgroundColor: 'var(--bg-noir)' }}
+                  >
+                    Close
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="grid md:grid-cols-2">
@@ -142,8 +146,16 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
                     key={activeImage}
                     initial={{ opacity: 0.6, scale: 0.97 }}
                     animate={{ opacity: 1, scale: 1 }}
-                    src={resolveMediaUrl(product.images?.[activeImage]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=800&q=80'}
+                    src={optimizeImageUrl(
+                      resolveMediaUrl(product.images?.[activeImage]) ||
+                        'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=800&q=80',
+                      760,
+                      78
+                    )}
                     alt={product.name}
+                    width={440}
+                    height={288}
+                    decoding="async"
                     className="w-full h-64 sm:h-72 object-cover rounded-3xl my-4 border border-white/10"
                   />
 
@@ -157,7 +169,7 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
                             activeImage === i ? 'border-white' : 'border-transparent opacity-60'
                           }`}
                         >
-                          <img src={resolveMediaUrl(img)} alt="" className="w-full h-full object-cover" />
+                          <img src={optimizeImageUrl(resolveMediaUrl(img), 140, 70)} alt="" width={48} height={48} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                         </button>
                       ))}
                     </div>

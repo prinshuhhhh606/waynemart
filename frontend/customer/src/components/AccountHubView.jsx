@@ -1,7 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { Wallet, Award, Crown, MapPin, MessageSquare, Trash2, Plus, Heart, Download, Edit3, Star } from 'lucide-react';
 import { api, resolveMediaUrl } from '../lib/api.js';
-import { AddressMapPicker } from './AddressMapPicker.jsx';
+import { optimizeImageUrl } from '../lib/fastCache.js';
+import { AccountHubSkeleton, ApiErrorBanner, SkeletonBox, useDelayedLoading } from './Skeleton.jsx';
+const AddressMapPicker = lazy(() =>
+  import('./AddressMapPicker.jsx').then((m) => ({ default: m.AddressMapPicker }))
+);
 
 const EMPTY_ACCOUNT_ADDRESS = {
   label: 'HOME',
@@ -39,16 +43,27 @@ export function AccountHubView({
   const [addrError, setAddrError] = useState('');
   const [ticketForm, setTicketForm] = useState({ subject: '', category: 'ORDER_ISSUE', description: '' });
   const [msg, setMsg] = useState('');
+  const [loadingHub, setLoadingHub] = useState(true);
+  const [hubError, setHubError] = useState('');
+  const showSkeleton = useDelayedLoading(loadingHub, Boolean(walletData), 120);
 
   const loadHub = async () => {
-    const [wlRes, wishRes, tktRes] = await Promise.all([
-      api.get('/customer/wallet-loyalty'),
-      api.get('/customer/wishlist'),
-      api.get('/support/tickets'),
-    ]);
-    setWalletData(wlRes.data.data);
-    setWishlist(wishRes.data.data || []);
-    setTickets(tktRes.data.data || []);
+    setLoadingHub(true);
+    setHubError('');
+    try {
+      const [wlRes, wishRes, tktRes] = await Promise.all([
+        api.get('/customer/wallet-loyalty'),
+        api.get('/customer/wishlist'),
+        api.get('/support/tickets'),
+      ]);
+      setWalletData(wlRes.data.data);
+      setWishlist(wishRes.data.data || []);
+      setTickets(tktRes.data.data || []);
+    } catch (err) {
+      setHubError(err?.response?.data?.message || 'Unable to load your account & loyalty details.');
+    } finally {
+      setLoadingHub(false);
+    }
   };
 
   useEffect(() => {
@@ -181,6 +196,13 @@ export function AccountHubView({
     a.download = `waynemart-privacy-export-${user.id}.json`;
     a.click();
   };
+
+  if (showSkeleton || (loadingHub && !walletData)) {
+    return <AccountHubSkeleton />;
+  }
+  if (hubError && !walletData) {
+    return <ApiErrorBanner message={hubError} onRetry={loadHub} />;
+  }
 
   return (
     <div className="space-y-6">
@@ -431,25 +453,27 @@ export function AccountHubView({
               </label>
             </div>
 
-            <AddressMapPicker
-              heightClass="h-44"
-              lat={newAddress.lat}
-              lng={newAddress.lng}
-              onChangeCoordinates={(nextLat, nextLng) =>
-                setNewAddress((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))
-              }
-              onReverseGeocoded={(geo) =>
-                setNewAddress((prev) => ({
-                  ...prev,
-                  houseNumber: prev.houseNumber || geo.houseNumber || '',
-                  street: prev.street || geo.street || '',
-                  area: prev.area || geo.area || '',
-                  city: geo.city || prev.city,
-                  state: geo.state || prev.state,
-                  pincode: geo.pincode || prev.pincode,
-                }))
-              }
-            />
+            <Suspense fallback={<SkeletonBox className="h-44 w-full rounded-2xl" />}>
+              <AddressMapPicker
+                heightClass="h-44"
+                lat={newAddress.lat}
+                lng={newAddress.lng}
+                onChangeCoordinates={(nextLat, nextLng) =>
+                  setNewAddress((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))
+                }
+                onReverseGeocoded={(geo) =>
+                  setNewAddress((prev) => ({
+                    ...prev,
+                    houseNumber: prev.houseNumber || geo.houseNumber || '',
+                    street: prev.street || geo.street || '',
+                    area: prev.area || geo.area || '',
+                    city: geo.city || prev.city,
+                    state: geo.state || prev.state,
+                    pincode: geo.pincode || prev.pincode,
+                  }))
+                }
+              />
+            </Suspense>
 
             <div className="flex gap-2">
               {editingAddressId && (
@@ -482,7 +506,15 @@ export function AccountHubView({
               {wishlist.map((p) => (
                 <div key={p._id} className="p-2.5 rounded-2xl flex items-center justify-between gap-2" style={{ backgroundColor: 'var(--bg-elevated)' }}>
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <img src={resolveMediaUrl(p.images?.[0])} alt="" className="w-10 h-10 rounded-xl object-cover shrink-0" />
+                    <img
+                      src={optimizeImageUrl(resolveMediaUrl(p.images?.[0]), 120, 75)}
+                      alt={p.name || ''}
+                      width={40}
+                      height={40}
+                      loading="lazy"
+                      decoding="async"
+                      className="w-10 h-10 rounded-xl object-cover shrink-0"
+                    />
                     <div className="min-w-0">
                       <div className="text-xs font-bold truncate">{p.name}</div>
                       <div className="text-[11px] opacity-70 truncate">₹{p.sellingPrice} • {p.store?.name}</div>

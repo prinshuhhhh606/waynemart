@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { io } from 'socket.io-client';
 import {
@@ -15,13 +15,17 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { api, API_BASE, SOCKET_URL, resolveMediaUrl } from '../lib/api.js';
-import { LiveTrackingModal } from './LiveTrackingModal.jsx';
+import { ApiErrorBanner, OrdersListSkeleton, useDelayedLoading } from './Skeleton.jsx';
+const LiveTrackingModal = lazy(() =>
+  import('./LiveTrackingModal.jsx').then((m) => ({ default: m.LiveTrackingModal }))
+);
 
 const STATUS_STEPS = ['PLACED', 'ACCEPTED', 'PREPARING', 'PACKED', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY', 'DELIVERED'];
 
 export function OrdersView({ onRefreshCart, onOpenCart }) {
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [ratingOrder, setRatingOrder] = useState(null);
   const [storeRating, setStoreRating] = useState(5);
   const [deliveryRating, setDeliveryRating] = useState(5);
@@ -29,6 +33,7 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
   const [liveCoords, setLiveCoords] = useState({});
   const [feedback, setFeedback] = useState('');
   const [trackingOrderId, setTrackingOrderId] = useState(null);
+  const showSkeleton = useDelayedLoading(loading, orders.length > 0, 120);
 
   useEffect(() => {
     if (!ratingOrder) return;
@@ -41,9 +46,12 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
 
   const fetchOrders = async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const res = await api.get('/orders');
       setOrders(res.data.data || []);
+    } catch (err) {
+      setLoadError(err?.response?.data?.message || 'Unable to load your orders right now.');
     } finally {
       setLoading(false);
     }
@@ -144,7 +152,8 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
     }
   };
 
-  if (loading) return <div className="p-12 text-center text-sm opacity-75">Loading live order stream...</div>;
+  if (showSkeleton || (loading && orders.length === 0)) return <OrdersListSkeleton count={2} />;
+  if (loadError && orders.length === 0) return <ApiErrorBanner message={loadError} onRetry={fetchOrders} />;
 
   return (
     <div className="space-y-5">
@@ -427,7 +436,11 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
         </div>
       )}
 
-      <LiveTrackingModal orderId={trackingOrderId} onClose={() => setTrackingOrderId(null)} />
+      {trackingOrderId && (
+        <Suspense fallback={null}>
+          <LiveTrackingModal orderId={trackingOrderId} onClose={() => setTrackingOrderId(null)} />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { io } from 'socket.io-client';
 import {
@@ -34,8 +34,14 @@ import {
 } from 'lucide-react';
 import { api, API_BASE, SOCKET_URL, CUSTOMER_PORTAL_URL, resolveMediaUrl } from './lib/api.js';
 import { ThemeProvider, ThemeSwitcher } from './context/ThemeContext.jsx';
-import { LiveTrackingMap } from './components/LiveTrackingMap.jsx';
-import { AddressMapPicker } from './components/AddressMapPicker.jsx';
+import { ApiErrorBanner, SellerDashboardSkeleton, SkeletonBox, useDelayedLoading } from './components/Skeleton.jsx';
+
+const LiveTrackingMap = lazy(() =>
+  import('./components/LiveTrackingMap.jsx').then((m) => ({ default: m.LiveTrackingMap }))
+);
+const AddressMapPicker = lazy(() =>
+  import('./components/AddressMapPicker.jsx').then((m) => ({ default: m.AddressMapPicker }))
+);
 
 function consumeSsoHash(tokenKey, refreshKey) {
   try {
@@ -111,6 +117,11 @@ const EMPTY_PRODUCT_FORM = {
 
 function SellerConsole() {
   const [user, setUser] = useState(null);
+  const [checkingSession, setCheckingSession] = useState(() =>
+    Boolean(localStorage.getItem('waynemart_seller_token') || localStorage.getItem('waynemart_seller_refresh'))
+  );
+  const [loadingDashboard, setLoadingDashboard] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [authMode, setAuthMode] = useState('login');
   const [authError, setAuthError] = useState('');
   const [authForm, setAuthForm] = useState({
@@ -245,6 +256,8 @@ function SellerConsole() {
   };
 
   const loadSellerData = async (storeIdOverride) => {
+    setLoadingDashboard(true);
+    setLoadError('');
     try {
       const storesRes = await api.get('/seller/stores/my-stores');
       const list = storesRes.data.data || [];
@@ -301,8 +314,10 @@ function SellerConsole() {
         setSelectedLiveOrderId((deliveriesList.find((d) => d.status !== 'DELIVERED') || deliveriesList[0]).orderId);
       }
       setTickets(tktRes.data.data || []);
-    } catch {
-      // handled cleanly
+    } catch (err) {
+      setLoadError(err?.response?.data?.message || 'Unable to load Seller Studio metrics. Please retry.');
+    } finally {
+      setLoadingDashboard(false);
     }
   };
 
@@ -311,6 +326,7 @@ function SellerConsole() {
     const token = localStorage.getItem('waynemart_seller_token');
     const refresh = localStorage.getItem('waynemart_seller_refresh');
     if (token || refresh) {
+      setCheckingSession(true);
       api
         .get('/auth/me')
         .then((res) => {
@@ -327,7 +343,8 @@ function SellerConsole() {
         .catch(() => {
           localStorage.removeItem('waynemart_seller_token');
           localStorage.removeItem('waynemart_seller_refresh');
-        });
+        })
+        .finally(() => setCheckingSession(false));
     }
   }, []);
 
@@ -849,9 +866,18 @@ function SellerConsole() {
   }, [products, prodSearch, prodStatusFilter, prodCategoryFilter, prodSort]);
 
   const activeLiveDelivery = liveDeliveries.find((d) => d.orderId === selectedLiveOrderId) || liveDeliveries[0] || null;
+  const showDashboardSkeleton = useDelayedLoading(loadingDashboard, stores.length > 0 && Boolean(inventoryData), 120);
   const computedDiscount = formState.mrp > formState.sellingPrice && formState.mrp > 0
     ? Math.round(((formState.mrp - formState.sellingPrice) / formState.mrp) * 100)
     : 0;
+
+  if (checkingSession && !user) {
+    return (
+      <div className="min-h-screen p-4 sm:p-8 max-w-6xl mx-auto">
+        <SellerDashboardSkeleton />
+      </div>
+    );
+  }
 
   if (!user) {
     return (
@@ -905,24 +931,26 @@ function SellerConsole() {
                   <input required placeholder="State *" value={authForm.state} onChange={(e) => setAuthForm({ ...authForm, state: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
                 </div>
                 <input required maxLength={6} placeholder="6-Digit PIN Code *" value={authForm.pincode} onChange={(e) => setAuthForm({ ...authForm, pincode: e.target.value.replace(/\D/g, '') })} className="w-full px-3 py-2 rounded-xl text-xs border" />
-                <AddressMapPicker
-                  compact
-                  heightClass="h-32"
-                  lat={authForm.lat}
-                  lng={authForm.lng}
-                  onChangeCoordinates={(nextLat, nextLng) => setAuthForm((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))}
-                  onReverseGeocoded={(geo) =>
-                    setAuthForm((prev) => ({
-                      ...prev,
-                      shopNumber: prev.shopNumber || geo.shopNumber || '',
-                      street: prev.street || geo.street || '',
-                      area: prev.area || geo.area || '',
-                      city: geo.city || prev.city,
-                      state: geo.state || prev.state,
-                      pincode: geo.pincode || prev.pincode,
-                    }))
-                  }
-                />
+                <Suspense fallback={<SkeletonBox className="h-32 w-full rounded-2xl" />}>
+                  <AddressMapPicker
+                    compact
+                    heightClass="h-32"
+                    lat={authForm.lat}
+                    lng={authForm.lng}
+                    onChangeCoordinates={(nextLat, nextLng) => setAuthForm((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))}
+                    onReverseGeocoded={(geo) =>
+                      setAuthForm((prev) => ({
+                        ...prev,
+                        shopNumber: prev.shopNumber || geo.shopNumber || '',
+                        street: prev.street || geo.street || '',
+                        area: prev.area || geo.area || '',
+                        city: geo.city || prev.city,
+                        state: geo.state || prev.state,
+                        pincode: geo.pincode || prev.pincode,
+                      }))
+                    }
+                  />
+                </Suspense>
               </div>
             )}
             <input required type="email" placeholder="Seller Email" value={authForm.email} onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
@@ -1075,7 +1103,12 @@ function SellerConsole() {
         )}
 
         <main className="flex-1 p-4 sm:p-6 space-y-6 max-w-7xl mx-auto w-full pb-16">
-          {activeStore && (
+          {loadError && <ApiErrorBanner message={loadError} onRetry={() => loadSellerData()} />}
+          {(showDashboardSkeleton || (loadingDashboard && stores.length === 0)) ? (
+            <SellerDashboardSkeleton />
+          ) : (
+            <>
+              {activeStore && (
             <div className="themed-card rounded-[24px] p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
                 <span
@@ -1406,13 +1439,15 @@ function SellerConsole() {
                           </div>
                         </div>
 
-                        <LiveTrackingMap
-                          storeLocation={activeLiveDelivery.storeLocation}
-                          customerLocation={activeLiveDelivery.customerLocation}
-                          riderLocation={activeLiveDelivery.riderLocation}
-                          routePolyline={activeLiveDelivery.routePolyline}
-                          heightClass="h-80"
-                        />
+                        <Suspense fallback={<SkeletonBox className="h-80 w-full rounded-[24px]" />}>
+                          <LiveTrackingMap
+                            storeLocation={activeLiveDelivery.storeLocation}
+                            customerLocation={activeLiveDelivery.customerLocation}
+                            riderLocation={activeLiveDelivery.riderLocation}
+                            routePolyline={activeLiveDelivery.routePolyline}
+                            heightClass="h-80"
+                          />
+                        </Suspense>
 
                         {activeLiveDelivery.order.pickupOtp && (
                           <div className="p-3 rounded-2xl text-xs font-bold flex items-center justify-between" style={{ backgroundColor: 'var(--bg-elevated)' }}>
@@ -1864,23 +1899,25 @@ function SellerConsole() {
                       <input required placeholder="State *" value={storeAddressForm.state} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, state: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
                     </div>
                     <input required maxLength={6} placeholder="6-Digit PIN Code *" value={storeAddressForm.pincode} onChange={(e) => setStoreAddressForm({ ...storeAddressForm, pincode: e.target.value.replace(/\D/g, '') })} className="w-full px-3 py-2 rounded-xl text-xs border" />
-                    <AddressMapPicker
-                      heightClass="h-44"
-                      lat={storeAddressForm.lat}
-                      lng={storeAddressForm.lng}
-                      onChangeCoordinates={(nextLat, nextLng) => setStoreAddressForm((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))}
-                      onReverseGeocoded={(geo) =>
-                        setStoreAddressForm((prev) => ({
-                          ...prev,
-                          shopNumber: prev.shopNumber || geo.shopNumber || '',
-                          street: prev.street || geo.street || '',
-                          area: prev.area || geo.area || '',
-                          city: geo.city || prev.city,
-                          state: geo.state || prev.state,
-                          pincode: geo.pincode || prev.pincode,
-                        }))
-                      }
-                    />
+                    <Suspense fallback={<SkeletonBox className="h-44 w-full rounded-2xl" />}>
+                      <AddressMapPicker
+                        heightClass="h-44"
+                        lat={storeAddressForm.lat}
+                        lng={storeAddressForm.lng}
+                        onChangeCoordinates={(nextLat, nextLng) => setStoreAddressForm((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))}
+                        onReverseGeocoded={(geo) =>
+                          setStoreAddressForm((prev) => ({
+                            ...prev,
+                            shopNumber: prev.shopNumber || geo.shopNumber || '',
+                            street: prev.street || geo.street || '',
+                            area: prev.area || geo.area || '',
+                            city: geo.city || prev.city,
+                            state: geo.state || prev.state,
+                            pincode: geo.pincode || prev.pincode,
+                          }))
+                        }
+                      />
+                    </Suspense>
                     <button type="submit" className="w-full py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>
                       Update Business Address &amp; Coordinates
                     </button>
@@ -1911,23 +1948,25 @@ function SellerConsole() {
                   <input placeholder="Bank Account Number" value={storeReg.accountNumber} onChange={(e) => setStoreReg({ ...storeReg, accountNumber: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border" />
                   <input placeholder="IFSC Code" value={storeReg.ifscCode} onChange={(e) => setStoreReg({ ...storeReg, ifscCode: e.target.value })} className="px-3.5 py-2 rounded-xl text-xs border sm:col-span-2" />
                 </div>
-                <AddressMapPicker
-                  heightClass="h-44"
-                  lat={storeReg.lat}
-                  lng={storeReg.lng}
-                  onChangeCoordinates={(nextLat, nextLng) => setStoreReg((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))}
-                  onReverseGeocoded={(geo) =>
-                    setStoreReg((prev) => ({
-                      ...prev,
-                      shopNumber: prev.shopNumber || geo.shopNumber || '',
-                      street: prev.street || geo.street || '',
-                      area: prev.area || geo.area || '',
-                      city: geo.city || prev.city,
-                      state: geo.state || prev.state,
-                      pincode: geo.pincode || prev.pincode,
-                    }))
-                  }
-                />
+                <Suspense fallback={<SkeletonBox className="h-44 w-full rounded-2xl" />}>
+                  <AddressMapPicker
+                    heightClass="h-44"
+                    lat={storeReg.lat}
+                    lng={storeReg.lng}
+                    onChangeCoordinates={(nextLat, nextLng) => setStoreReg((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))}
+                    onReverseGeocoded={(geo) =>
+                      setStoreReg((prev) => ({
+                        ...prev,
+                        shopNumber: prev.shopNumber || geo.shopNumber || '',
+                        street: prev.street || geo.street || '',
+                        area: prev.area || geo.area || '',
+                        city: geo.city || prev.city,
+                        state: geo.state || prev.state,
+                        pincode: geo.pincode || prev.pincode,
+                      }))
+                    }
+                  />
+                </Suspense>
                 <button type="submit" className="w-full py-3 rounded-full text-xs font-extrabold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>
                   Submit Store for Admin Verification
                 </button>
@@ -1960,6 +1999,8 @@ function SellerConsole() {
                 )}
               </div>
             </div>
+          )}
+            </>
           )}
         </main>
       </div>

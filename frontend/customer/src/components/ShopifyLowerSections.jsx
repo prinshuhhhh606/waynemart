@@ -59,6 +59,8 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
         <img
           src="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/a6899266ed2cbd8bc42cdba617224792.jpg?originalWidth=1046&originalHeight=800"
           alt="Multi-city commerce"
+          loading="lazy"
+          decoding="async"
           className="absolute inset-0 w-full h-full object-cover opacity-40"
         />
         <div className="relative z-10 p-6 sm:p-10 grid lg:grid-cols-12 gap-6 items-center">
@@ -128,7 +130,9 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
                 <img
                   src={card.img}
                   alt={card.title}
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                  loading="lazy"
+                  decoding="async"
+                  className="w-full h-52 object-cover group-hover:scale-105 transition-transform duration-500"
                 />
                 <span className="absolute top-3 left-3 px-3 py-1 rounded-full text-[10px] font-bold bg-black/75 text-white backdrop-blur">
                   {card.subtitle}
@@ -237,7 +241,7 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
           {LAUNCH_CARDS.map((c) => (
             <div key={c.step} className="rounded-[26px] overflow-hidden border border-white/15 bg-white/5 flex flex-col">
               <div className="relative h-56">
-                <img src={c.img} alt={c.title} className="w-full h-full object-cover" />
+                <img src={c.img} alt={c.title} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                 <span className="absolute top-3 left-3 px-3 py-1 rounded-full text-xs font-extrabold bg-black/75 backdrop-blur">
                   {c.step}
                 </span>

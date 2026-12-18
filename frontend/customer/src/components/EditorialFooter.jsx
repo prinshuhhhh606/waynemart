@@ -98,6 +98,10 @@ export function EditorialFooter({ onSwitchPortal, onSelectCategory, onScrollTop 
                 <img
                   src={st.img}
                   alt={st.title}
+                  width={320}
+                  height={160}
+                  loading="lazy"
+                  decoding="async"
                   className="w-full h-40 object-cover group-hover:scale-105 transition-transform duration-500"
                 />
                 <span

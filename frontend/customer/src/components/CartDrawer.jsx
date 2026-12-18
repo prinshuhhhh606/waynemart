@@ -1,8 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Trash2, Plus, Minus, Tag, ShieldCheck, Clock, Sparkles, CreditCard, Banknote, Wallet, Bike, MapPin, Check, Edit3, Star } from 'lucide-react';
 import { api, resolveMediaUrl } from '../lib/api.js';
-import { AddressMapPicker } from './AddressMapPicker.jsx';
+import { optimizeImageUrl } from '../lib/fastCache.js';
+import { CartDrawerSkeleton, SkeletonBox } from './Skeleton.jsx';
+const AddressMapPicker = lazy(() =>
+  import('./AddressMapPicker.jsx').then((m) => ({ default: m.AddressMapPicker }))
+);
 
 const EMPTY_ADDR_FORM = {
   label: 'HOME',
@@ -287,11 +291,26 @@ export function CartDrawer({
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
               {error && <div className="p-3 rounded-2xl bg-red-100 text-red-800 text-xs font-semibold">{error}</div>}
 
-              {!cart || cart.storeBuckets.length === 0 ? (
-                <div className="themed-card rounded-[28px] p-10 text-center">
-                  <Sparkles className="w-10 h-10 mx-auto mb-3 opacity-50" />
+              {!cart && user ? (
+                <CartDrawerSkeleton />
+              ) : !cart || cart.storeBuckets.length === 0 ? (
+                <div className="themed-card rounded-[28px] p-10 text-center space-y-3">
+                  <Sparkles className="w-10 h-10 mx-auto mb-1 opacity-50" />
                   <p className="font-bold text-base">Your WayneMart bag is empty</p>
-                  <p className="text-xs mt-1 opacity-70">Add fresh groceries, artisan bakery items or essentials to start.</p>
+                  <p className="text-xs opacity-70">Add fresh groceries, artisan bakery items or essentials to start.</p>
+                  {!user && onRequireAuth && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onRequireAuth();
+                      }}
+                      className="mt-2 px-5 py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
+                      style={{ backgroundColor: 'var(--bg-noir)' }}
+                    >
+                      Sign In to View Saved Bag
+                    </button>
+                  )}
                 </div>
               ) : (
                 <>
@@ -500,26 +519,28 @@ export function CartDrawer({
                           </label>
                         </div>
 
-                        <AddressMapPicker
-                          compact
-                          heightClass="h-36"
-                          lat={addrForm.lat}
-                          lng={addrForm.lng}
-                          onChangeCoordinates={(nextLat, nextLng) =>
-                            setAddrForm((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))
-                          }
-                          onReverseGeocoded={(geo) =>
-                            setAddrForm((prev) => ({
-                              ...prev,
-                              houseNumber: prev.houseNumber || geo.houseNumber || '',
-                              street: prev.street || geo.street || '',
-                              area: prev.area || geo.area || '',
-                              city: geo.city || prev.city,
-                              state: geo.state || prev.state,
-                              pincode: geo.pincode || prev.pincode,
-                            }))
-                          }
-                        />
+                        <Suspense fallback={<SkeletonBox className="h-36 w-full rounded-2xl" />}>
+                          <AddressMapPicker
+                            compact
+                            heightClass="h-36"
+                            lat={addrForm.lat}
+                            lng={addrForm.lng}
+                            onChangeCoordinates={(nextLat, nextLng) =>
+                              setAddrForm((prev) => ({ ...prev, lat: nextLat, lng: nextLng }))
+                            }
+                            onReverseGeocoded={(geo) =>
+                              setAddrForm((prev) => ({
+                                ...prev,
+                                houseNumber: prev.houseNumber || geo.houseNumber || '',
+                                street: prev.street || geo.street || '',
+                                area: prev.area || geo.area || '',
+                                city: geo.city || prev.city,
+                                state: geo.state || prev.state,
+                                pincode: geo.pincode || prev.pincode,
+                              }))
+                            }
+                          />
+                        </Suspense>
 
                         <button
                           type="submit"
@@ -566,8 +587,17 @@ export function CartDrawer({
                         {bucket.items.map((item) => (
                           <div key={item._id} className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3">
                             <img
-                              src={resolveMediaUrl(item.product.images?.[0]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=300&q=80'}
+                              src={optimizeImageUrl(
+                                resolveMediaUrl(item.product.images?.[0]) ||
+                                  'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=300&q=80',
+                                140,
+                                75
+                              )}
                               alt={item.product.name}
+                              width={48}
+                              height={48}
+                              loading="lazy"
+                              decoding="async"
                               className="w-12 h-12 rounded-xl object-cover shrink-0"
                             />
                             <div className="flex-1 min-w-[140px]">

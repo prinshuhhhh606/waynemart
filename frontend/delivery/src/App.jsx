@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { api, SOCKET_URL, CUSTOMER_PORTAL_URL } from './lib/api.js';
 import { ThemeProvider, ThemeSwitcher } from './context/ThemeContext.jsx';
+import { ApiErrorBanner, DeliveryDashboardSkeleton, useDelayedLoading } from './components/Skeleton.jsx';
 
 function consumeSsoHash(tokenKey, refreshKey) {
   try {
@@ -37,6 +38,11 @@ function consumeSsoHash(tokenKey, refreshKey) {
 
 function DeliveryPartnerApp() {
   const [user, setUser] = useState(null);
+  const [checkingSession, setCheckingSession] = useState(() =>
+    Boolean(localStorage.getItem('waynemart_delivery_token') || localStorage.getItem('waynemart_delivery_refresh'))
+  );
+  const [loadingDashboard, setLoadingDashboard] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [authMode, setAuthMode] = useState('login');
   const [authError, setAuthError] = useState('');
   const [authForm, setAuthForm] = useState({ name: '', email: 'delivery@waynemart.com', phone: '', password: 'Password@123' });
@@ -102,6 +108,8 @@ function DeliveryPartnerApp() {
   }, []);
 
   const loadDashboard = async () => {
+    setLoadingDashboard(true);
+    setLoadError('');
     try {
       const res = await api.get('/delivery/dashboard');
       const d = res.data.data;
@@ -116,7 +124,11 @@ function DeliveryPartnerApp() {
       const code = err?.response?.data?.code;
       if (code === 'PARTNER_NOT_FOUND') {
         setNeedsProfileReg(true);
+      } else {
+        setLoadError(err?.response?.data?.message || 'Unable to load Delivery dashboard. Please retry.');
       }
+    } finally {
+      setLoadingDashboard(false);
     }
   };
 
@@ -125,6 +137,7 @@ function DeliveryPartnerApp() {
     const token = localStorage.getItem('waynemart_delivery_token');
     const refresh = localStorage.getItem('waynemart_delivery_refresh');
     if (token || refresh) {
+      setCheckingSession(true);
       api
         .get('/auth/me')
         .then((r) => {
@@ -141,7 +154,8 @@ function DeliveryPartnerApp() {
         .catch(() => {
           localStorage.removeItem('waynemart_delivery_token');
           localStorage.removeItem('waynemart_delivery_refresh');
-        });
+        })
+        .finally(() => setCheckingSession(false));
     }
   }, []);
 
@@ -464,6 +478,16 @@ function DeliveryPartnerApp() {
     }
   };
 
+  const showDashboardSkeleton = useDelayedLoading(loadingDashboard, Boolean(partner) || needsProfileReg, 120);
+
+  if (checkingSession && !user) {
+    return (
+      <div className="min-h-screen max-w-2xl mx-auto px-3 sm:px-5 pt-6">
+        <DeliveryDashboardSkeleton />
+      </div>
+    );
+  }
+
   if (!user) {
     return (
       <div className="min-h-screen flex items-center justify-center p-4">
@@ -576,6 +600,10 @@ function DeliveryPartnerApp() {
             Submit for Verification
           </button>
         </form>
+      ) : (showDashboardSkeleton || (loadingDashboard && !partner)) ? (
+        <DeliveryDashboardSkeleton />
+      ) : loadError && !partner ? (
+        <ApiErrorBanner message={loadError} onRetry={loadDashboard} />
       ) : (
         <div className="space-y-4">
           <div className="rounded-[28px] p-5 text-white shadow-xl space-y-3" style={{ background: 'linear-gradient(135deg, var(--bg-noir) 0%, var(--bg-nav) 100%)' }}>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { io } from 'socket.io-client';
 import {
@@ -14,7 +14,10 @@ import {
   Wifi,
 } from 'lucide-react';
 import { api, SOCKET_URL } from '../lib/api.js';
-import { LiveTrackingMap } from './LiveTrackingMap.jsx';
+import { ApiErrorBanner, LiveTrackingSkeleton, useDelayedLoading } from './Skeleton.jsx';
+const LiveTrackingMap = lazy(() =>
+  import('./LiveTrackingMap.jsx').then((m) => ({ default: m.LiveTrackingMap }))
+);
 
 const CUSTOMER_TIMELINE_STEPS = [
   { key: 'ORDER_PLACED', title: 'Order Placed', desc: 'Confirmed in WayneMart system' },
@@ -33,15 +36,20 @@ const CUSTOMER_TIMELINE_STEPS = [
 export function LiveTrackingModal({ orderId, onClose }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [socketConnected, setSocketConnected] = useState(false);
   const [otpMessage, setOtpMessage] = useState('');
+  const showSkeleton = useDelayedLoading(loading, Boolean(data), 100);
 
   const fetchTracking = async () => {
     if (!orderId) return;
     setLoading(true);
+    setLoadError('');
     try {
       const res = await api.get(`/orders/${orderId}/tracking`);
       setData(res.data.data);
+    } catch (err) {
+      setLoadError(err?.response?.data?.message || 'Unable to load live tracking telemetry.');
     } finally {
       setLoading(false);
     }
@@ -169,18 +177,24 @@ export function LiveTrackingModal({ orderId, onClose }) {
             </div>
 
             <div className="p-3.5 sm:p-5 overflow-y-auto space-y-5">
-              {!data ? (
-                <div className="p-10 text-center text-sm opacity-75">Loading real-time route and GPS telemetry...</div>
+              {showSkeleton || (loading && !data) ? (
+                <LiveTrackingSkeleton />
+              ) : loadError && !data ? (
+                <ApiErrorBanner message={loadError} onRetry={fetchTracking} />
+              ) : !data ? (
+                <LiveTrackingSkeleton />
               ) : (
                 <div className="grid lg:grid-cols-12 gap-5">
                   <div className="lg:col-span-7 space-y-3 min-w-0">
-                    <LiveTrackingMap
-                      storeLocation={data.storeLocation}
-                      customerLocation={data.customerLocation}
-                      riderLocation={data.riderLocation}
-                      routePolyline={data.routePolyline || []}
-                      heightClass="h-56 sm:h-72 lg:h-80"
-                    />
+                    <Suspense fallback={<div className="w-full h-56 sm:h-72 lg:h-80 rounded-[24px] skeleton-shimmer" />}>
+                      <LiveTrackingMap
+                        storeLocation={data.storeLocation}
+                        customerLocation={data.customerLocation}
+                        riderLocation={data.riderLocation}
+                        routePolyline={data.routePolyline || []}
+                        heightClass="h-56 sm:h-72 lg:h-80"
+                      />
+                    </Suspense>
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                       <div className="p-3 rounded-2xl border" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>

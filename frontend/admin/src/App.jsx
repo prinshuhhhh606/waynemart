@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { api, SOCKET_URL, CUSTOMER_PORTAL_URL, resolveMediaUrl } from './lib/api.js';
 import { ThemeProvider, ThemeSwitcher } from './context/ThemeContext.jsx';
+import { AdminDashboardSkeleton, ApiErrorBanner, useDelayedLoading } from './components/Skeleton.jsx';
 
 function consumeSsoHash(tokenKey, refreshKey) {
   try {
@@ -46,6 +47,11 @@ function AdminCommandCenter() {
     typeof window !== 'undefined' && window.location.pathname.startsWith('/super-admin') ? 'super-admin' : 'admin'
   );
   const [user, setUser] = useState(null);
+  const [checkingSession, setCheckingSession] = useState(() =>
+    Boolean(localStorage.getItem('waynemart_admin_token') || localStorage.getItem('waynemart_admin_refresh'))
+  );
+  const [loadingData, setLoadingData] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [email, setEmail] = useState(() =>
     typeof window !== 'undefined' && window.location.pathname.startsWith('/super-admin')
       ? 'admin@waynemart.com'
@@ -121,7 +127,17 @@ function AdminCommandCenter() {
   const switchPanelMode = (nextMode) => {
     setPanelMode(nextMode);
     setAuthError('');
-    if (!user) {
+    const showDashboardSkeleton = useDelayedLoading(loadingData, Boolean(overview), 120);
+
+  if (checkingSession && !user) {
+    return (
+      <div className="min-h-screen p-4 sm:p-8 max-w-6xl mx-auto">
+        <AdminDashboardSkeleton />
+      </div>
+    );
+  }
+
+  if (!user) {
       setEmail(nextMode === 'super-admin' ? 'admin@waynemart.com' : 'opsadmin@waynemart.com');
     } else if (nextMode === 'super-admin' && user.role === 'SUPER_ADMIN') {
       setTab('super-admin');
@@ -143,6 +159,8 @@ function AdminCommandCenter() {
   }, []);
 
   const loadAll = async (activeUser = user) => {
+    setLoadingData(true);
+    setLoadError('');
     try {
       const prodParams = new URLSearchParams();
       if (productStatusFilter && productStatusFilter !== 'ALL') prodParams.set('approvalStatus', productStatusFilter);
@@ -166,6 +184,11 @@ function AdminCommandCenter() {
         api.get('/support/tickets'),
         api.get('/admin/products/history'),
       ]);
+      const fulfilledCount = results.filter((r) => r.status === 'fulfilled').length;
+      if (fulfilledCount === 0) {
+        setLoadError('Unable to reach WayneMart Command Center APIs. Check server connection and retry.');
+        return;
+      }
       const val = (idx, fallback) => (results[idx].status === 'fulfilled' ? results[idx].value.data.data : fallback);
       setOverview(val(0, null));
       setUsersList(val(1, []));
@@ -193,8 +216,10 @@ function AdminCommandCenter() {
         if (audRes.status === 'fulfilled') setAuditData(audRes.value.data.data);
         if (staffRes.status === 'fulfilled') setStaffList(staffRes.value.data.data || []);
       }
-    } catch {
-      // handled cleanly
+    } catch (err) {
+      setLoadError(err?.response?.data?.message || 'Unable to load Command Center data.');
+    } finally {
+      setLoadingData(false);
     }
   };
 
@@ -203,6 +228,7 @@ function AdminCommandCenter() {
     const token = localStorage.getItem('waynemart_admin_token');
     const refresh = localStorage.getItem('waynemart_admin_refresh');
     if (token || refresh) {
+      setCheckingSession(true);
       api
         .get('/auth/me')
         .then((r) => {
@@ -229,7 +255,8 @@ function AdminCommandCenter() {
         .catch(() => {
           localStorage.removeItem('waynemart_admin_token');
           localStorage.removeItem('waynemart_admin_refresh');
-        });
+        })
+        .finally(() => setCheckingSession(false));
     }
   }, []);
 
@@ -416,6 +443,16 @@ function AdminCommandCenter() {
     a.download = 'waynemart-admin-analytics.json';
     a.click();
   };
+
+  const showDashboardSkeleton = useDelayedLoading(loadingData, Boolean(overview), 120);
+
+  if (checkingSession && !user) {
+    return (
+      <div className="min-h-screen p-4 sm:p-8 max-w-6xl mx-auto">
+        <AdminDashboardSkeleton />
+      </div>
+    );
+  }
 
   if (!user) {
     return (
@@ -617,7 +654,12 @@ function AdminCommandCenter() {
         )}
 
         <main className="flex-1 p-4 sm:p-6 space-y-6 max-w-7xl mx-auto w-full pb-16">
-          {tab === 'super-admin' && user.role === 'SUPER_ADMIN' && (
+          {loadError && <ApiErrorBanner message={loadError} onRetry={() => loadAll()} />}
+          {(showDashboardSkeleton || (loadingData && !overview && !loadError)) ? (
+            <AdminDashboardSkeleton />
+          ) : (
+            <>
+              {tab === 'super-admin' && user.role === 'SUPER_ADMIN' && (
             <div className="space-y-6">
               <div className="themed-card rounded-[28px] p-5 flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -1227,6 +1269,8 @@ function AdminCommandCenter() {
                 ))}
               </div>
             </div>
+          )}
+            </>
           )}
         </main>
       </div>

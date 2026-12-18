@@ -101,26 +101,28 @@ export function FullscreenVideoHero({
 
   return (
     <section className="relative w-full min-h-[560px] sm:min-h-[650px] lg:min-h-[84vh] flex flex-col justify-between overflow-hidden text-white bg-[#130e0b]">
-      {bgMode === 'video' ? (
+      <img
+        src="https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=1400&fm=webp&q=75"
+        alt="Fresh Express Groceries"
+        fetchPriority="high"
+        loading="eager"
+        decoding="async"
+        className="absolute inset-0 w-full h-full object-cover scale-[1.02]"
+      />
+      {bgMode === 'video' && (
         <video
           autoPlay
           loop
           muted
           playsInline
-          preload="auto"
-          poster="https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=1800&q=80"
+          preload="none"
+          poster="https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=1400&fm=webp&q=75"
           className="absolute inset-0 w-full h-full object-cover scale-[1.01]"
         >
           <source src="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/0c44df54c2ebe171f411d1e0450417fa.mp4" type="video/mp4" />
           <source src="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/4ea4c67da04aea216ee972ec1b9bfb08.mp4" type="video/mp4" />
           <source src="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/1449ae67a38590aa25a88fe1f3adfeed.mp4" type="video/mp4" />
         </video>
-      ) : (
-        <img
-          src="https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=1800&q=80"
-          alt="Fresh Express Groceries"
-          className="absolute inset-0 w-full h-full object-cover scale-[1.02]"
-        />
       )}
 
       <div
@@ -280,7 +282,7 @@ export function ShopifyHeroSection({
             loop
             muted
             playsInline
-            preload="auto"
+            preload="metadata"
             poster="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/59ee2f1c4ee7318b33100d4bf6685cca.png?originalWidth=2090&originalHeight=1742"
             className="w-full h-full object-cover"
           >
@@ -352,7 +354,7 @@ export function ShopifyHeroSection({
                 loop
                 muted
                 playsInline
-                preload="auto"
+                preload="none"
                 poster={currentTab.poster}
                 className="w-full h-full object-cover"
               >
