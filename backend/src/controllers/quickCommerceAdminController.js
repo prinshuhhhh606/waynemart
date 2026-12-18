@@ -91,7 +91,11 @@ async function listDeliveryPartners(req, res, next) {
   try {
     const filter = {};
     if (req.query.status && req.query.status !== 'ALL') filter.status = req.query.status;
-    const partners = await DeliveryPartner.find(filter).populate('user', 'name email phone').sort({ createdAt: -1 }).lean();
+    const partners = await DeliveryPartner.find(filter)
+      .populate('user', 'name email phone')
+      .populate('operatingZones', 'city state zoneName')
+      .sort({ createdAt: -1 })
+      .lean();
     return sendSuccess(res, { data: partners });
   } catch (err) {
     return next(err);
@@ -100,13 +104,27 @@ async function listDeliveryPartners(req, res, next) {
 
 async function updateDeliveryPartnerStatus(req, res, next) {
   try {
-    const { status, verified } = req.body;
-    const update = { status };
-    if (verified !== undefined) update['documents.verified'] = Boolean(verified);
-    if (status !== 'ACTIVE') update.isOnline = false;
-
-    const partner = await DeliveryPartner.findByIdAndUpdate(req.params.partnerId, { $set: update }, { new: true });
+    const { status, verified, operatingZones } = req.body;
+    const partner = await DeliveryPartner.findById(req.params.partnerId);
     if (!partner) return sendError(res, { status: 404, message: 'Delivery partner not found', code: 'PARTNER_NOT_FOUND' });
+
+    const requestedZones = operatingZones === undefined ? partner.operatingZones : operatingZones;
+    if (!Array.isArray(requestedZones) || requestedZones.some((zoneId) => !/^[a-f\d]{24}$/i.test(String(zoneId)))) {
+      return sendError(res, { status: 400, message: 'Select valid delivery service zones', code: 'INVALID_OPERATING_ZONES' });
+    }
+    const activeZones = await CityZone.find({ _id: { $in: requestedZones }, isActive: true }).select('_id').lean();
+    if (activeZones.length !== new Set(requestedZones.map(String)).size) {
+      return sendError(res, { status: 400, message: 'One or more selected delivery zones are unavailable', code: 'INVALID_OPERATING_ZONES' });
+    }
+    if (status === 'ACTIVE' && activeZones.length === 0) {
+      return sendError(res, { status: 400, message: 'Assign at least one active service zone before activating this rider', code: 'OPERATING_ZONES_REQUIRED' });
+    }
+
+    partner.status = status;
+    partner.operatingZones = activeZones.map((zone) => zone._id);
+    if (verified !== undefined) partner.documents.verified = Boolean(verified);
+    if (status !== 'ACTIVE') partner.isOnline = false;
+    await partner.save();
 
     await recordAudit({
       actor: req.user._id,

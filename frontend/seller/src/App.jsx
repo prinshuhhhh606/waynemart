@@ -351,11 +351,50 @@ function SellerConsole() {
   useEffect(() => {
     const token = localStorage.getItem('waynemart_seller_token');
     if (!token || !user) return;
-    const socket = io(SOCKET_URL, { auth: { token } });
+    const socket = io(SOCKET_URL, {
+      auth: (callback) => callback({ token: localStorage.getItem('waynemart_seller_token') }),
+      transports: ['websocket', 'polling'],
+      tryAllTransports: true,
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
+      timeout: 20000,
+    });
+    socket.on('connect_error', (error) => {
+      console.warn('[Seller Panel] Socket connection failed:', error.message);
+    });
     socket.on('notification:new', () => loadSellerData());
     socket.on('order:updated', () => loadSellerData());
-    socket.on('delivery:location_update', () => {
-      if (activeStoreId) loadLiveDeliveries(activeStoreId);
+    socket.on('delivery:request:rejected', () => {
+      notify('A delivery partner declined; searching for the next eligible rider.');
+    });
+    socket.on('delivery:location_update', (payload) => {
+      setLiveDeliveries((current) =>
+        current.map((delivery) => {
+          if (String(delivery.orderId) !== String(payload.orderId)) return delivery;
+          const coords = payload.coordinates;
+          return {
+            ...delivery,
+            status: payload.status || delivery.status,
+            trackingPhase: payload.trackingMeta?.trackingPhase || delivery.trackingPhase,
+            trackingMeta: payload.trackingMeta || delivery.trackingMeta,
+            riderLocation:
+              Array.isArray(coords) && coords.length === 2
+                ? { lat: Number(coords[1]), lng: Number(coords[0]) }
+                : delivery.riderLocation,
+            lastLocationUpdatedAt: payload.updatedAt || delivery.lastLocationUpdatedAt,
+            estimatedMinutes: payload.estimatedMinutes ?? delivery.estimatedMinutes,
+            riderToStoreKm: payload.trackingMeta?.riderToStoreKm ?? delivery.riderToStoreKm,
+            riderToStoreEtaMin: payload.trackingMeta?.riderToStoreEtaMin ?? delivery.riderToStoreEtaMin,
+            riderToCustomerKm: payload.trackingMeta?.riderToCustomerKm ?? delivery.riderToCustomerKm,
+            riderToCustomerEtaMin:
+              payload.trackingMeta?.riderToCustomerEtaMin ?? delivery.riderToCustomerEtaMin,
+            routePolyline: payload.trackingMeta?.routePolyline || delivery.routePolyline,
+            staleGps: false,
+          };
+        })
+      );
     });
     return () => {
       socket.disconnect();
@@ -364,7 +403,7 @@ function SellerConsole() {
 
   useEffect(() => {
     if (tab !== 'live-tracking' || !activeStoreId) return;
-    const id = setInterval(() => loadLiveDeliveries(activeStoreId), 8000);
+    const id = setInterval(() => loadLiveDeliveries(activeStoreId), 30000);
     return () => clearInterval(id);
   }, [tab, activeStoreId]);
 
@@ -1245,6 +1284,11 @@ function SellerConsole() {
                         <p className="text-xs opacity-70 mt-1">
                           Fulfilment: {ord.fulfilmentStage} • Dispatch: {ord.dispatchStatus} • {ord.paymentMethod} • Payable ₹{ord.priceSnapshot?.sellerPayable}
                         </p>
+                        {['UNASSIGNED_QUEUE', 'FAILED'].includes(ord.dispatchStatus) && (
+                          <p className="mt-2 text-xs font-bold text-amber-800" role="status">
+                            NO DELIVERY PARTNER AVAILABLE — retry the 10 KM search when a rider becomes available.
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap gap-2">
@@ -1387,12 +1431,14 @@ function SellerConsole() {
                           <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
                             {del.riderToStoreKm !== null && (
                               <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">
-                                {del.riderToStoreKm} km to Store ({del.riderToStoreEtaMin} min)
+                                {del.riderToStoreKm} km to Store
+                                {del.riderToStoreEtaMin != null ? ` (${del.riderToStoreEtaMin} min)` : ''}
                               </span>
                             )}
                             {del.riderToCustomerKm !== null && (
                               <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900">
-                                {del.riderToCustomerKm} km to Drop ({del.riderToCustomerEtaMin} min)
+                                {del.riderToCustomerKm} km to Drop
+                                {del.riderToCustomerEtaMin != null ? ` (${del.riderToCustomerEtaMin} min)` : ''}
                               </span>
                             )}
                           </div>
@@ -1423,9 +1469,17 @@ function SellerConsole() {
                             </h3>
                             <p className="text-xs opacity-75">
                               {activeLiveDelivery.riderToStoreKm !== null
-                                ? `Rider is ${activeLiveDelivery.riderToStoreKm} km away from store (~${activeLiveDelivery.riderToStoreEtaMin} min)`
+                                  ? `Rider is ${activeLiveDelivery.riderToStoreKm} km away from store${
+                                      activeLiveDelivery.riderToStoreEtaMin != null
+                                        ? ` (~${activeLiveDelivery.riderToStoreEtaMin} min)`
+                                        : ''
+                                    }`
                                 : activeLiveDelivery.riderToCustomerKm !== null
-                                ? `${activeLiveDelivery.riderToCustomerKm} km remaining to customer (~${activeLiveDelivery.riderToCustomerEtaMin} min)`
+                                  ? `${activeLiveDelivery.riderToCustomerKm} km remaining to customer${
+                                      activeLiveDelivery.riderToCustomerEtaMin != null
+                                        ? ` (~${activeLiveDelivery.riderToCustomerEtaMin} min)`
+                                        : ''
+                                    }`
                                 : `Status: ${activeLiveDelivery.trackingPhase.replace(/_/g, ' ')}`}
                             </p>
                           </div>
@@ -1433,9 +1487,11 @@ function SellerConsole() {
                             {activeLiveDelivery.staleGps && (
                               <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 font-bold">Stale GPS</span>
                             )}
-                            <span className="px-3 py-1 rounded-full text-white font-bold" style={{ backgroundColor: 'var(--bg-noir)' }}>
-                              ETA {activeLiveDelivery.estimatedMinutes} min
-                            </span>
+                            {activeLiveDelivery.estimatedMinutes != null && (
+                              <span className="px-3 py-1 rounded-full text-white font-bold" style={{ backgroundColor: 'var(--bg-noir)' }}>
+                                ETA {activeLiveDelivery.estimatedMinutes} min
+                              </span>
+                            )}
                           </div>
                         </div>
 

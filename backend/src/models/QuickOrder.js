@@ -110,6 +110,7 @@ const quickOrderSchema = new mongoose.Schema(
       riderToCustomerEtaMin: { type: Number, default: null },
       distanceTravelledKm: { type: Number, default: 0 },
       routePolyline: { type: [[Number]], default: [] }, // [[lat, lng], ...]
+      routeProvider: { type: String, enum: ['', 'GOOGLE_MAPS', 'OSRM'], default: '' },
       expectedArrivalAt: { type: Date, default: null },
       isDelayed: { type: Boolean, default: false },
     },

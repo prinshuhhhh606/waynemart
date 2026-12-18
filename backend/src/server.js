@@ -6,7 +6,12 @@ const { createApp } = require('./app');
 const { initSocketServer } = require('./sockets/socketServer');
 const { initQueueInfrastructure, shutdownQueue } = require('./services/queueService');
 const { setSocketIo } = require('./services/notificationService');
-const { setDispatchSocketIo } = require('./services/dispatchService');
+const {
+  setDispatchSocketIo,
+  ensureDispatchGeoIndex,
+  startDispatchRecovery,
+  stopDispatchRecovery,
+} = require('./services/dispatchService');
 const { setStoreSocketIo } = require('./controllers/storeController');
 const { setDeliverySocketIo } = require('./controllers/deliveryController');
 const { setTrackingSocketIo } = require('./services/trackingService');
@@ -54,6 +59,10 @@ async function warmPublicCaches() {
 
 async function startServer() {
   await connectDB();
+  const dispatchGeoIndex = await ensureDispatchGeoIndex();
+  console.log(
+    `[WayneMart Backend] Delivery-partner 2dsphere index ${dispatchGeoIndex.created ? 'created' : 'verified'} (${dispatchGeoIndex.name})`
+  );
   const seedResult = await seedIfEmpty();
   if (!seedResult.skipped) {
     console.log(`[WayneMart Backend] Auto-seeded database (${seedResult.storesCount} stores, ${seedResult.productsCount} products)`);
@@ -69,6 +78,7 @@ async function startServer() {
   setStoreSocketIo(io);
   setDeliverySocketIo(io);
   setTrackingSocketIo(io);
+  startDispatchRecovery();
 
   httpServer.listen(env.port, () => {
     console.log(`[WayneMart Backend] Running on http://localhost:${env.port} (${env.nodeEnv}) | Queue: ${queueStatus.mode}`);
@@ -78,6 +88,7 @@ async function startServer() {
   const gracefulShutdown = async (signal) => {
     console.log(`\n[WayneMart Backend] Received ${signal}, shutting down gracefully...`);
     httpServer.close(async () => {
+      stopDispatchRecovery();
       await shutdownQueue();
       await closeRedis();
       await disconnectDB();

@@ -1,6 +1,5 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { io } from 'socket.io-client';
 import {
   X,
   Clock,
@@ -13,7 +12,13 @@ import {
   Truck,
   Wifi,
 } from 'lucide-react';
-import { api, SOCKET_URL } from '../lib/api.js';
+import { api } from '../lib/api.js';
+import {
+  acquireCustomerSocket,
+  releaseCustomerSocket,
+  subscribeCustomerOrder,
+  unsubscribeCustomerOrder,
+} from '../lib/socket.js';
 import { ApiErrorBanner, LiveTrackingSkeleton, useDelayedLoading } from './Skeleton.jsx';
 const LiveTrackingMap = lazy(() =>
   import('./LiveTrackingMap.jsx').then((m) => ({ default: m.LiveTrackingMap }))
@@ -70,6 +75,7 @@ export function LiveTrackingModal({ orderId, onClose }) {
     window.addEventListener('keydown', onKey);
     const controller = new AbortController();
     let socket = null;
+    let detachSocketListeners = null;
 
     fetchTracking(controller.signal).then((snapshot) => {
       if (controller.signal.aborted) return;
@@ -78,13 +84,13 @@ export function LiveTrackingModal({ orderId, onClose }) {
       }
       const token = localStorage.getItem('waynemart_customer_token');
       if (!token) return;
-      socket = io(SOCKET_URL, { auth: { token } });
-      socket.on('connect', () => {
+      socket = acquireCustomerSocket(token);
+      if (!socket) return;
+      const onConnect = () => {
         setSocketConnected(true);
-        socket.emit('order:subscribe', { orderId });
-      });
-      socket.on('disconnect', () => setSocketConnected(false));
-      socket.on('delivery:location_update', (payload) => {
+      };
+      const onDisconnect = () => setSocketConnected(false);
+      const onLocation = (payload) => {
         if (String(payload.orderId) !== String(orderId)) return;
         setData((prev) =>
           prev
@@ -101,25 +107,35 @@ export function LiveTrackingModal({ orderId, onClose }) {
               }
             : prev
         );
-      });
-      const onTerminalOrStatus = (payload) => {
-        fetchTracking(controller.signal).then((updated) => {
-          const nextStatus = payload?.status || updated?.status;
-          if (['DELIVERED', 'CANCELLED', 'REJECTED'].includes(nextStatus)) {
-            socket?.disconnect();
-            setSocketConnected(false);
-          }
-        });
       };
+      const onTerminalOrStatus = () => fetchTracking(controller.signal);
+      const onAssigned = () => fetchTracking(controller.signal);
+      const onArrivedAtStore = () => fetchTracking(controller.signal);
+      socket.on('connect', onConnect);
+      socket.on('disconnect', onDisconnect);
+      socket.on('delivery:location_update', onLocation);
       socket.on('order:status_updated', onTerminalOrStatus);
-      socket.on('order:delivery_assigned', () => fetchTracking(controller.signal));
+      socket.on('order:delivery_assigned', onAssigned);
+      socket.on('delivery:pickup:arrived', onArrivedAtStore);
+      subscribeCustomerOrder(socket, orderId);
+      setSocketConnected(socket.connected);
+      detachSocketListeners = () => {
+        socket.off('connect', onConnect);
+        socket.off('disconnect', onDisconnect);
+        socket.off('delivery:location_update', onLocation);
+        socket.off('order:status_updated', onTerminalOrStatus);
+        socket.off('order:delivery_assigned', onAssigned);
+        socket.off('delivery:pickup:arrived', onArrivedAtStore);
+      };
     });
 
     return () => {
       controller.abort();
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKey);
-      socket?.disconnect();
+      detachSocketListeners?.();
+      unsubscribeCustomerOrder(socket, orderId);
+      releaseCustomerSocket(socket);
     };
   }, [orderId]);
 
@@ -172,7 +188,7 @@ export function LiveTrackingModal({ orderId, onClose }) {
                 <h2 className="font-editorial text-2xl sm:text-3xl font-bold mt-1">
                   {data?.status === 'DELIVERED'
                     ? 'Order Delivered Successfully!'
-                    : data?.estimatedMinutes
+                    : data?.estimatedMinutes != null
                     ? `Your order will arrive in approximately ${data.estimatedMinutes} minutes`
                     : 'Tracking Your Live Order'}
                 </h2>
@@ -232,7 +248,9 @@ export function LiveTrackingModal({ orderId, onClose }) {
                           <Clock className="w-3.5 h-3.5" />
                           {data.expectedArrivalAt
                             ? new Date(data.expectedArrivalAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                            : `${data.estimatedMinutes}m`}
+                            : data.estimatedMinutes != null
+                            ? `${data.estimatedMinutes} min`
+                            : 'Route ETA unavailable'}
                         </div>
                       </div>
                     </div>

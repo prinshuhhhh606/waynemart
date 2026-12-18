@@ -19,10 +19,18 @@ function initSocketServer(httpServer) {
         }
       },
       credentials: true,
+      methods: ['GET', 'POST'],
+      allowedHeaders: ['Authorization', 'Content-Type'],
     },
     pingTimeout: 60000,
     pingInterval: 25000,
     transports: ['websocket', 'polling'],
+  });
+  io.engine.on('connection_error', (err) => {
+    console.warn('[Socket.IO] Connection handshake failed', {
+      code: err.code,
+      message: err.message,
+    });
   });
 
   // Authenticate every Socket.IO connection via JWT
@@ -98,38 +106,70 @@ function initSocketServer(httpServer) {
       }
     });
 
-    socket.on('delivery:location_ping', async ({ lat, lng, accuracy, heading, speedKmh }) => {
-      if (role !== 'DELIVERY_PARTNER') return;
-      const coords = [Number(lng), Number(lat)];
-      if (!isValidCoordinates(coords)) return;
+    socket.on('order:unsubscribe', ({ orderId }) => {
+      if (typeof orderId === 'string' && /^[a-f\d]{24}$/i.test(orderId)) {
+        socket.leave(`order:${orderId}`);
+      }
+    });
 
-      const partner = await DeliveryPartner.findOneAndUpdate(
-        { user: socket.user._id },
-        {
-          $set: {
-            currentLocation: { type: 'Point', coordinates: coords },
-            locationUpdatedAt: new Date(),
-            gpsPermissionGranted: true,
-            ...(accuracy !== undefined ? { lastLocationAccuracy: Number(accuracy) } : {}),
-            ...(heading !== undefined ? { heading: Number(heading) } : {}),
-            ...(speedKmh !== undefined ? { speedKmh: Number(speedKmh) } : {}),
-          },
-        },
-        { new: true }
-      );
-      if (partner) {
-        const activeOrders = await QuickOrder.find({
-          _id: { $in: partner.activeOrderIds || [] },
-          status: { $nin: ['DELIVERED', 'CANCELLED', 'REJECTED'] },
-        }).populate('store', 'location name address prepTimeMinutes');
+    socket.on('delivery:location_ping', async ({ lat, lng, accuracy, heading, speedKmh }, acknowledge) => {
+      const ack = typeof acknowledge === 'function' ? acknowledge : () => {};
+      if (role !== 'DELIVERY_PARTNER') {
+        ack({ ok: false, code: 'FORBIDDEN' });
+        return;
+      }
 
-        for (const activeOrder of activeOrders) {
-          await updateOrderTrackingTelemetry({
-            order: activeOrder,
-            riderCoords: partner.currentLocation.coordinates,
-            updatedAt: partner.locationUpdatedAt,
-          }).catch(() => {});
+      try {
+        const coords = [Number(lng), Number(lat)];
+        if (!isValidCoordinates(coords)) {
+          ack({ ok: false, code: 'INVALID_COORDINATES' });
+          return;
         }
+
+        const updatedAt = new Date();
+        const partner = await DeliveryPartner.findOneAndUpdate(
+          { user: socket.user._id, status: 'ACTIVE' },
+          {
+            $set: {
+              currentLocation: { type: 'Point', coordinates: coords },
+              locationUpdatedAt: updatedAt,
+              gpsPermissionGranted: true,
+              ...(accuracy !== undefined ? { lastLocationAccuracy: Number(accuracy) } : {}),
+              ...(heading !== undefined ? { heading: Number(heading) } : {}),
+              ...(speedKmh !== undefined ? { speedKmh: Number(speedKmh) } : {}),
+            },
+          },
+          { new: true }
+        );
+        if (!partner) {
+          ack({ ok: false, code: 'PARTNER_NOT_ACTIVE' });
+          return;
+        }
+
+        ack({ ok: true, updatedAt });
+        if (partner.activeOrderIds?.length) {
+          const activeOrders = await QuickOrder.find({
+            _id: { $in: partner.activeOrderIds },
+            status: { $nin: ['DELIVERED', 'CANCELLED', 'REJECTED'] },
+          })
+            .select('store deliveryAddress status trackingMeta estimatedMinutes estimatedDeliveryAt orderNumber')
+            .populate('store', 'location name address prepTimeMinutes');
+
+          Promise.all(
+            activeOrders.map((activeOrder) =>
+              updateOrderTrackingTelemetry({
+                order: activeOrder,
+                riderCoords: coords,
+                updatedAt,
+              })
+            )
+          ).catch((err) => {
+            console.error('[Socket.IO] Delivery tracking update failed:', err.message);
+          });
+        }
+      } catch (err) {
+        console.error('[Socket.IO] Delivery location update failed:', err.message);
+        ack({ ok: false, code: 'LOCATION_UPDATE_FAILED' });
       }
     });
   });

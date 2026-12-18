@@ -3,6 +3,7 @@ const QuickOrder = require('../models/QuickOrder');
 const Product = require('../models/Product');
 const Settlement = require('../models/Settlement');
 const User = require('../models/User');
+const CityZone = require('../models/CityZone');
 const { sendSuccess, sendError, presentOrderForRole } = require('../views/apiResponseView');
 const { restoreStockAtomic } = require('../services/inventoryService');
 const { initiateAutoDispatch } = require('../services/dispatchService');
@@ -15,11 +16,16 @@ const {
   normalizePhoneNumber,
   parseOptionalCoordinates,
   didStoreLocationChange,
+  hasValidGeoPoint,
 } = require('../services/addressValidationService');
 
 let ioInstance = null;
 function setStoreSocketIo(io) {
   ioInstance = io;
+}
+
+async function findActiveZoneForPincode(pincode) {
+  return CityZone.findOne({ pincodes: pincode, isActive: true }).select('_id').lean();
 }
 
 async function registerStore(req, res, next) {
@@ -50,6 +56,7 @@ async function registerStore(req, res, next) {
     }
 
     const validatedAddress = buildStructuredAddress(address, { isStore: true });
+    const activeZone = await findActiveZoneForPincode(validatedAddress.pincode);
     const ownerName = String(ownerDetails?.fullName || req.user.name || '').trim();
     if (!ownerName || ownerName.length < 2) {
       return sendError(res, { status: 400, message: 'Store owner full name is required', code: 'INVALID_OWNER_NAME' });
@@ -83,6 +90,7 @@ async function registerStore(req, res, next) {
         emailVerified: Boolean(ownerDetails?.emailVerified ?? true),
       },
       address: validatedAddress,
+      ...(activeZone ? { cityZone: activeZone._id } : {}),
       addressVerified: false,
       ...(validCoords ? { location: { type: 'Point', coordinates: validCoords } } : {}),
       serviceRadiusKm,
@@ -180,6 +188,8 @@ async function applyStoreLocationMutation(store, body, actorReq) {
   }
   if (nextAddress) {
     store.address = nextAddress;
+    const activeZone = await findActiveZoneForPincode(nextAddress.pincode);
+    store.cityZone = activeZone?._id;
   }
   if (nextCoords === null) {
     store.location = undefined;
@@ -397,6 +407,20 @@ async function updateSellerOrderStatus(req, res, next) {
         message: `Invalid status transition from ${order.status} to ${status}`,
         code: 'INVALID_STATUS_TRANSITION',
       });
+    }
+
+    if (status === 'READY_FOR_PICKUP') {
+      const store = await Store.findById(order.store).select('status addressVerified location cityZone').lean();
+      const activeZone = store?.cityZone
+        ? await CityZone.exists({ _id: store.cityZone, isActive: true })
+        : null;
+      if (store?.status !== 'ACTIVE' || !store.addressVerified || !hasValidGeoPoint(store.location) || !activeZone) {
+        return sendError(res, {
+          status: 409,
+          message: 'A verified active store GPS location and active delivery service zone are required before dispatch can start',
+          code: activeZone ? 'STORE_GPS_NOT_VERIFIED' : 'STORE_SERVICE_ZONE_NOT_CONFIGURED',
+        });
+      }
     }
 
     if (status === 'REJECTED') {

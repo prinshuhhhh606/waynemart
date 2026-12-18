@@ -47,7 +47,10 @@ const env = {
   defaultDeliveryFee: Number(process.env.DEFAULT_DELIVERY_FEE || 29),
   freeDeliveryThreshold: Number(process.env.FREE_DELIVERY_THRESHOLD || 499),
   dispatchAcceptTimeoutSeconds: Number(process.env.DISPATCH_ACCEPT_TIMEOUT_SECONDS || 25),
-  dispatchMaxRadiusKm: Number(process.env.DISPATCH_MAX_RADIUS_KM || 10),
+  dispatchRecoveryIntervalMs: Math.min(
+    30000,
+    Math.max(1000, Number(process.env.DISPATCH_RECOVERY_INTERVAL_MS) || 5000)
+  ),
 };
 
 module.exports = env;

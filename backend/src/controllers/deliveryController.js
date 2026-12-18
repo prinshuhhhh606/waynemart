@@ -11,6 +11,8 @@ const { createLedgerEntry } = require('../services/paymentService');
 const { sendNotification } = require('../services/notificationService');
 const { emitDomainEvent, recordAudit } = require('../services/auditService');
 const { isValidCoordinates, updateOrderTrackingTelemetry } = require('../services/trackingService');
+const { parseOptionalCoordinates, hasValidGeoPoint } = require('../services/addressValidationService');
+const { haversineDistanceKm } = require('../services/pricingService');
 
 function sha256(val) {
   return crypto.createHash('sha256').update(String(val)).digest('hex');
@@ -39,9 +41,10 @@ async function registerDeliveryPartner(req, res, next) {
       vehicleType = 'BIKE',
       vehicleNumber,
       bankDetails = {},
-      lat = 12.9716,
-      lng = 77.5946,
+      lat,
+      lng,
     } = req.body;
+    const initialCoords = parseOptionalCoordinates(lat, lng);
 
     const acct = bankDetails.accountNumber || '';
     const partner = await DeliveryPartner.create({
@@ -64,8 +67,13 @@ async function registerDeliveryPartner(req, res, next) {
         ifscCode: bankDetails.ifscCode || '',
         upiId: bankDetails.upiId || '',
       },
-      currentLocation: { type: 'Point', coordinates: [Number(lng), Number(lat)] },
-      locationUpdatedAt: new Date(),
+      ...(initialCoords
+        ? {
+            currentLocation: { type: 'Point', coordinates: initialCoords },
+            locationUpdatedAt: new Date(),
+            gpsPermissionGranted: true,
+          }
+        : {}),
       status: 'PENDING_VERIFICATION',
     });
 
@@ -117,22 +125,32 @@ async function getDeliveryDashboard(req, res, next) {
         status: 'OFFERED',
         currentOfferExpiresAt: { $gt: new Date() },
       })
-        .populate({ path: 'order', select: 'orderNumber priceSnapshot deliveryAddress items store createdAt' })
-        .populate('store', 'name address location'),
+        .select({ order: 1, store: 1, currentOfferExpiresAt: 1, attempts: { $slice: -1 } })
+        .populate({ path: 'order', select: 'orderNumber priceSnapshot.deliveryFeeEarning deliveryAddress.city createdAt' })
+        .populate('store', 'name address location')
+        .lean(),
       QuickOrder.find({
         deliveryPartner: partner._id,
         status: { $in: ['READY_FOR_PICKUP', 'PICKED_UP', 'OUT_FOR_DELIVERY'] },
       })
+        .select(
+          'orderNumber status priceSnapshot.grandTotal priceSnapshot.deliveryFeeEarning deliveryAddress.line1 deliveryAddress.city deliveryAddress.location deliveryAddress.phone deliveryAddress.contactlessDelivery store paymentMethod trackingMeta.trackingPhase createdAt'
+        )
         .populate('store', 'name address location phone')
-        .sort({ createdAt: -1 }),
+        .sort({ createdAt: -1 })
+        .lean(),
       QuickOrder.find({
         deliveryPartner: partner._id,
         status: { $in: ['DELIVERED', 'CANCELLED'] },
       })
+        .select(
+          'orderNumber status store deliveryAddress.line1 priceSnapshot.deliveryFeeEarning deliveredAt updatedAt createdAt'
+        )
         .populate('store', 'name address')
         .sort({ deliveredAt: -1, createdAt: -1 })
-        .limit(40),
-      Settlement.find({ deliveryPartner: partner._id }).sort({ createdAt: -1 }).limit(10),
+        .limit(40)
+        .lean(),
+      Settlement.find({ deliveryPartner: partner._id }).sort({ createdAt: -1 }).limit(10).lean(),
     ]);
 
     const todayEarnings = historyOrders
@@ -268,6 +286,9 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
 async function respondAssignment(req, res, next) {
   try {
     const { decision, rejectionReason } = req.body;
+    if (!['ACCEPT', 'REJECT'].includes(decision)) {
+      return sendError(res, { status: 400, message: 'Decision must be ACCEPT or REJECT', code: 'INVALID_DECISION' });
+    }
     const result = await respondToAssignment({
       assignmentId: req.params.assignmentId,
       partnerId: req.deliveryPartner._id,
@@ -283,15 +304,139 @@ async function respondAssignment(req, res, next) {
   }
 }
 
+async function markArrivedAtStore(req, res, next) {
+  try {
+    const partner = req.deliveryPartner;
+    const order = await QuickOrder.findOne({
+      _id: req.params.orderId,
+      deliveryPartner: partner._id,
+      status: 'READY_FOR_PICKUP',
+    }).populate('store', 'location name owner status addressVerified');
+    if (!order) {
+      return sendError(res, { status: 404, message: 'Assigned pickup order not found', code: 'ORDER_NOT_FOUND' });
+    }
+
+    const storeCoords = order.store?.location?.coordinates;
+    const riderCoords = partner.currentLocation?.coordinates;
+    if (
+      order.store?.status !== 'ACTIVE' ||
+      !order.store.addressVerified ||
+      !hasValidGeoPoint(order.store?.location) ||
+      !isValidCoordinates(riderCoords) ||
+      !partner.locationUpdatedAt ||
+      Date.now() - new Date(partner.locationUpdatedAt).getTime() > 2 * 60 * 1000
+    ) {
+      return sendError(res, {
+        status: 409,
+        message: 'Verified store and live rider GPS coordinates are required',
+        code: 'GPS_REQUIRED',
+      });
+    }
+    if (haversineDistanceKm(storeCoords, riderCoords) > 0.25) {
+      return sendError(res, {
+        status: 409,
+        message: 'Move within 250 metres of the store to mark arrival',
+        code: 'RIDER_NOT_AT_STORE',
+      });
+    }
+
+    if (order.trackingMeta?.trackingPhase === 'RIDER_ARRIVED_AT_SELLER') {
+      return sendSuccess(res, { message: 'Arrival already recorded', data: { orderId: order._id } });
+    }
+
+    const arrivedAt = new Date();
+    const updatedOrder = await QuickOrder.findOneAndUpdate(
+      {
+        _id: order._id,
+        deliveryPartner: partner._id,
+        status: 'READY_FOR_PICKUP',
+        'trackingMeta.trackingPhase': { $ne: 'RIDER_ARRIVED_AT_SELLER' },
+      },
+      {
+        $set: { 'trackingMeta.trackingPhase': 'RIDER_ARRIVED_AT_SELLER' },
+        $push: {
+          timeline: {
+            status: 'RIDER_ARRIVED_AT_SELLER',
+            note: `Delivery partner arrived at ${order.store.name}`,
+            actorRole: 'DELIVERY_PARTNER',
+            actorId: req.user._id,
+            timestamp: arrivedAt,
+          },
+        },
+      },
+      { new: true }
+    );
+    if (!updatedOrder) {
+      return sendError(res, {
+        status: 409,
+        message: 'Pickup state changed before arrival could be recorded',
+        code: 'PICKUP_STATE_CHANGED',
+      });
+    }
+
+    const payload = {
+      orderId: updatedOrder._id,
+      orderNumber: updatedOrder.orderNumber,
+      status: updatedOrder.status,
+      trackingPhase: 'RIDER_ARRIVED_AT_SELLER',
+      arrivedAt,
+    };
+    if (ioInstance) {
+      ioInstance.to(`order:${updatedOrder._id}`).emit('delivery:pickup:arrived', payload);
+      ioInstance.to(`store:${order.store._id}`).emit('delivery:pickup:arrived', payload);
+      ioInstance.to(`store:${order.store._id}`).emit('order:updated', payload);
+    }
+    sendNotification({
+      recipientId: order.store.owner,
+      eventType: 'RIDER_ARRIVED_AT_STORE',
+      title: `Rider arrived for #${order.orderNumber}`,
+      body: `The delivery partner has arrived at ${order.store.name} for pickup.`,
+      metadata: { orderId: order._id },
+    }).catch(() => {});
+
+    return sendSuccess(res, { message: 'Store arrival recorded', data: payload });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 async function verifyPickup(req, res, next) {
   try {
     const { otp } = req.body;
-    const order = await QuickOrder.findOne({ _id: req.params.orderId, deliveryPartner: req.deliveryPartner._id });
+    const order = await QuickOrder.findOne({ _id: req.params.orderId, deliveryPartner: req.deliveryPartner._id }).populate(
+      'store',
+      'location status addressVerified'
+    );
     if (!order) {
       return sendError(res, { status: 404, message: 'Assigned order not found', code: 'ORDER_NOT_FOUND' });
     }
     if (['OUT_FOR_DELIVERY', 'DELIVERED'].includes(order.status)) {
       return sendError(res, { status: 409, message: 'Order pickup already verified', code: 'ALREADY_PICKED_UP' });
+    }
+    if (order.status !== 'READY_FOR_PICKUP') {
+      return sendError(res, { status: 409, message: 'Order is not ready for pickup', code: 'INVALID_PICKUP_STATE' });
+    }
+    if (order.trackingMeta?.trackingPhase !== 'RIDER_ARRIVED_AT_SELLER') {
+      return sendError(res, {
+        status: 409,
+        message: 'Mark arrival at the store before verifying pickup',
+        code: 'RIDER_NOT_AT_STORE',
+      });
+    }
+    if (
+      order.store?.status !== 'ACTIVE' ||
+      !order.store.addressVerified ||
+      !hasValidGeoPoint(order.store.location) ||
+      !isValidCoordinates(req.deliveryPartner.currentLocation?.coordinates) ||
+      !req.deliveryPartner.locationUpdatedAt ||
+      Date.now() - new Date(req.deliveryPartner.locationUpdatedAt).getTime() > 2 * 60 * 1000 ||
+      haversineDistanceKm(order.store.location.coordinates, req.deliveryPartner.currentLocation.coordinates) > 0.25
+    ) {
+      return sendError(res, {
+        status: 409,
+        message: 'A fresh rider GPS fix within 250 metres of the verified store is required',
+        code: 'RIDER_NOT_AT_STORE',
+      });
     }
     if (!otp || !String(otp).trim()) {
       return sendError(res, { status: 400, message: 'Store pickup OTP is required', code: 'OTP_REQUIRED' });
@@ -299,7 +444,14 @@ async function verifyPickup(req, res, next) {
 
     const entered = String(otp).trim();
     const expectedHash = order.pickupOtpHash || (order.pickupOtp ? sha256(order.pickupOtp) : '');
-    if (expectedHash && sha256(entered) !== expectedHash) {
+    if (!expectedHash) {
+      return sendError(res, {
+        status: 409,
+        message: 'Pickup OTP is not configured for this order',
+        code: 'PICKUP_OTP_NOT_CONFIGURED',
+      });
+    }
+    if (sha256(entered) !== expectedHash) {
       return sendError(res, { status: 400, message: 'Invalid pickup OTP', code: 'INVALID_PICKUP_OTP' });
     }
 
@@ -339,7 +491,9 @@ async function verifyPickup(req, res, next) {
       };
       ioInstance.to(`order:${order._id}`).emit('order:status_updated', payload);
       ioInstance.to(`order:${order._id}`).emit('ORDER_PICKED_UP', payload);
+      ioInstance.to(`order:${order._id}`).emit('delivery:pickup:verified', payload);
       ioInstance.to(`store:${order.store}`).emit('order:updated', payload);
+      ioInstance.to(`store:${order.store}`).emit('delivery:pickup:verified', payload);
     }
 
     sendNotification({
@@ -526,6 +680,7 @@ module.exports = {
   getDeliveryDashboard,
   toggleOnlineAndHeartbeat,
   respondAssignment,
+  markArrivedAtStore,
   verifyPickup,
   confirmDelivery,
   reportDeliveryIssue,

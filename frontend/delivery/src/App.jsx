@@ -36,6 +36,22 @@ function consumeSsoHash(tokenKey, refreshKey) {
   }
 }
 
+const OfferExpiryCountdown = React.memo(function OfferExpiryCountdown({ expiresAt }) {
+  const [nowMs, setNowMs] = useState(Date.now());
+
+  useEffect(() => {
+    const timerId = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timerId);
+  }, []);
+
+  const secondsLeft = Math.max(0, Math.floor((new Date(expiresAt).getTime() - nowMs) / 1000));
+  return (
+    <span className="flex items-center gap-1 text-xs font-extrabold text-red-700">
+      <Clock className="w-3.5 h-3.5" /> {secondsLeft}s left
+    </span>
+  );
+});
+
 function DeliveryPartnerApp() {
   const [user, setUser] = useState(null);
   const [checkingSession, setCheckingSession] = useState(() =>
@@ -64,6 +80,7 @@ function DeliveryPartnerApp() {
   const [partner, setPartner] = useState(null);
   const [kpis, setKpis] = useState({});
   const [offers, setOffers] = useState([]);
+  const [incomingOffer, setIncomingOffer] = useState(null);
   const [activeOrders, setActiveOrders] = useState([]);
   const [history, setHistory] = useState([]);
   const [settlements, setSettlements] = useState([]);
@@ -83,18 +100,14 @@ function DeliveryPartnerApp() {
 
   const socketRef = useRef(null);
   const latestCoordsRef = useRef(null);
-  const [nowMs, setNowMs] = useState(Date.now());
+  const gpsPingInFlightRef = useRef(false);
+  const handledOfferIdsRef = useRef(new Set());
   const [toast, setToast] = useState('');
 
   const notify = (m) => {
     setToast(m);
     setTimeout(() => setToast(''), 3000);
   };
-
-  useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -162,13 +175,61 @@ function DeliveryPartnerApp() {
   useEffect(() => {
     const token = localStorage.getItem('waynemart_delivery_token');
     if (!token || !user) return;
-    const socket = io(SOCKET_URL, { auth: { token } });
+    const socket = io(SOCKET_URL, {
+      auth: (callback) => callback({ token: localStorage.getItem('waynemart_delivery_token') }),
+      transports: ['websocket', 'polling'],
+      tryAllTransports: true,
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
+      timeout: 20000,
+    });
     socketRef.current = socket;
+    let hasConnected = false;
+    const onConnect = () => {
+      if (hasConnected) loadDashboard();
+      hasConnected = true;
+    };
+    socket.on('connect_error', (error) => {
+      console.warn('[Delivery Panel] Socket connection failed:', error.message);
+    });
 
-    socket.on('dispatch:new_offer', () => {
-      notify('New 10 KM nearby delivery request received!');
+    socket.on('connect', onConnect);
+    socket.on('delivery:request:new', (payload) => {
+      const offer = {
+        _id: payload.assignmentId,
+        order: {
+          _id: payload.orderId,
+          orderNumber: payload.orderNumber,
+          deliveryAddress: payload.deliveryAddress || { city: payload.dropArea },
+          preferredVehicleType: payload.vehicleRequirement,
+        },
+        store: { name: payload.storeName, address: payload.pickupAddress },
+        currentOfferExpiresAt: payload.expiresAt,
+        earningEstimate: payload.earningEstimate,
+        attempts: [
+          {
+            distanceKm: payload.distanceKm,
+            deliveryDistanceKm: payload.deliveryDistanceKm,
+            estimatedPickupMin: payload.estimatedPickupMin,
+          },
+        ],
+      };
+      setTab('duty');
+      setIncomingOffer(offer);
+      notify('New nearby delivery request received!');
       loadDashboard();
     });
+    const closeOffer = (payload) => {
+      handledOfferIdsRef.current.add(String(payload.assignmentId));
+      setIncomingOffer((current) =>
+        current && String(current._id) === String(payload.assignmentId) ? null : current
+      );
+      loadDashboard();
+    };
+    socket.on('delivery:request:expired', closeOffer);
+    socket.on('delivery:request:rejected', closeOffer);
     socket.on('dispatch:manual_assigned', () => {
       notify('Admin assigned a delivery order to you!');
       loadDashboard();
@@ -179,29 +240,62 @@ function DeliveryPartnerApp() {
     };
   }, [user?.id]);
 
-  const pushGpsUpdate = async (coordsData, isOnlineFlag) => {
-    try {
-      await api.post('/delivery/heartbeat', {
-        isOnline: isOnlineFlag,
-        lat: coordsData.lat,
-        lng: coordsData.lng,
-        accuracy: coordsData.accuracy,
-        heading: coordsData.heading,
-        speedKmh: coordsData.speedKmh,
-        gpsPermissionGranted: true,
-      });
-      if (socketRef.current && socketRef.current.connected) {
-        activeOrders.forEach((ord) => {
-          socketRef.current?.emit('delivery:location_ping', {
-            orderId: ord._id,
+  useEffect(() => {
+    if (incomingOffer) return;
+    const pendingOffer = offers.find(
+      (offer) =>
+        !handledOfferIdsRef.current.has(String(offer._id)) &&
+        new Date(offer.currentOfferExpiresAt).getTime() > Date.now()
+    );
+    if (pendingOffer) setIncomingOffer(pendingOffer);
+  }, [offers, incomingOffer]);
+
+  const pushGpsUpdate = async (coordsData, isOnlineFlag, forceHeartbeat = false) => {
+    if (gpsPingInFlightRef.current) return;
+    gpsPingInFlightRef.current = true;
+    const payload = {
+      isOnline: isOnlineFlag,
+      lat: coordsData.lat,
+      lng: coordsData.lng,
+      accuracy: coordsData.accuracy,
+      heading: coordsData.heading,
+      speedKmh: coordsData.speedKmh,
+      gpsPermissionGranted: true,
+    };
+
+    if (!forceHeartbeat && socketRef.current?.connected) {
+      try {
+        socketRef.current.timeout(5000).emit('delivery:location_ping', payload, (error, response) => {
+          gpsPingInFlightRef.current = false;
+          if (error || !response?.ok) {
+            setGpsStatus((prev) => ({
+              ...prev,
+              state: 'ERROR',
+              error: 'Unable to sync live GPS. Reconnecting or retrying shortly.',
+            }));
+            return;
+          }
+          setGpsStatus({
+            state: 'ACTIVE',
             lat: coordsData.lat,
             lng: coordsData.lng,
             accuracy: coordsData.accuracy,
-            heading: coordsData.heading,
-            speedKmh: coordsData.speedKmh,
+            lastSyncedAt: new Date().toLocaleTimeString(),
           });
         });
+      } catch {
+        gpsPingInFlightRef.current = false;
+        setGpsStatus((prev) => ({
+          ...prev,
+          state: 'ERROR',
+          error: 'Unable to sync live GPS. Reconnecting or retrying shortly.',
+        }));
       }
+      return;
+    }
+
+    try {
+      await api.post('/delivery/heartbeat', payload);
       setGpsStatus({
         state: 'ACTIVE',
         lat: coordsData.lat,
@@ -210,7 +304,13 @@ function DeliveryPartnerApp() {
         lastSyncedAt: new Date().toLocaleTimeString(),
       });
     } catch {
-      // swallow transient heartbeat error cleanly
+      setGpsStatus((prev) => ({
+        ...prev,
+        state: 'ERROR',
+        error: 'GPS sync failed. Check your connection and retry.',
+      }));
+    } finally {
+      gpsPingInFlightRef.current = false;
     }
   };
 
@@ -397,7 +497,7 @@ function DeliveryPartnerApp() {
           accuracy: Math.round(pos.coords.accuracy || 15),
         };
         latestCoordsRef.current = coords;
-        await pushGpsUpdate(coords, partner.isOnline);
+        await pushGpsUpdate(coords, partner.isOnline, true);
         notify('GPS coordinates synced!');
       },
       () => notify('Could not sync GPS — check location permission'),
@@ -408,11 +508,19 @@ function DeliveryPartnerApp() {
   const handleOfferDecision = async (assignmentId, decision, rejectionReason) => {
     try {
       await api.post(`/delivery/assignments/${assignmentId}/respond`, { decision, rejectionReason });
+      handledOfferIdsRef.current.add(String(assignmentId));
       setRejectOfferTarget(null);
+      setIncomingOffer(null);
       notify(decision === 'ACCEPT' ? 'Accepted! Navigate to pickup store.' : 'Offer declined; searching next eligible partner.');
       await loadDashboard();
     } catch (err) {
       notify(err?.response?.data?.message || 'Could not respond to offer');
+      if ([404, 409].includes(err?.response?.status)) {
+        handledOfferIdsRef.current.add(String(assignmentId));
+        setIncomingOffer(null);
+        setRejectOfferTarget(null);
+      }
+      await loadDashboard();
     }
   };
 
@@ -430,6 +538,20 @@ function DeliveryPartnerApp() {
     } catch (err) {
       const msg = err?.response?.data?.message || 'Invalid pickup OTP';
       setCardErrorMap((p) => ({ ...p, [orderId]: msg }));
+    }
+  };
+
+  const handleArrivedAtStore = async (orderId) => {
+    setCardErrorMap((current) => ({ ...current, [orderId]: '' }));
+    try {
+      await api.post(`/delivery/orders/${orderId}/arrived`);
+      notify('Arrival recorded. Ask the seller for the pickup OTP.');
+      await loadDashboard();
+    } catch (err) {
+      setCardErrorMap((current) => ({
+        ...current,
+        [orderId]: err?.response?.data?.message || 'Unable to record store arrival.',
+      }));
     }
   };
 
@@ -537,6 +659,36 @@ function DeliveryPartnerApp() {
   const acceptanceRate = partner?.metrics?.offeredCount
     ? Math.round((partner.metrics.acceptedCount / partner.metrics.offeredCount) * 100)
     : 100;
+  const incomingOfferAttempt = incomingOffer?.attempts?.[incomingOffer.attempts.length - 1];
+  const incomingPickupAddress = incomingOffer?.store?.address
+    ? [
+        incomingOffer.store.address.shopNumber,
+        incomingOffer.store.address.line1,
+        incomingOffer.store.address.area,
+        incomingOffer.store.address.city,
+        incomingOffer.store.address.pincode,
+      ]
+        .filter(Boolean)
+        .join(', ')
+    : 'Pickup address unavailable';
+  const incomingCustomerAddress = incomingOffer?.order?.deliveryAddress
+    ? [
+        incomingOffer.order.deliveryAddress.houseNumber,
+        incomingOffer.order.deliveryAddress.line1,
+        incomingOffer.order.deliveryAddress.street,
+        incomingOffer.order.deliveryAddress.area,
+        incomingOffer.order.deliveryAddress.line2,
+        incomingOffer.order.deliveryAddress.landmark,
+        incomingOffer.order.deliveryAddress.city,
+        incomingOffer.order.deliveryAddress.state,
+        incomingOffer.order.deliveryAddress.pincode,
+      ]
+        .filter(Boolean)
+        .filter((value, index, values) => values.indexOf(value) === index)
+        .join(', ')
+    : 'Customer address unavailable';
+  const incomingDeliveryFee =
+    incomingOffer?.order?.priceSnapshot?.deliveryFeeEarning ?? incomingOffer?.earningEstimate;
 
   return (
     <div className="min-h-screen pb-16 max-w-2xl mx-auto px-3 sm:px-5 pt-3">
@@ -691,7 +843,7 @@ function DeliveryPartnerApp() {
             <div className="space-y-4">
               <AnimatePresence>
                 {offers.map((offer) => {
-                  const secsLeft = Math.max(0, Math.floor((new Date(offer.currentOfferExpiresAt).getTime() - nowMs) / 1000));
+                    const attempt = offer.attempts?.[offer.attempts.length - 1];
                   return (
                     <motion.div
                       key={offer._id}
@@ -705,15 +857,30 @@ function DeliveryPartnerApp() {
                         <span className="px-3 py-1 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-900">
                           10KM DISPATCH • #{offer.order?.orderNumber}
                         </span>
-                        <span className="flex items-center gap-1 text-xs font-extrabold text-red-700">
-                          <Clock className="w-3.5 h-3.5" /> {secsLeft}s left
-                        </span>
+                        <OfferExpiryCountdown expiresAt={offer.currentOfferExpiresAt} />
                       </div>
                       <div className="text-sm font-bold">
                         {offer.store?.name} ({offer.store?.address?.city}) → {offer.order?.deliveryAddress?.city || 'Drop Area'}
                       </div>
                       <div className="text-xs opacity-75">
-                        Estimated Payout: <strong>₹{offer.order?.priceSnapshot?.deliveryFeeEarning || 35}</strong>
+                        Pickup: {offer.store?.address?.line1}
+                      </div>
+                      <div className="text-xs opacity-75">
+                        {Number.isFinite(attempt?.distanceKm) ? `${attempt.distanceKm.toFixed(1)} km from you` : 'Distance unavailable'}
+                        {' • '}
+                        {Number.isFinite(attempt?.deliveryDistanceKm)
+                          ? `${attempt.deliveryDistanceKm.toFixed(1)} km to customer`
+                          : 'Customer GPS unavailable'}
+                        {' • '}
+                        ETA {attempt?.estimatedPickupMin || 2} min
+                      </div>
+                      <div className="text-xs opacity-75">
+                        Estimated Payout:{' '}
+                        <strong>
+                          {Number.isFinite(offer.order?.priceSnapshot?.deliveryFeeEarning)
+                            ? `₹${offer.order.priceSnapshot.deliveryFeeEarning}`
+                            : 'Not configured'}
+                        </strong>
                       </div>
                       <div className="grid grid-cols-2 gap-2.5 pt-1">
                         <button
@@ -800,6 +967,14 @@ function DeliveryPartnerApp() {
 
                     {ord.status === 'READY_FOR_PICKUP' ? (
                       <div className="flex flex-col sm:flex-row gap-2">
+                        {ord.trackingMeta?.trackingPhase !== 'RIDER_ARRIVED_AT_SELLER' && (
+                          <button
+                            onClick={() => handleArrivedAtStore(ord._id)}
+                            className="w-full sm:w-auto px-4 py-2.5 rounded-full text-xs font-extrabold border cursor-pointer"
+                          >
+                            Arrived at Store
+                          </button>
+                        )}
                         <input
                           placeholder="Enter Store Pickup OTP *"
                           value={otpInputs[`pickup_${ord._id}`] || ''}
@@ -808,8 +983,12 @@ function DeliveryPartnerApp() {
                         />
                         <button
                           onClick={() => handlePickup(ord._id)}
+                          disabled={ord.trackingMeta?.trackingPhase !== 'RIDER_ARRIVED_AT_SELLER'}
                           className="w-full sm:w-auto px-4 py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
-                          style={{ backgroundColor: 'var(--bg-noir)' }}
+                          style={{
+                            backgroundColor: 'var(--bg-noir)',
+                            opacity: ord.trackingMeta?.trackingPhase === 'RIDER_ARRIVED_AT_SELLER' ? 1 : 0.5,
+                          }}
                         >
                           Verify Pickup
                         </button>
@@ -913,6 +1092,100 @@ function DeliveryPartnerApp() {
           )}
         </div>
       )}
+
+      <AnimatePresence>
+        {incomingOffer && !rejectOfferTarget && (
+          <motion.div
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-4"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            role="presentation"
+          >
+            <motion.section
+              className="themed-card w-full max-w-lg rounded-[28px] p-5 sm:p-6 space-y-4 shadow-2xl"
+              initial={{ y: 18, scale: 0.97 }}
+              animate={{ y: 0, scale: 1 }}
+              exit={{ y: 12, scale: 0.98 }}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="incoming-delivery-title"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-700">New delivery request</p>
+                  <h2 id="incoming-delivery-title" className="font-editorial text-2xl font-bold">
+                    Order #{incomingOffer.order?.orderNumber || '—'}
+                  </h2>
+                  <p className="text-[11px] opacity-65 break-all">
+                    Order ID: {String(incomingOffer.order?._id || incomingOffer.orderId || 'Unavailable')}
+                  </p>
+                </div>
+                {incomingOffer.currentOfferExpiresAt && (
+                  <OfferExpiryCountdown expiresAt={incomingOffer.currentOfferExpiresAt} />
+                )}
+              </div>
+
+              <div className="grid gap-3 text-xs">
+                <div>
+                  <div className="font-bold">Pickup · {incomingOffer.store?.name || 'Store'}</div>
+                  <div className="opacity-75">{incomingPickupAddress}</div>
+                </div>
+                <div>
+                  <div className="font-bold">Customer delivery address</div>
+                  <div className="opacity-75">{incomingCustomerAddress}</div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-xl p-3" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                    <div className="opacity-70">Distance to pickup</div>
+                    <strong>
+                      {Number.isFinite(incomingOfferAttempt?.distanceKm)
+                        ? `${incomingOfferAttempt.distanceKm.toFixed(1)} km`
+                        : 'Unavailable'}
+                    </strong>
+                  </div>
+                  <div className="rounded-xl p-3" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                    <div className="opacity-70">Delivery earning</div>
+                    <strong>
+                      {Number.isFinite(incomingDeliveryFee) ? `₹${incomingDeliveryFee}` : 'Not configured'}
+                    </strong>
+                  </div>
+                </div>
+                <div className="flex justify-between gap-2 text-[11px] opacity-75">
+                  <span>Vehicle: {incomingOffer.order?.preferredVehicleType || 'Any eligible vehicle'}</span>
+                  <span>
+                    Customer distance:{' '}
+                    {Number.isFinite(incomingOfferAttempt?.deliveryDistanceKm)
+                      ? `${incomingOfferAttempt.deliveryDistanceKm.toFixed(1)} km`
+                      : 'Unavailable'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRejectOfferTarget(incomingOffer);
+                    setIncomingOffer(null);
+                  }}
+                  className="py-3 rounded-full text-sm font-bold bg-red-100 text-red-800 cursor-pointer"
+                >
+                  Reject
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOfferDecision(incomingOffer._id, 'ACCEPT')}
+                  className="py-3 rounded-full text-sm font-extrabold text-white cursor-pointer"
+                  style={{ backgroundColor: 'var(--botanical)' }}
+                >
+                  Accept Request
+                </button>
+              </div>
+            </motion.section>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <AnimatePresence>
         {rejectOfferTarget && (

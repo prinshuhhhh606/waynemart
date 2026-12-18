@@ -90,6 +90,7 @@ function AdminCommandCenter() {
   const [rejectProductReason, setRejectProductReason] = useState('');
 
   const [partners, setPartners] = useState([]);
+  const [partnerZones, setPartnerZones] = useState({});
   const [orders, setOrders] = useState([]);
   const [orderSearch, setOrderSearch] = useState('');
   const [dispatchData, setDispatchData] = useState(null);
@@ -183,7 +184,16 @@ function AdminCommandCenter() {
       if (results[3].status === 'fulfilled' && results[3].value.data.meta?.counts) {
         setProductCounts(results[3].value.data.meta.counts);
       }
-      setPartners(val(4, []));
+      const partnerList = val(4, []);
+      setPartners(partnerList);
+      setPartnerZones(
+        Object.fromEntries(
+          partnerList.map((partner) => [
+            partner._id,
+            (partner.operatingZones || []).map((zone) => String(zone?._id || zone)),
+          ])
+        )
+      );
       setOrders(val(5, []));
       setDispatchData(val(6, null));
       setSettlements(val(7, []));
@@ -254,7 +264,19 @@ function AdminCommandCenter() {
     if (!user) return;
     const token = localStorage.getItem('waynemart_admin_token');
     if (!token) return;
-    const socket = io(SOCKET_URL, { auth: { token } });
+    const socket = io(SOCKET_URL, {
+      auth: { token },
+      transports: ['websocket', 'polling'],
+      tryAllTransports: true,
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
+      timeout: 20000,
+    });
+    socket.on('connect_error', (error) => {
+      console.warn('[Admin Panel] Socket connection failed:', error.message);
+    });
     socket.on('dispatch:unassigned', (d) => {
       notify(`Dispatch alert: Order #${d.orderNumber} needs manual assignment`);
       loadAll();
@@ -355,10 +377,18 @@ function AdminCommandCenter() {
     }
   };
 
-  const updatePartnerStatus = async (partnerId, status) => {
-    await api.patch(`/admin/delivery-partners/${partnerId}/status`, { status, verified: status === 'ACTIVE' });
-    notify(`Delivery partner updated to ${status}`);
-    await loadAll();
+  const updatePartnerStatus = async (partnerId, status, operatingZones = partnerZones[partnerId] || []) => {
+    try {
+      await api.patch(`/admin/delivery-partners/${partnerId}/status`, {
+        status,
+        verified: status === 'ACTIVE',
+        operatingZones,
+      });
+      notify(`Delivery partner updated to ${status}`);
+      await loadAll();
+    } catch (err) {
+      notify(err?.response?.data?.message || 'Could not update delivery partner service areas');
+    }
   };
 
   const handleManualAssign = async (orderId) => {
@@ -527,7 +557,7 @@ function AdminCommandCenter() {
             <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center shrink-0"><ShieldCheck className="w-4 h-4" /></div>
             <div className="min-w-0">
               <div className="font-editorial text-base sm:text-lg font-bold leading-none truncate">WAYNEMART COMMAND</div>
-              <div className="hidden sm:block text-[10px] opacity-75 truncate">{user.role} • {config?.dispatchRadiusKm ?? 10} KM Auto-Dispatch</div>
+              <div className="hidden sm:block text-[10px] opacity-75 truncate">{user.role} • 10 KM Auto-Dispatch</div>
             </div>
           </div>
         </div>
@@ -983,10 +1013,42 @@ function AdminCommandCenter() {
                     <p className="text-[11px] opacity-70 flex items-center gap-1 mt-0.5">
                       <MapPin className="w-3 h-3" /> GPS: {p.currentLocation?.coordinates?.[1]?.toFixed(4)}, {p.currentLocation?.coordinates?.[0]?.toFixed(4)}
                     </p>
+                    <fieldset className="mt-3">
+                      <legend className="text-[11px] font-bold">Dispatch service zones (required to activate)</legend>
+                      <div className="mt-1 flex flex-wrap gap-2">
+                        {zones.filter((zone) => zone.isActive).map((zone) => {
+                          const selectedZones = partnerZones[p._id] || [];
+                          const selected = selectedZones.includes(String(zone._id));
+                          return (
+                            <label key={zone._id} className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={selected}
+                                onChange={() =>
+                                  setPartnerZones((current) => ({
+                                    ...current,
+                                    [p._id]: selected
+                                      ? selectedZones.filter((zoneId) => zoneId !== String(zone._id))
+                                      : [...selectedZones, String(zone._id)],
+                                  }))
+                                }
+                              />
+                              {zone.zoneName} · {zone.city}
+                            </label>
+                          );
+                        })}
+                        {zones.every((zone) => !zone.isActive) && (
+                          <span className="text-[11px] opacity-70">No active dispatch zones configured.</span>
+                        )}
+                      </div>
+                    </fieldset>
                   </div>
                   <div className="flex gap-2">
                     <button onClick={() => updatePartnerStatus(p._id, 'ACTIVE')} className="px-3.5 py-1.5 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--botanical)' }}>
                       Verify & Activate
+                    </button>
+                    <button onClick={() => updatePartnerStatus(p._id, p.status)} className="px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer">
+                      Save Zones
                     </button>
                     <button onClick={() => updatePartnerStatus(p._id, 'SUSPENDED')} className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-red-100 text-red-800 cursor-pointer">
                       Suspend
@@ -1029,7 +1091,7 @@ function AdminCommandCenter() {
           {tab === 'dispatch' && dispatchData && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-editorial text-3xl font-bold">Automatic Dispatch ({config?.dispatchRadiusKm ?? 10} KM Radius)</h2>
+                <h2 className="font-editorial text-3xl font-bold">Automatic Dispatch (10 KM Radius)</h2>
                 <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-900">
                   Online Riders: {partners.filter((p) => p.isOnline && p.status === 'ACTIVE').length} / {partners.length}
                 </span>
@@ -1123,7 +1185,7 @@ function AdminCommandCenter() {
                   <label className="text-xs font-bold block">Base Delivery Fee (₹)</label>
                   <input type="number" value={config.baseDeliveryFee} onChange={(e) => setConfig({ ...config, baseDeliveryFee: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl text-xs border" />
                   <label className="text-xs font-bold block">Strict Dispatch Radius (KM)</label>
-                  <input type="number" min={1} max={10} value={config.dispatchRadiusKm ?? 10} onChange={(e) => setConfig({ ...config, dispatchRadiusKm: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl text-xs border" />
+                  <input type="number" value={10} readOnly className="w-full px-3 py-2 rounded-xl text-xs border opacity-75" />
                   <label className="text-xs font-bold block">Offer Countdown Window (Secs)</label>
                   <input type="number" min={10} max={90} value={config.dispatchTimeoutSeconds ?? 25} onChange={(e) => setConfig({ ...config, dispatchTimeoutSeconds: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl text-xs border" />
                   <label className="flex items-center gap-2 text-xs font-bold">

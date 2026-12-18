@@ -10,6 +10,7 @@ const { uploadsDir } = require('./middleware/upload');
 const { apiLimiter } = require('./middleware/rateLimiter');
 const { notFoundHandler, errorHandler } = require('./middleware/errorHandler');
 const { getQueueStats } = require('./services/queueService');
+const { getDispatchRuntimeStatus } = require('./services/dispatchService');
 
 const authRoutes = require('./routes/authRoutes');
 const customerRoutes = require('./routes/customerRoutes');
@@ -95,6 +96,7 @@ function createApp() {
       status: 'HEALTHY',
       uptimeSeconds: Math.round(process.uptime()),
       queue: getQueueStats(),
+      dispatch: getDispatchRuntimeStatus(),
       timestamp: new Date().toISOString(),
     });
   });

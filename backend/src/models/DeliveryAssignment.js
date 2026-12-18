@@ -4,6 +4,7 @@ const candidateAttemptSchema = new mongoose.Schema(
   {
     partner: { type: mongoose.Schema.Types.ObjectId, ref: 'DeliveryPartner', required: true },
     distanceKm: { type: Number, required: true },
+    deliveryDistanceKm: { type: Number, default: null },
     score: { type: Number, required: true },
     estimatedPickupMin: { type: Number, default: 5 },
     status: {
@@ -11,6 +12,7 @@ const candidateAttemptSchema = new mongoose.Schema(
       enum: ['OFFERED', 'ACCEPTED', 'REJECTED', 'TIMED_OUT', 'CANCELLED'],
       default: 'OFFERED',
     },
+    round: { type: Number, default: 1 },
     rejectionReason: { type: String, default: '' },
     offeredAt: { type: Date, default: Date.now },
     expiresAt: { type: Date, required: true },
@@ -32,8 +34,9 @@ const deliveryAssignmentSchema = new mongoose.Schema(
     },
     currentCandidate: { type: mongoose.Schema.Types.ObjectId, ref: 'DeliveryPartner', default: null },
     currentOfferExpiresAt: { type: Date, default: null },
-    searchRadiusKm: { type: Number, default: 5 },
+    searchRadiusKm: { type: Number, default: 10 },
     retryCount: { type: Number, default: 0 },
+    dispatchRound: { type: Number, default: 1 },
     maxRetries: { type: Number, default: 5 },
     assignmentLock: { type: Boolean, default: false },
     manualOverrideBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },

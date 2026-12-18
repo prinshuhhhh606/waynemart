@@ -199,6 +199,20 @@ test('4. Seller fulfilment -> Automatic Dispatch -> Delivery Partner OTP Pickup 
     .send({ decision: 'ACCEPT' });
   assert.equal(acceptRes.status, 200);
 
+  const assignedOrder = await QuickOrder.findById(createdOrderId).populate('store', 'location');
+  await DeliveryPartner.findByIdAndUpdate(assignedOrder.deliveryPartner, {
+    $set: {
+      currentLocation: assignedOrder.store.location,
+      locationUpdatedAt: new Date(),
+      gpsPermissionGranted: true,
+    },
+  });
+
+  const arrivedRes = await request(app)
+    .post(`/api/v1/delivery/orders/${createdOrderId}/arrived`)
+    .set('Authorization', `Bearer ${riderToken}`);
+  assert.equal(arrivedRes.status, 200);
+
   // Fetch order OTPs from DB for E2E verification test
   const dbOrder = await QuickOrder.findById(createdOrderId);
   assert.ok(dbOrder.deliveryPartner);

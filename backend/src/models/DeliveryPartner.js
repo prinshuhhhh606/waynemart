@@ -40,14 +40,14 @@ const deliveryPartnerSchema = new mongoose.Schema(
       index: true,
     },
     isOnline: { type: Boolean, default: false, index: true },
-    gpsPermissionGranted: { type: Boolean, default: true },
+    gpsPermissionGranted: { type: Boolean, default: false },
     operatingZones: [{ type: mongoose.Schema.Types.ObjectId, ref: 'CityZone' }],
 
     currentLocation: {
-      type: { type: String, enum: ['Point'], default: 'Point' },
-      coordinates: { type: [Number], default: [77.5946, 12.9716] }, // [lng, lat]
+      type: { type: String, enum: ['Point'], default: undefined },
+      coordinates: { type: [Number], default: undefined }, // [lng, lat]
     },
-    locationUpdatedAt: { type: Date, default: Date.now },
+    locationUpdatedAt: { type: Date, default: null },
     lastLocationAccuracy: { type: Number, default: 12 },
     heading: { type: Number, default: 0 },
     speedKmh: { type: Number, default: 0 },

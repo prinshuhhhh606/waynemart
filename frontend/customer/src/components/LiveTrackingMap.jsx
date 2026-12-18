@@ -21,9 +21,14 @@ export function LiveTrackingMap({
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const layerRef = useRef(null);
+  const hasMapCoordinates =
+    Number.isFinite(storeLocation?.lat) &&
+    Number.isFinite(storeLocation?.lng) &&
+    Number.isFinite(customerLocation?.lat) &&
+    Number.isFinite(customerLocation?.lng);
 
   useEffect(() => {
-    if (!containerRef.current || mapRef.current) return;
+    if (!hasMapCoordinates || !containerRef.current || mapRef.current) return;
     const map = L.map(containerRef.current, {
       center: [storeLocation.lat, storeLocation.lng],
       zoom: 14,
@@ -47,12 +52,12 @@ export function LiveTrackingMap({
       mapRef.current = null;
       layerRef.current = null;
     };
-  }, []);
+  }, [hasMapCoordinates]);
 
   useEffect(() => {
     const map = mapRef.current;
     const group = layerRef.current;
-    if (!map || !group) return;
+    if (!hasMapCoordinates || !map || !group) return;
 
     group.clearLayers();
     const boundsPoints = [];
@@ -77,17 +82,26 @@ export function LiveTrackingMap({
       boundsPoints.push(rPos);
     }
 
-    const lineCoords =
-      routePolyline && routePolyline.length >= 2
-        ? routePolyline.map(([lat, lng]) => [lat, lng])
-        : [storePos, ...(riderLocation ? [[riderLocation.lat, riderLocation.lng]] : []), custPos];
-
-    L.polyline(lineCoords, { color: '#ea580c', weight: 4, opacity: 0.85, dashArray: '8 6' }).addTo(group);
+    if (routePolyline && routePolyline.length >= 2) {
+      const lineCoords = routePolyline.map(([lat, lng]) => [lat, lng]);
+      L.polyline(lineCoords, { color: '#ea580c', weight: 4, opacity: 0.85, dashArray: '8 6' }).addTo(group);
+    }
 
     if (boundsPoints.length >= 2) {
       map.fitBounds(L.latLngBounds(boundsPoints), { padding: [36, 36], maxZoom: 16 });
     }
-  }, [storeLocation.lat, storeLocation.lng, customerLocation.lat, customerLocation.lng, riderLocation?.lat, riderLocation?.lng, routePolyline]);
+  }, [hasMapCoordinates, storeLocation?.lat, storeLocation?.lng, customerLocation?.lat, customerLocation?.lng, riderLocation?.lat, riderLocation?.lng, routePolyline]);
+
+  if (!hasMapCoordinates) {
+    return (
+      <div
+        className={`w-full ${heightClass} rounded-[24px] overflow-hidden border flex items-center justify-center p-6 text-center text-sm`}
+        style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+      >
+        Store and customer GPS coordinates are required to show the live map.
+      </div>
+    );
+  }
 
   return (
     <div

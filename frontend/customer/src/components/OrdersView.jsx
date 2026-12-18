@@ -1,6 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { io } from 'socket.io-client';
 import {
   MapPin,
   PackageCheck,
@@ -14,7 +13,13 @@ import {
   Navigation,
   KeyRound,
 } from 'lucide-react';
-import { api, API_BASE, SOCKET_URL, resolveMediaUrl } from '../lib/api.js';
+import { api, API_BASE, resolveMediaUrl } from '../lib/api.js';
+import {
+  acquireCustomerSocket,
+  releaseCustomerSocket,
+  subscribeCustomerOrder,
+  unsubscribeCustomerOrder,
+} from '../lib/socket.js';
 import { DEFAULT_STALE_MS, dedupedFetch, getCacheEntry } from '../lib/fastCache.js';
 import { ApiErrorBanner, OrdersListSkeleton, useDelayedLoading } from './Skeleton.jsx';
 const LiveTrackingModal = lazy(() =>
@@ -100,19 +105,24 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
     if (!token || !activeOrderIdsKey) return undefined;
 
     const ids = activeOrderIdsKey.split(',').filter(Boolean);
-    const socket = io(SOCKET_URL, { auth: { token } });
-    socket.on('connect', () => {
-      ids.forEach((orderId) => socket.emit('order:subscribe', { orderId }));
-    });
-
-    socket.on('order:status_updated', () => fetchOrders(true));
-    socket.on('order:delivery_assigned', () => fetchOrders(true));
-    socket.on('delivery:location_update', (payload) => {
+    const socket = acquireCustomerSocket(token);
+    if (!socket) return undefined;
+    const onStatus = () => fetchOrders(true);
+    const onAssigned = () => fetchOrders(true);
+    const onLocation = (payload) => {
       setLiveCoords((prev) => ({ ...prev, [payload.orderId]: payload.coordinates }));
-    });
+    };
+    socket.on('order:status_updated', onStatus);
+    socket.on('order:delivery_assigned', onAssigned);
+    socket.on('delivery:location_update', onLocation);
+    ids.forEach((orderId) => subscribeCustomerOrder(socket, orderId));
 
     return () => {
-      socket.disconnect();
+      ids.forEach((orderId) => unsubscribeCustomerOrder(socket, orderId));
+      socket.off('order:status_updated', onStatus);
+      socket.off('order:delivery_assigned', onAssigned);
+      socket.off('delivery:location_update', onLocation);
+      releaseCustomerSocket(socket);
     };
   }, [activeOrderIdsKey]);
 
@@ -322,9 +332,12 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
                           {order.trackingMeta.trackingPhase.replace(/_/g, ' ')}
                         </span>
                       )}
-                      <span className="inline-flex items-center gap-1 font-bold">
-                        <Clock className="w-3.5 h-3.5" /> ETA {order.trackingMeta?.riderToCustomerEtaMin ?? order.estimatedMinutes}m
-                      </span>
+                      {['GOOGLE_MAPS', 'OSRM'].includes(order.trackingMeta?.routeProvider) &&
+                        order.trackingMeta?.riderToCustomerEtaMin != null && (
+                        <span className="inline-flex items-center gap-1 font-bold">
+                          <Clock className="w-3.5 h-3.5" /> ETA {order.trackingMeta.riderToCustomerEtaMin}m
+                        </span>
+                      )}
                     </div>
                   </div>
                 )}
