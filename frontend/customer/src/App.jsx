@@ -253,6 +253,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   const [authMode, setAuthMode] = useState(() =>
     ['/signup', '/register'].includes(window.location.pathname.replace(/\/+$/, '')) ? 'register' : 'login'
   );
+  const [authRole, setAuthRole] = useState('CUSTOMER');
   const pendingRedirectRef = useRef(null);
   const isInitialCatalogMount = useRef(true);
   const [coords, setCoords] = useState({
@@ -320,14 +321,16 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     }
   };
 
-  const openAuthPage = useCallback((mode = 'login', redirectAction = null) => {
+  const openAuthPage = useCallback((mode = 'login', redirectAction = null, role = 'CUSTOMER') => {
     setMobileMenuOpen(false);
     setCategoryMenuOpen(false);
     setNotifOpen(false);
     if (redirectAction) {
       pendingRedirectRef.current = redirectAction;
     }
-    const normalized = mode === 'register' ? 'register' : 'login';
+    const nextRole = ['CUSTOMER', 'SELLER', 'DELIVERY_PARTNER', 'ADMIN'].includes(role) ? role : 'CUSTOMER';
+    setAuthRole(nextRole);
+    const normalized = nextRole === 'ADMIN' ? 'login' : mode === 'register' ? 'register' : 'login';
     setAuthMode(normalized);
     const targetUrl = normalized === 'register' ? '/signup' : '/login';
     if (window.location.pathname !== targetUrl) {
@@ -1640,6 +1643,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
             <Suspense fallback={<div className="h-40" />}>
               <EditorialFooter
                 onSwitchPortal={(target) => onSwitchPortal(target, undefined, showToast)}
+                onOpenPortalAuth={(targetRole, targetMode = 'login') => openAuthPage(targetMode, null, targetRole)}
                 onSelectCategory={(cat) => {
                   navigateTab('shop');
                   setActiveCategory(cat);
@@ -1799,6 +1803,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
           <AuthModal
             open={authOpen}
             initialMode={authMode}
+            initialRole={authRole}
             onClose={closeAuthPage}
             onSuccess={(u, targetPortal, tokens) => {
               if (targetPortal !== 'customer') {

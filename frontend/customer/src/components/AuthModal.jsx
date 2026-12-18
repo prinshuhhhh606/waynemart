@@ -3,8 +3,46 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Lock, Mail, User, Phone, Sparkles, KeyRound, Loader2 } from 'lucide-react';
 import { api } from '../lib/api.js';
 
-export function AuthModal({ open, onClose, initialMode = 'login', onSuccess }) {
-  const [mode, setMode] = useState(initialMode);
+const ROLE_OPTIONS = [
+  {
+    id: 'CUSTOMER',
+    label: 'Customer',
+    badge: 'WayneMart Customer Account',
+    demoEmail: 'customer@waynemart.com',
+    subtitle: 'One account for express groceries, orders, wishlist & live delivery tracking.',
+    canRegister: true,
+  },
+  {
+    id: 'SELLER',
+    label: 'Seller',
+    badge: 'WayneMart Seller Studio',
+    demoEmail: 'seller@waynemart.com',
+    subtitle: 'Manage store catalog, inventory, & incoming express orders.',
+    canRegister: true,
+  },
+  {
+    id: 'DELIVERY_PARTNER',
+    label: 'Delivery',
+    badge: 'WayneMart Rider Companion',
+    demoEmail: 'delivery@waynemart.com',
+    subtitle: 'Accept nearby 10 KM dispatch requests, pickup & OTP delivery.',
+    canRegister: true,
+  },
+  {
+    id: 'ADMIN',
+    label: 'Admin',
+    badge: 'WayneMart Admin Command',
+    demoEmail: 'opsadmin@waynemart.com',
+    subtitle: 'Authorized Operations, Seller/Product moderation & Super Admin console.',
+    canRegister: false,
+  },
+];
+
+export function AuthModal({ open, onClose, initialMode = 'login', initialRole = 'CUSTOMER', onSuccess }) {
+  const [role, setRole] = useState(() =>
+    ROLE_OPTIONS.some((r) => r.id === initialRole) ? initialRole : 'CUSTOMER'
+  );
+  const [mode, setMode] = useState(() => (initialRole === 'ADMIN' ? 'login' : initialMode));
   const [name, setName] = useState('');
   const [email, setEmail] = useState('customer@waynemart.com');
   const [phone, setPhone] = useState('');
@@ -16,21 +54,26 @@ export function AuthModal({ open, onClose, initialMode = 'login', onSuccess }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const roleConfig = ROLE_OPTIONS.find((r) => r.id === role) || ROLE_OPTIONS[0];
+
   useEffect(() => {
     if (!open) {
       setError('');
       setStatusNote('');
       return;
     }
-    const nextMode = initialMode === 'register' ? 'register' : 'login';
+    const safeRole = ROLE_OPTIONS.some((r) => r.id === initialRole) ? initialRole : 'CUSTOMER';
+    const safeConfig = ROLE_OPTIONS.find((r) => r.id === safeRole) || ROLE_OPTIONS[0];
+    const nextMode = safeConfig.canRegister && initialMode === 'register' ? 'register' : 'login';
+    setRole(safeRole);
     setMode(nextMode);
     setError('');
     setStatusNote('');
     if (nextMode === 'login') {
-      setEmail((prev) => prev || 'customer@waynemart.com');
-      setPassword((prev) => prev || 'Password@123');
+      setEmail(safeConfig.demoEmail);
+      setPassword('Password@123');
     } else {
-      setEmail((prev) => (prev === 'customer@waynemart.com' ? '' : prev));
+      setEmail('');
       setPassword('');
     }
     const prevOverflow = document.body.style.overflow;
@@ -43,7 +86,23 @@ export function AuthModal({ open, onClose, initialMode = 'login', onSuccess }) {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, initialMode, onClose]);
+  }, [open, initialMode, initialRole, onClose]);
+
+  const handleRoleChange = (nextRole) => {
+    const nextConfig = ROLE_OPTIONS.find((r) => r.id === nextRole) || ROLE_OPTIONS[0];
+    setRole(nextRole);
+    setError('');
+    setStatusNote('');
+    const nextMode = !nextConfig.canRegister && mode === 'register' ? 'login' : mode;
+    if (nextMode !== mode) setMode(nextMode);
+    if (nextMode === 'login') {
+      const knownDemos = ROLE_OPTIONS.map((r) => r.demoEmail);
+      if (!email || knownDemos.includes(email)) {
+        setEmail(nextConfig.demoEmail);
+      }
+      if (!password) setPassword('Password@123');
+    }
+  };
 
   const resolvePortalFromRole = (role = 'CUSTOMER') => {
     if (role === 'SELLER' || role === 'SELLER_STAFF') return 'seller';
@@ -65,14 +124,19 @@ export function AuthModal({ open, onClose, initialMode = 'login', onSuccess }) {
   };
 
   const switchTab = (nextMode) => {
+    if (nextMode === 'register' && !roleConfig.canRegister) {
+      setMode('login');
+      return;
+    }
     setMode(nextMode);
     setError('');
     setStatusNote('');
+    const knownDemos = ROLE_OPTIONS.map((r) => r.demoEmail);
     if (nextMode === 'register') {
-      if (email === 'customer@waynemart.com') setEmail('');
+      if (knownDemos.includes(email)) setEmail('');
       if (password === 'Password@123') setPassword('');
     } else {
-      if (!email) setEmail('customer@waynemart.com');
+      if (!email) setEmail(roleConfig.demoEmail);
       if (!password) setPassword('Password@123');
     }
   };
@@ -132,8 +196,18 @@ export function AuthModal({ open, onClose, initialMode = 'login', onSuccess }) {
       }
 
       if (mode === 'register') {
+        if (!roleConfig.canRegister) {
+          setError('Public registration is not available for Admin accounts.');
+          setLoading(false);
+          return;
+        }
         if (name.trim().length < 2) {
           setError('Full name must be at least 2 characters.');
+          setLoading(false);
+          return;
+        }
+        if ((role === 'SELLER' || role === 'DELIVERY_PARTNER') && phone.replace(/\D/g, '').length < 8) {
+          setError('Please enter a valid 10-digit mobile number for partner registration.');
           setLoading(false);
           return;
         }
@@ -145,19 +219,39 @@ export function AuthModal({ open, onClose, initialMode = 'login', onSuccess }) {
       }
 
       const cleanPhone = phone.trim();
-      const res =
-        mode === 'login'
-          ? await api.post('/auth/login', {
-              identifier: rawIdentifier,
-              password,
-            })
-          : await api.post('/auth/register', {
-              name: name.trim(),
-              email: rawIdentifier,
-              ...(cleanPhone ? { phone: cleanPhone } : {}),
-              password,
-              ...(referralCode.trim() ? { referralCode: referralCode.trim() } : {}),
-            });
+      const loginPortal =
+        role === 'SELLER' ? 'seller' : role === 'DELIVERY_PARTNER' ? 'delivery' : role === 'ADMIN' ? 'admin' : undefined;
+
+      let res;
+      if (mode === 'login') {
+        res = await api.post('/auth/login', {
+          identifier: rawIdentifier,
+          password,
+          ...(loginPortal ? { portal: loginPortal } : {}),
+        });
+      } else if (role === 'SELLER') {
+        res = await api.post('/auth/register-seller', {
+          name: name.trim(),
+          email: rawIdentifier,
+          phone: cleanPhone,
+          password,
+        });
+      } else if (role === 'DELIVERY_PARTNER') {
+        res = await api.post('/auth/register-delivery', {
+          name: name.trim(),
+          email: rawIdentifier,
+          phone: cleanPhone,
+          password,
+        });
+      } else {
+        res = await api.post('/auth/register', {
+          name: name.trim(),
+          email: rawIdentifier,
+          ...(cleanPhone ? { phone: cleanPhone } : {}),
+          password,
+          ...(referralCode.trim() ? { referralCode: referralCode.trim() } : {}),
+        });
+      }
 
       const { user, accessToken, refreshToken } = res.data.data;
       const targetPortal = resolvePortalFromRole(user.role);
@@ -203,42 +297,73 @@ export function AuthModal({ open, onClose, initialMode = 'login', onSuccess }) {
                 <X className="w-4 h-4" />
               </button>
               <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-widest px-3 py-1 rounded-full bg-white/15 mb-3">
-                <Sparkles className="w-3 h-3" /> WayneMart Customer Account
+                <Sparkles className="w-3 h-3" /> {roleConfig.badge}
               </span>
               <h2 className="font-editorial text-2xl sm:text-3xl font-bold leading-tight">
-                {mode === 'login'
-                  ? 'Sign In to WayneMart'
-                  : mode === 'forgot'
+                {mode === 'forgot'
                   ? 'Recover Password'
                   : mode === 'reset'
                   ? 'Set New Password'
-                  : 'Create WayneMart Account'}
+                  : role === 'ADMIN'
+                  ? 'Admin Command Sign In'
+                  : role === 'SELLER'
+                  ? mode === 'register'
+                    ? 'Register Seller Account'
+                    : 'Seller Studio Sign In'
+                  : role === 'DELIVERY_PARTNER'
+                  ? mode === 'register'
+                    ? 'Register Delivery Account'
+                    : 'Delivery Partner Sign In'
+                  : mode === 'register'
+                  ? 'Create WayneMart Account'
+                  : 'Sign In to WayneMart'}
               </h2>
-              <p className="text-xs text-white/75 mt-1">
-                One account for express groceries, orders, wishlist &amp; live delivery tracking.
-              </p>
+              <p className="text-xs text-white/75 mt-1">{roleConfig.subtitle}</p>
             </div>
 
             <form onSubmit={handleSubmit} className="p-5 sm:p-6 -mt-4 rounded-t-[26px] space-y-3.5" style={{ backgroundColor: 'var(--bg-card)' }}>
-              <div className="flex gap-2 p-1 rounded-full" style={{ backgroundColor: 'var(--bg-pill-soft)' }}>
-                {[
-                  { id: 'login', label: 'Sign In' },
-                  { id: 'register', label: 'Sign Up' },
-                ].map((tabItem) => (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                {ROLE_OPTIONS.map((opt) => (
                   <button
-                    key={tabItem.id}
+                    key={opt.id}
                     type="button"
-                    onClick={() => switchTab(tabItem.id)}
-                    className="flex-1 min-h-[40px] py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer"
+                    onClick={() => handleRoleChange(opt.id)}
+                    className="py-1.5 px-2 rounded-xl text-[11px] font-bold transition-all cursor-pointer truncate"
                     style={{
-                      backgroundColor: mode === tabItem.id ? 'var(--bg-accent)' : 'transparent',
-                      color: mode === tabItem.id ? 'var(--text-on-accent)' : 'var(--text-primary)',
+                      backgroundColor: role === opt.id ? 'var(--bg-noir)' : 'transparent',
+                      color: role === opt.id ? '#fff' : 'var(--text-primary)',
                     }}
                   >
-                    {tabItem.label}
+                    {opt.label}
                   </button>
                 ))}
               </div>
+
+              {roleConfig.canRegister ? (
+                <div className="flex gap-2 p-1 rounded-full" style={{ backgroundColor: 'var(--bg-pill-soft)' }}>
+                  {[
+                    { id: 'login', label: 'Sign In' },
+                    { id: 'register', label: 'Register' },
+                  ].map((tabItem) => (
+                    <button
+                      key={tabItem.id}
+                      type="button"
+                      onClick={() => switchTab(tabItem.id)}
+                      className="flex-1 min-h-[40px] py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer"
+                      style={{
+                        backgroundColor: mode === tabItem.id ? 'var(--bg-accent)' : 'transparent',
+                        color: mode === tabItem.id ? 'var(--text-on-accent)' : 'var(--text-primary)',
+                      }}
+                    >
+                      {tabItem.label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="px-3 py-2 rounded-xl text-[11px] font-semibold bg-amber-50 border border-amber-200 text-amber-950">
+                  Authorized Admin &amp; Super Admin sign-in only. Public registration is disabled.
+                </div>
+              )}
 
               {error && <div className="text-xs px-3 py-2 rounded-xl bg-red-100 text-red-800 font-medium">{error}</div>}
               {statusNote && <div className="text-xs px-3 py-2 rounded-xl bg-emerald-100 text-emerald-900 font-medium">{statusNote}</div>}
@@ -259,9 +384,14 @@ export function AuthModal({ open, onClose, initialMode = 'login', onSuccess }) {
                   <div className="relative">
                     <Phone className="w-4 h-4 absolute left-3.5 top-3.5 opacity-50" />
                     <input
+                      required={role === 'SELLER' || role === 'DELIVERY_PARTNER'}
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      placeholder="Mobile Number (optional)"
+                      placeholder={
+                        role === 'SELLER' || role === 'DELIVERY_PARTNER'
+                          ? 'Mobile Number * (min 8 digits)'
+                          : 'Mobile Number (optional)'
+                      }
                       className="w-full min-h-[44px] pl-10 pr-4 py-2.5 rounded-2xl text-sm border outline-none"
                       style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
                     />
@@ -341,7 +471,7 @@ export function AuthModal({ open, onClose, initialMode = 'login', onSuccess }) {
                 </>
               )}
 
-              {mode === 'register' && (
+              {mode === 'register' && role === 'CUSTOMER' && (
                 <input
                   value={referralCode}
                   onChange={(e) => setReferralCode(e.target.value)}

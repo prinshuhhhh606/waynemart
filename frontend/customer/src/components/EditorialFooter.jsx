@@ -1,6 +1,7 @@
 import React from 'react';
 import { motion } from 'framer-motion';
 import { Leaf, Clock, Heart, PackageCheck, ArrowUpRight, Sparkles, ShieldCheck, Bike, Store } from 'lucide-react';
+import { getPortalUrl } from '../lib/portals.js';
 
 const STEPS = [
   {
@@ -36,7 +37,7 @@ const PILLARS = [
   { icon: PackageCheck, title: 'Verified Drop', sub: 'Contactless & OTP protected' },
 ];
 
-export function EditorialFooter({ onSwitchPortal, onSelectCategory, onScrollTop }) {
+export function EditorialFooter({ onSwitchPortal, onOpenPortalAuth, onSelectCategory, onScrollTop }) {
   return (
     <footer className="mt-12 space-y-10">
       <motion.section
@@ -234,6 +235,130 @@ export function EditorialFooter({ onSwitchPortal, onSelectCategory, onScrollTop 
             >
               Back to Top <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
+          </div>
+        </div>
+
+        <div className="p-5 sm:p-6 border-b space-y-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-card)' }}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-extrabold uppercase tracking-wider text-[11px]" style={{ color: 'var(--bg-accent)' }}>
+                Partner &amp; Operations Panels
+              </div>
+              <p className="text-[11px] opacity-75">
+                Dedicated portal access for Seller Stores, Delivery Fleet, and Admin Command
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="rounded-2xl p-4 border flex flex-col justify-between gap-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0" style={{ backgroundColor: 'var(--bg-noir)' }}>
+                    <Store className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <div className="font-extrabold text-xs">Seller Panel</div>
+                    <div className="text-[11px] opacity-70">Dark-store catalog &amp; live orders</div>
+                  </div>
+                </div>
+                <a
+                  href={getPortalUrl('seller')}
+                  className="text-[11px] font-bold inline-flex items-center gap-0.5 opacity-75 hover:opacity-100 shrink-0"
+                  title="Open Seller Portal"
+                >
+                  Open <ArrowUpRight className="w-3 h-3" />
+                </a>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenPortalAuth?.('SELLER', 'login')}
+                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold text-white cursor-pointer"
+                  style={{ backgroundColor: 'var(--bg-noir)' }}
+                >
+                  Seller Login
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenPortalAuth?.('SELLER', 'register')}
+                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold border cursor-pointer"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-card)' }}
+                >
+                  Seller Register
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-2xl p-4 border flex flex-col justify-between gap-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0" style={{ backgroundColor: 'var(--bg-accent)' }}>
+                    <Bike className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <div className="font-extrabold text-xs">Delivery Partner</div>
+                    <div className="text-[11px] opacity-70">10 KM dispatch, GPS &amp; earnings</div>
+                  </div>
+                </div>
+                <a
+                  href={getPortalUrl('delivery')}
+                  className="text-[11px] font-bold inline-flex items-center gap-0.5 opacity-75 hover:opacity-100 shrink-0"
+                  title="Open Delivery Partner Portal"
+                >
+                  Open <ArrowUpRight className="w-3 h-3" />
+                </a>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenPortalAuth?.('DELIVERY_PARTNER', 'login')}
+                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold text-white cursor-pointer"
+                  style={{ backgroundColor: 'var(--bg-accent)' }}
+                >
+                  Delivery Login
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenPortalAuth?.('DELIVERY_PARTNER', 'register')}
+                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold border cursor-pointer"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-card)' }}
+                >
+                  Delivery Register
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-2xl p-4 border flex flex-col justify-between gap-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0" style={{ backgroundColor: 'var(--botanical)' }}>
+                    <ShieldCheck className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <div className="font-extrabold text-xs">Admin Panel</div>
+                    <div className="text-[11px] opacity-70">Authorized Admin &amp; Super Admin</div>
+                  </div>
+                </div>
+                <a
+                  href={getPortalUrl('admin')}
+                  className="text-[11px] font-bold inline-flex items-center gap-0.5 opacity-75 hover:opacity-100 shrink-0"
+                  title="Open Admin Command Portal"
+                >
+                  Open <ArrowUpRight className="w-3 h-3" />
+                </a>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenPortalAuth?.('ADMIN', 'login')}
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold text-white cursor-pointer"
+                  style={{ backgroundColor: 'var(--botanical)' }}
+                >
+                  Admin Panel Login
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
