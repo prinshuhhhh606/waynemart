@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const env = require('../config/env');
 const User = require('../models/User');
 const Store = require('../models/Store');
+const DeliveryPartner = require('../models/DeliveryPartner');
 const RefreshToken = require('../models/RefreshToken');
 const QuickOrder = require('../models/QuickOrder');
 const { sendSuccess, sendError, presentUser } = require('../views/apiResponseView');
@@ -271,13 +272,31 @@ async function registerSeller(req, res, next) {
 
 async function registerDelivery(req, res, next) {
   try {
-    const { name, email, phone, password } = req.body;
+    const {
+      name,
+      email,
+      phone,
+      password,
+      vehicleType,
+      vehicleNumber,
+      governmentIdType,
+      governmentIdNumber,
+      drivingLicenceNumber,
+      bankDetails,
+      lat,
+      lng,
+    } = req.body;
     const cleanPhone = String(phone || '').trim();
     const existing = await User.findOne({
       $or: [{ email: email.toLowerCase().trim() }, ...(cleanPhone ? [{ phone: cleanPhone }] : [])],
     });
     if (existing) {
       return sendError(res, { status: 409, message: 'Email or mobile number already registered', code: 'ACCOUNT_EXISTS' });
+    }
+
+    let validCoords = null;
+    if (lat !== undefined && lng !== undefined && lat !== null && lng !== null) {
+      validCoords = parseOptionalCoordinates(lat, lng);
     }
 
     const user = await User.create({
@@ -289,6 +308,37 @@ async function registerDelivery(req, res, next) {
       lastLoginAt: new Date(),
     });
 
+    let partner = null;
+    if (vehicleNumber && String(vehicleNumber).trim()) {
+      const cleanId = String(governmentIdNumber || '').trim();
+      const acct = String(bankDetails?.accountNumber || '').trim();
+      partner = await DeliveryPartner.create({
+        user: user._id,
+        fullName: user.name,
+        phone: cleanPhone,
+        email: user.email,
+        documents: {
+          governmentIdType: governmentIdType || 'AADHAAR',
+          governmentIdNumberMasked: cleanId ? `XXXX${cleanId.slice(-4)}` : 'XXXX0000',
+          drivingLicenceNumber: String(drivingLicenceNumber || '').trim(),
+          verified: false,
+        },
+        vehicleType: vehicleType || 'BIKE',
+        vehicleNumber: String(vehicleNumber).trim().toUpperCase(),
+        bankDetails: {
+          accountHolder: bankDetails?.accountHolder || user.name,
+          accountNumberMasked: acct.length > 4 ? `XXXX${acct.slice(-4)}` : 'XXXX0000',
+          ifscCode: String(bankDetails?.ifscCode || '').trim().toUpperCase(),
+          upiId: String(bankDetails?.upiId || '').trim(),
+        },
+        ...(validCoords
+          ? { currentLocation: { type: 'Point', coordinates: validCoords }, gpsPermissionGranted: true, locationUpdatedAt: new Date() }
+          : { gpsPermissionGranted: false }),
+        isOnline: false,
+        status: 'PENDING_VERIFICATION',
+      });
+    }
+
     const tokens = await issueAuthTokens(user, req);
     setRefreshCookie(res, req, tokens.refreshToken);
 
@@ -298,13 +348,16 @@ async function registerDelivery(req, res, next) {
       action: 'DELIVERY_USER_REGISTERED',
       resourceType: 'User',
       resourceId: user._id,
+      details: { partnerId: partner?._id || null, status: partner?.status || null },
       ipAddress: req.ip,
     });
 
     return sendSuccess(res, {
       status: 201,
-      message: 'Delivery Partner account registered cleanly',
-      data: { user: presentUser(user), ...tokens },
+      message: partner
+        ? 'Delivery Partner application submitted! Pending verification & Admin approval.'
+        : 'Delivery Partner account registered cleanly. Complete KYC inside Rider Companion.',
+      data: { user: presentUser(user), partner, ...tokens },
     });
   } catch (err) {
     return next(err);

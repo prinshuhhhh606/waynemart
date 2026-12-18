@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'framer-motion';
-import { Leaf, Clock, Heart, PackageCheck, ArrowUpRight, Sparkles, ShieldCheck, Bike, Store } from 'lucide-react';
+import { Leaf, Clock, Heart, PackageCheck, ArrowUpRight, Sparkles, ShieldCheck, Bike, Store, ShoppingBag } from 'lucide-react';
 import { getPortalUrl } from '../lib/portals.js';
 
 const STEPS = [
@@ -37,7 +37,7 @@ const PILLARS = [
   { icon: PackageCheck, title: 'Verified Drop', sub: 'Contactless & OTP protected' },
 ];
 
-export function EditorialFooter({ onSwitchPortal, onOpenPortalAuth, onSelectCategory, onScrollTop }) {
+export function EditorialFooter({ onSwitchPortal, onNavigateAuth, onSelectCategory, onScrollTop }) {
   return (
     <footer className="mt-12 space-y-10">
       <motion.section
@@ -242,15 +242,51 @@ export function EditorialFooter({ onSwitchPortal, onOpenPortalAuth, onSelectCate
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="font-extrabold uppercase tracking-wider text-[11px]" style={{ color: 'var(--bg-accent)' }}>
-                Partner &amp; Operations Panels
+                Account &amp; Partner Access
               </div>
               <p className="text-[11px] opacity-75">
-                Dedicated portal access for Seller Stores, Delivery Fleet, and Admin Command
+                Independent role-based sign in and registration portals across WayneMart
               </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-2xl p-4 border flex flex-col justify-between gap-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div className="flex items-start gap-2.5">
+                <span className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0" style={{ backgroundColor: 'var(--bg-accent)' }}>
+                  <ShoppingBag className="w-4 h-4" />
+                </span>
+                <div>
+                  <div className="font-extrabold text-xs">Customer Account</div>
+                  <div className="text-[11px] opacity-70">Shop stores, track orders &amp; wallet</div>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href="/login"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigateAuth?.('/login');
+                  }}
+                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold text-white flex items-center justify-center cursor-pointer whitespace-nowrap"
+                  style={{ backgroundColor: 'var(--bg-noir)' }}
+                >
+                  Customer Login
+                </a>
+                <a
+                  href="/register"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigateAuth?.('/register');
+                  }}
+                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold border flex items-center justify-center cursor-pointer whitespace-nowrap"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-card)' }}
+                >
+                  Register
+                </a>
+              </div>
+            </div>
+
             <div className="rounded-2xl p-4 border flex flex-col justify-between gap-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5">
@@ -258,8 +294,8 @@ export function EditorialFooter({ onSwitchPortal, onOpenPortalAuth, onSelectCate
                     <Store className="w-4 h-4" />
                   </span>
                   <div>
-                    <div className="font-extrabold text-xs">Seller Panel</div>
-                    <div className="text-[11px] opacity-70">Dark-store catalog &amp; live orders</div>
+                    <div className="font-extrabold text-xs">Seller Partner</div>
+                    <div className="text-[11px] opacity-70">Store application &amp; catalogue</div>
                   </div>
                 </div>
                 <a
@@ -271,22 +307,28 @@ export function EditorialFooter({ onSwitchPortal, onOpenPortalAuth, onSelectCate
                 </a>
               </div>
               <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => onOpenPortalAuth?.('SELLER', 'login')}
-                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold text-white cursor-pointer"
+                <a
+                  href="/seller/login"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigateAuth?.('/seller/login');
+                  }}
+                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold text-white flex items-center justify-center cursor-pointer whitespace-nowrap"
                   style={{ backgroundColor: 'var(--bg-noir)' }}
                 >
                   Seller Login
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenPortalAuth?.('SELLER', 'register')}
-                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold border cursor-pointer"
+                </a>
+                <a
+                  href="/seller/register"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigateAuth?.('/seller/register');
+                  }}
+                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold border flex items-center justify-center cursor-pointer whitespace-nowrap"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-card)' }}
                 >
-                  Seller Register
-                </button>
+                  Register
+                </a>
               </div>
             </div>
 
@@ -298,7 +340,7 @@ export function EditorialFooter({ onSwitchPortal, onOpenPortalAuth, onSelectCate
                   </span>
                   <div>
                     <div className="font-extrabold text-xs">Delivery Partner</div>
-                    <div className="text-[11px] opacity-70">10 KM dispatch, GPS &amp; earnings</div>
+                    <div className="text-[11px] opacity-70">KYC onboarding &amp; 10 KM fleet</div>
                   </div>
                 </div>
                 <a
@@ -310,22 +352,28 @@ export function EditorialFooter({ onSwitchPortal, onOpenPortalAuth, onSelectCate
                 </a>
               </div>
               <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => onOpenPortalAuth?.('DELIVERY_PARTNER', 'login')}
-                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold text-white cursor-pointer"
+                <a
+                  href="/delivery/login"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigateAuth?.('/delivery/login');
+                  }}
+                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold text-white flex items-center justify-center cursor-pointer whitespace-nowrap"
                   style={{ backgroundColor: 'var(--bg-accent)' }}
                 >
                   Delivery Login
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenPortalAuth?.('DELIVERY_PARTNER', 'register')}
-                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold border cursor-pointer"
+                </a>
+                <a
+                  href="/delivery/register"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigateAuth?.('/delivery/register');
+                  }}
+                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold border flex items-center justify-center cursor-pointer whitespace-nowrap"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-card)' }}
                 >
-                  Delivery Register
-                </button>
+                  Register
+                </a>
               </div>
             </div>
 
@@ -336,8 +384,8 @@ export function EditorialFooter({ onSwitchPortal, onOpenPortalAuth, onSelectCate
                     <ShieldCheck className="w-4 h-4" />
                   </span>
                   <div>
-                    <div className="font-extrabold text-xs">Admin Panel</div>
-                    <div className="text-[11px] opacity-70">Authorized Admin &amp; Super Admin</div>
+                    <div className="font-extrabold text-xs">Admin Access</div>
+                    <div className="text-[11px] opacity-70">Authorized Operations Portal</div>
                   </div>
                 </div>
                 <a
@@ -348,16 +396,17 @@ export function EditorialFooter({ onSwitchPortal, onOpenPortalAuth, onSelectCate
                   Open <ArrowUpRight className="w-3 h-3" />
                 </a>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => onOpenPortalAuth?.('ADMIN', 'login')}
-                  className="w-full min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold text-white cursor-pointer"
-                  style={{ backgroundColor: 'var(--botanical)' }}
-                >
-                  Admin Panel Login
-                </button>
-              </div>
+              <a
+                href="/admin/login"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigateAuth?.('/admin/login');
+                }}
+                className="w-full min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold text-white flex items-center justify-center cursor-pointer whitespace-nowrap"
+                style={{ backgroundColor: 'var(--botanical)' }}
+              >
+                Admin Login
+              </a>
             </div>
           </div>
         </div>

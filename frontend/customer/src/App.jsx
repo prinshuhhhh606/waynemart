@@ -50,7 +50,9 @@ import {
   useDelayedLoading,
 } from './components/Skeleton.jsx';
 
-const AuthModal = lazy(() => import('./components/AuthModal.jsx').then((m) => ({ default: m.AuthModal })));
+const RoleAuthPage = lazy(() =>
+  import('./components/RoleAuthPage.jsx').then((m) => ({ default: m.RoleAuthPage }))
+);
 const ProductDetailModal = lazy(() =>
   import('./components/ProductDetailModal.jsx').then((m) => ({ default: m.ProductDetailModal }))
 );
@@ -67,7 +69,17 @@ const ActionFeedbackPopup = lazy(() =>
   import('./components/ActionFeedbackPopup.jsx').then((m) => ({ default: m.ActionFeedbackPopup }))
 );
 
-const AUTH_ROUTE_PATHS = ['/login', '/signin', '/signup', '/register'];
+const AUTH_ROUTE_CONFIG = {
+  '/login': { role: 'CUSTOMER', mode: 'login' },
+  '/signin': { role: 'CUSTOMER', mode: 'login' },
+  '/register': { role: 'CUSTOMER', mode: 'register' },
+  '/signup': { role: 'CUSTOMER', mode: 'register' },
+  '/seller/login': { role: 'SELLER', mode: 'login' },
+  '/seller/register': { role: 'SELLER', mode: 'register' },
+  '/delivery/login': { role: 'DELIVERY_PARTNER', mode: 'login' },
+  '/delivery/register': { role: 'DELIVERY_PARTNER', mode: 'register' },
+  '/admin/login': { role: 'ADMIN', mode: 'login' },
+};
 const PROTECTED_TABS = ['orders', 'account', 'wishlist'];
 
 const CATEGORY_VISUAL_MAP = {
@@ -87,9 +99,15 @@ const STORE_BANNER_FALLBACKS = [
   'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=700&q=80',
 ];
 
+function getAuthConfigFromPath(pathname) {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  return AUTH_ROUTE_CONFIG[clean] || null;
+}
+
 function getCustomerTabFromPath(pathname) {
   const clean = pathname.replace(/\/+$/, '') || '/';
-  if (clean === '/' || clean === '/cart' || AUTH_ROUTE_PATHS.includes(clean)) return 'shop';
+  if (AUTH_ROUTE_CONFIG[clean]) return 'auth';
+  if (clean === '/' || clean === '/cart') return 'shop';
   if (clean === '/orders') return 'orders';
   if (clean === '/account') return 'account';
   if (clean === '/wishlist') return 'wishlist';
@@ -249,14 +267,9 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     Boolean(localStorage.getItem('waynemart_customer_token') || localStorage.getItem('waynemart_customer_refresh'))
   );
   const [tab, setTab] = useState(() => getCustomerTabFromPath(window.location.pathname));
+  const [authRoute, setAuthRoute] = useState(() => getAuthConfigFromPath(window.location.pathname));
   const [scrolled, setScrolled] = useState(false);
-  const [authMode, setAuthMode] = useState(() =>
-    ['/signup', '/register'].includes(window.location.pathname.replace(/\/+$/, '')) ? 'register' : 'login'
-  );
-  const [authRole, setAuthRole] = useState('CUSTOMER');
-  const [authShowPortalTabs, setAuthShowPortalTabs] = useState(() =>
-    ['/login', '/signin'].includes(window.location.pathname.replace(/\/+$/, ''))
-  );
+  const [signInMenuOpen, setSignInMenuOpen] = useState(false);
   const pendingRedirectRef = useRef(null);
   const isInitialCatalogMount = useRef(true);
   const [coords, setCoords] = useState({
@@ -290,9 +303,6 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   const [navHidden, setNavHidden] = useState(false);
   const lastScrollYRef = useRef(0);
 
-  const [authOpen, setAuthOpen] = useState(() =>
-    AUTH_ROUTE_PATHS.includes(window.location.pathname.replace(/\/+$/, ''))
-  );
   const [cartOpen, setCartOpen] = useState(() => window.location.pathname.replace(/\/+$/, '') === '/cart');
   const [detailProductId, setDetailProductId] = useState(() => {
     const p = new URLSearchParams(window.location.search).get('product');
@@ -324,39 +334,38 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     }
   };
 
-  const openAuthPage = useCallback((mode = 'login', redirectAction = null, role = 'CUSTOMER', showPortals = false) => {
+  const navigateToAuth = useCallback((path, redirectAction = null) => {
     setMobileMenuOpen(false);
     setCategoryMenuOpen(false);
     setNotifOpen(false);
-    if (redirectAction) {
-      pendingRedirectRef.current = redirectAction;
-    }
-    const nextShowPortals = Boolean(showPortals);
-    setAuthShowPortalTabs(nextShowPortals);
-    const nextRole = nextShowPortals && ['CUSTOMER', 'SELLER', 'DELIVERY_PARTNER', 'ADMIN'].includes(role) ? role : 'CUSTOMER';
-    setAuthRole(nextRole);
-    const normalized = nextRole === 'ADMIN' ? 'login' : mode === 'register' ? 'register' : 'login';
-    setAuthMode(normalized);
-    const targetUrl = normalized === 'register' ? '/signup' : '/login';
+    setSignInMenuOpen(false);
+    pendingRedirectRef.current = redirectAction;
+    const clean = String(path || '/login').replace(/\/+$/, '') || '/login';
+    const nextCfg = AUTH_ROUTE_CONFIG[clean] || AUTH_ROUTE_CONFIG['/login'];
+    const targetUrl = AUTH_ROUTE_CONFIG[clean] ? clean : '/login';
+    setAuthRoute(nextCfg);
+    setTab('auth');
     if (window.location.pathname !== targetUrl) {
       window.history.pushState({}, '', targetUrl);
     }
-    setAuthOpen(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  const closeAuthPage = useCallback(() => {
-    setAuthOpen(false);
-    const clean = window.location.pathname.replace(/\/+$/, '') || '/';
-    if (AUTH_ROUTE_PATHS.includes(clean)) {
-      window.history.replaceState({}, '', '/');
-    }
-  }, []);
+  const openAuthPage = useCallback(
+    (mode = 'login', redirectAction = null) => {
+      const targetUrl = mode === 'register' ? '/register' : '/login';
+      navigateToAuth(targetUrl, redirectAction);
+    },
+    [navigateToAuth]
+  );
 
   const navigateTab = useCallback((nextTab) => {
     setTab(nextTab);
+    setAuthRoute(null);
     setMobileMenuOpen(false);
     setCategoryMenuOpen(false);
     setNotifOpen(false);
+    setSignInMenuOpen(false);
     const pathMap = {
       shop: '/',
       orders: '/orders',
@@ -375,15 +384,8 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     const onPopState = () => {
       const clean = window.location.pathname.replace(/\/+$/, '') || '/';
       setTab(getCustomerTabFromPath(clean));
+      setAuthRoute(getAuthConfigFromPath(clean));
       setCartOpen(clean === '/cart');
-      if (AUTH_ROUTE_PATHS.includes(clean)) {
-        const isReg = clean === '/signup' || clean === '/register';
-        setAuthMode(isReg ? 'register' : 'login');
-        setAuthShowPortalTabs(!isReg);
-        setAuthOpen(true);
-      } else {
-        setAuthOpen(false);
-      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -394,6 +396,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
       if (e.key === 'Escape') {
         setCategoryMenuOpen(false);
         setNotifOpen(false);
+        setSignInMenuOpen(false);
         setMobileMenuOpen(false);
         setMobileFilterOpen(false);
       }
@@ -401,6 +404,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     const onDocClick = () => {
       setCategoryMenuOpen(false);
       setNotifOpen(false);
+      setSignInMenuOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     document.addEventListener('click', onDocClick);
@@ -776,14 +780,17 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     pendingRedirectRef.current = null;
     if (pending.type === 'tab') {
       navigateTab(pending.tab);
-    } else if (pending.type === 'cart') {
-      setCartOpen(true);
-    } else if (pending.type === 'cartAdd') {
-      handleAddToCart(pending.productId, pending.variantLabel, pending.snapshot);
-    } else if (pending.type === 'buyNow') {
-      handleBuyNow(pending.product, pending.variantLabel);
-    } else if (pending.type === 'wishlist') {
-      handleToggleWishlist(pending.productId, pending.snapshot);
+    } else {
+      navigateTab('shop');
+      if (pending.type === 'cart') {
+        setCartOpen(true);
+      } else if (pending.type === 'cartAdd') {
+        handleAddToCart(pending.productId, pending.variantLabel, pending.snapshot);
+      } else if (pending.type === 'buyNow') {
+        handleBuyNow(pending.product, pending.variantLabel);
+      } else if (pending.type === 'wishlist') {
+        handleToggleWishlist(pending.productId, pending.snapshot);
+      }
     }
   }, [user, navigateTab, handleAddToCart, handleBuyNow, handleToggleWishlist]);
 
@@ -1066,13 +1073,56 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                   </button>
                 </div>
               ) : (
-                <div className="flex items-center gap-1.5">
+                <div className="relative" onClick={(e) => e.stopPropagation()}>
                   <button
-                    onClick={() => openAuthPage('login', null, 'CUSTOMER', true)}
-                    className="px-4 py-1.5 rounded-full text-xs font-extrabold cursor-pointer bg-white text-[#1b120e] hover:bg-emerald-300 transition-colors"
+                    type="button"
+                    onClick={() => setSignInMenuOpen((v) => !v)}
+                    className="px-4 py-1.5 rounded-full text-xs font-extrabold cursor-pointer bg-white text-[#1b120e] hover:bg-emerald-300 transition-colors inline-flex items-center gap-1"
+                    aria-expanded={signInMenuOpen}
+                    aria-haspopup="menu"
                   >
-                    Sign In
+                    <span>Sign In</span>
+                    <ChevronDown className="w-3.5 h-3.5" />
                   </button>
+                  {signInMenuOpen && (
+                    <div
+                      role="menu"
+                      className="absolute right-0 top-full mt-3 w-64 rounded-2xl p-2 shadow-2xl border z-50 space-y-1"
+                      style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                    >
+                      <div className="px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider opacity-60">
+                        Select Sign In Portal
+                      </div>
+                      {[
+                        { path: '/login', label: 'Customer', sub: 'Shop, orders & wallet', Icon: ShoppingBag },
+                        { path: '/seller/login', label: 'Seller', sub: 'Store dashboard & orders', Icon: Store },
+                        { path: '/delivery/login', label: 'Delivery Partner', sub: 'Fleet deliveries & earnings', Icon: Bike },
+                        { path: '/admin/login', label: 'Admin', sub: 'Operations & moderation', Icon: ShieldCheck },
+                      ].map((opt) => {
+                        const ItemIcon = opt.Icon;
+                        return (
+                          <a
+                            key={opt.path}
+                            role="menuitem"
+                            href={opt.path}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              navigateToAuth(opt.path);
+                            }}
+                            className="flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-black/5 transition-colors cursor-pointer"
+                          >
+                            <span className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-white" style={{ backgroundColor: 'var(--bg-noir)' }}>
+                              <ItemIcon className="w-3.5 h-3.5" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-xs font-extrabold leading-tight">{opt.label}</div>
+                              <div className="text-[10px] opacity-70 truncate">{opt.sub}</div>
+                            </div>
+                          </a>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1161,13 +1211,41 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                 </div>
               )}
               {!user && (
-                <button
-                  onClick={() => openAuthPage('register')}
-                  className="w-full py-2.5 min-h-[44px] rounded-full text-xs font-extrabold border cursor-pointer"
-                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
-                >
-                  Create Customer Account
-                </button>
+                <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="text-[10px] font-bold uppercase opacity-60">Account &amp; Partner Sign In</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {[
+                      { path: '/login', label: 'Customer Login' },
+                      { path: '/seller/login', label: 'Seller Login' },
+                      { path: '/delivery/login', label: 'Delivery Login' },
+                      { path: '/admin/login', label: 'Admin Login' },
+                    ].map((opt) => (
+                      <a
+                        key={opt.path}
+                        href={opt.path}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          navigateToAuth(opt.path);
+                        }}
+                        className="px-3 py-2 rounded-xl text-[11px] font-bold border text-center cursor-pointer"
+                        style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
+                      >
+                        {opt.label}
+                      </a>
+                    ))}
+                  </div>
+                  <a
+                    href="/register"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigateToAuth('/register');
+                    }}
+                    className="w-full py-2.5 min-h-[44px] rounded-full text-xs font-extrabold text-white flex items-center justify-center cursor-pointer"
+                    style={{ backgroundColor: 'var(--bg-noir)' }}
+                  >
+                    Create Customer Account
+                  </a>
+                </div>
               )}
             </div>
           )}
@@ -1210,7 +1288,29 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
         style={{ backgroundColor: 'var(--bg-canvas-glass)' }}
       >
         <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-8 space-y-8">
-          {tab === 'notfound' ? (
+          {tab === 'auth' ? (
+            <Suspense fallback={<AccountHubSkeleton />}>
+              <RoleAuthPage
+                role={authRoute?.role || 'CUSTOMER'}
+                mode={authRoute?.mode || 'login'}
+                onNavigate={(path) => navigateToAuth(path)}
+                onNavigateHome={() => navigateTab('shop')}
+                onAuthSuccess={(u, targetPortal, tokens) => {
+                  if (targetPortal !== 'customer') {
+                    onSwitchPortal(targetPortal, tokens, showToast);
+                    return;
+                  }
+                  setUser(u);
+                  setCheckingSession(false);
+                  bootstrapSession();
+                  fetchCart();
+                  if (!pendingRedirectRef.current) {
+                    navigateTab('shop');
+                  }
+                }}
+              />
+            </Suspense>
+          ) : tab === 'notfound' ? (
             <div className="themed-card rounded-[32px] p-12 text-center space-y-4">
               <SearchX className="w-12 h-12 mx-auto opacity-45" />
               <h2 className="font-editorial text-4xl font-bold">404 — Aisle Not Found</h2>
@@ -1650,7 +1750,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
             <Suspense fallback={<div className="h-40" />}>
               <EditorialFooter
                 onSwitchPortal={(target) => onSwitchPortal(target, undefined, showToast)}
-                onOpenPortalAuth={(targetRole, targetMode = 'login') => openAuthPage(targetMode, null, targetRole, true)}
+                onNavigateAuth={(path) => navigateToAuth(path)}
                 onSelectCategory={(cat) => {
                   navigateTab('shop');
                   setActiveCategory(cat);
@@ -1804,29 +1904,6 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
           </motion.div>
         )}
       </AnimatePresence>
-
-      {authOpen && (
-        <Suspense fallback={null}>
-          <AuthModal
-            open={authOpen}
-            initialMode={authMode}
-            initialRole={authRole}
-            showPortalTabs={authShowPortalTabs}
-            onClose={closeAuthPage}
-            onSuccess={(u, targetPortal, tokens) => {
-              if (targetPortal !== 'customer') {
-                onSwitchPortal(targetPortal, tokens, showToast);
-                return;
-              }
-              setUser(u);
-              setCheckingSession(false);
-              closeAuthPage();
-              bootstrapSession();
-              fetchCart();
-            }}
-          />
-        </Suspense>
-      )}
 
       {Boolean(detailProductId) && (
         <Suspense fallback={null}>

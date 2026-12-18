@@ -53,6 +53,14 @@ const registerDeliverySchema = z.object({
   email: z.string().email(),
   phone: z.string().min(8),
   password: z.string().min(6),
+  vehicleType: z.enum(['CYCLE', 'EV_SCOOTER', 'BIKE', 'MINI_VAN']).optional(),
+  vehicleNumber: z.string().min(4).optional(),
+  governmentIdType: z.enum(['AADHAAR', 'PAN', 'PASSPORT', 'VOTER_ID']).optional(),
+  governmentIdNumber: z.string().optional(),
+  drivingLicenceNumber: z.string().optional(),
+  bankDetails: z.record(z.any()).optional(),
+  lat: z.number().nullable().optional(),
+  lng: z.number().nullable().optional(),
 });
 
 const loginSchema = z.object({

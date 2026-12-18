@@ -52,12 +52,8 @@ function AdminCommandCenter() {
   );
   const [loadingData, setLoadingData] = useState(false);
   const [loadError, setLoadError] = useState('');
-  const [email, setEmail] = useState(() =>
-    typeof window !== 'undefined' && window.location.pathname.startsWith('/super-admin')
-      ? 'admin@waynemart.com'
-      : 'opsadmin@waynemart.com'
-  );
-  const [password, setPassword] = useState('Password@123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [tab, setTab] = useState(() =>
     typeof window !== 'undefined' && window.location.pathname.startsWith('/super-admin') ? 'super-admin' : 'overview'
@@ -127,18 +123,8 @@ function AdminCommandCenter() {
   const switchPanelMode = (nextMode) => {
     setPanelMode(nextMode);
     setAuthError('');
-    const showDashboardSkeleton = useDelayedLoading(loadingData, Boolean(overview), 120);
-
-  if (checkingSession && !user) {
-    return (
-      <div className="min-h-screen p-4 sm:p-8 max-w-6xl mx-auto">
-        <AdminDashboardSkeleton />
-      </div>
-    );
-  }
-
-  if (!user) {
-      setEmail(nextMode === 'super-admin' ? 'admin@waynemart.com' : 'opsadmin@waynemart.com');
+    if (!user) {
+      setEmail('opsadmin@waynemart.com');
     } else if (nextMode === 'super-admin' && user.role === 'SUPER_ADMIN') {
       setTab('super-admin');
     } else if (nextMode === 'admin' && tab === 'super-admin') {
@@ -460,42 +446,17 @@ function AdminCommandCenter() {
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="themed-card rounded-[32px] max-w-md w-full overflow-hidden">
           <div className="p-6 text-white flex items-center justify-between" style={{ backgroundColor: 'var(--bg-nav)' }}>
             <div>
-              <div className="font-editorial text-3xl font-bold">
-                {panelMode === 'super-admin' ? 'WayneMart Super Admin' : 'WayneMart Admin'}
-              </div>
-              <p className="text-xs opacity-75">
-                {panelMode === 'super-admin'
-                  ? 'Super Admin: admin@waynemart.com / Password@123'
-                  : 'Ops Admin: opsadmin@waynemart.com / Password@123'}
-              </p>
+              <div className="font-editorial text-3xl font-bold">WayneMart Admin</div>
+              <p className="text-xs opacity-75">Authorized Operations &amp; Platform Moderation Console</p>
             </div>
             <ThemeSwitcher />
           </div>
           <form onSubmit={handleLogin} className="p-6 space-y-3.5">
-            <div className="flex gap-2 p-1 rounded-full" style={{ backgroundColor: 'var(--bg-pill-soft)' }}>
-              {[
-                { id: 'admin', label: 'Admin Panel' },
-                { id: 'super-admin', label: 'Super Admin Panel' },
-              ].map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => switchPanelMode(m.id)}
-                  className="flex-1 py-1.5 rounded-full text-xs font-bold cursor-pointer"
-                  style={{
-                    backgroundColor: panelMode === m.id ? 'var(--bg-accent)' : 'transparent',
-                    color: panelMode === m.id ? '#fff' : 'var(--text-primary)',
-                  }}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
             {authError && <div className="text-xs px-3 py-2 rounded-xl bg-red-100 text-red-800 font-medium">{authError}</div>}
-            <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Admin Email" className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
+            <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Authorized Admin Email" className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
             <input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" className="w-full px-4 py-2.5 rounded-2xl text-xs border" />
             <button type="submit" className="w-full py-3 rounded-full text-xs font-extrabold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>
-              {panelMode === 'super-admin' ? 'Enter Super Admin Console' : 'Enter Admin Console'}
+              Sign In to Admin Console
             </button>
           </form>
         </motion.div>
