@@ -1,4 +1,5 @@
 const Store = require('../models/Store');
+const { cacheGet, cacheSet } = require('../config/redis');
 
 const PUBLIC_PRODUCT_FILTER = {
   approvalStatus: 'APPROVED',
@@ -22,7 +23,19 @@ function isProductPubliclyVisible(product, storeOverride = null) {
 }
 
 async function getActiveStoreIds(extraFilter = {}) {
-  return Store.find({ status: 'ACTIVE', isPaused: false, ...extraFilter }).distinct('_id');
+  const isDefaultQuery = !extraFilter || Object.keys(extraFilter).length === 0;
+  if (isDefaultQuery) {
+    const cached = await cacheGet('stores:activeIds');
+    if (Array.isArray(cached)) return cached;
+  }
+  const stores = await Store.find({ status: 'ACTIVE', isPaused: false, ...extraFilter })
+    .select('_id')
+    .lean();
+  const ids = stores.map((s) => s._id);
+  if (isDefaultQuery) {
+    await cacheSet('stores:activeIds', ids, 30);
+  }
+  return ids;
 }
 
 module.exports = {

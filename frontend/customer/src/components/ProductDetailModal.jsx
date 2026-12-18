@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Star, Heart, Plus, ShoppingBag, Store, Sparkles, Check, Share2, Zap, Eye } from 'lucide-react';
 import { api, resolveMediaUrl } from '../lib/api.js';
+import { DEFAULT_STALE_MS, dedupedFetch, getCacheEntry, optimizeImageUrl } from '../lib/fastCache.js';
+import { ApiErrorBanner, ProductDetailSkeleton, useDelayedLoading } from './Skeleton.jsx';
 
 export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, wishlistIds, onToggleWishlist }) {
   const [loading, setLoading] = useState(false);
@@ -13,6 +15,8 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
   const [justAdded, setJustAdded] = useState(false);
   const [sharedCopied, setSharedCopied] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [retryCount, setRetryCount] = useState(0);
+  const showSkeleton = useDelayedLoading(loading, Boolean(product), 90);
 
   useEffect(() => {
     if (!productId) return;
@@ -46,24 +50,51 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
 
   useEffect(() => {
     if (!productId) return;
-    setLoading(true);
+    let cancelled = false;
+    const cacheKey = `product_detail:${productId}`;
+    const entry = retryCount === 0 ? getCacheEntry(cacheKey, DEFAULT_STALE_MS) : null;
+
     setLoadError('');
-    setProduct(null);
     setActiveImage(0);
-    api
-      .get(`/quick-commerce/products/${productId}`)
-      .then((res) => {
-        const p = res.data.data.product;
+    if (entry?.data?.product) {
+      const cachedProduct = entry.data.product;
+      setProduct(cachedProduct);
+      setSelectedVariant(cachedProduct.variants?.[0]?.label || cachedProduct.unitLabel);
+      setSimilar(entry.data.outOfStockOrSimilarRecommendations || []);
+      setReviews(entry.data.reviews || []);
+      setLoading(false);
+      if (entry.isFresh) return () => { cancelled = true; };
+    } else {
+      setProduct(null);
+      setLoading(true);
+    }
+
+    dedupedFetch(cacheKey, async () => {
+      const res = await api.get(`/quick-commerce/products/${productId}`);
+      return res.data.data;
+    })
+      .then((detail) => {
+        if (cancelled || !detail?.product) return;
+        const p = detail.product;
         setProduct(p);
-        setSelectedVariant(p.variants?.[0]?.label || p.unitLabel);
-        setSimilar(res.data.data.outOfStockOrSimilarRecommendations || []);
-        setReviews(res.data.data.reviews || []);
+        setSelectedVariant((prev) => prev || p.variants?.[0]?.label || p.unitLabel);
+        setSimilar(detail.outOfStockOrSimilarRecommendations || []);
+        setReviews(detail.reviews || []);
       })
       .catch((err) => {
-        setLoadError(err?.response?.data?.message || 'Product is currently unavailable or awaiting Admin approval.');
+        if (cancelled) return;
+        if (!entry?.data?.product) {
+          setLoadError(err?.response?.data?.message || 'Product is currently unavailable or awaiting Admin approval.');
+        }
       })
-      .finally(() => setLoading(false));
-  }, [productId]);
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [productId, retryCount]);
 
   const handleAdd = () => {
     if (!product) return;
@@ -149,8 +180,8 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
                     src={optimizeImageUrl(
                       resolveMediaUrl(product.images?.[activeImage]) ||
                         'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=800&q=80',
-                      760,
-                      78
+                      840,
+                      80
                     )}
                     alt={product.name}
                     width={440}

@@ -3,6 +3,7 @@ const Inventory = require('../models/Inventory');
 const InventoryLog = require('../models/InventoryLog');
 const Store = require('../models/Store');
 const { sendNotification } = require('./notificationService');
+const { invalidateCatalogCaches } = require('../config/redis');
 
 async function logStockChange({
   storeId,
@@ -105,6 +106,7 @@ async function reserveStockAtomic({ storeId, productId, quantity, orderId = null
     }
   }
 
+  invalidateCatalogCaches(updated._id).catch(() => {});
   return updated;
 }
 
@@ -139,6 +141,7 @@ async function confirmReservedDeduction({ storeId, productId, quantity, orderId 
       session,
     });
   }
+  invalidateCatalogCaches(updated._id).catch(() => {});
   return updated;
 }
 
@@ -181,6 +184,7 @@ async function restoreStockAtomic({ storeId, productId, quantity, fromReserved =
       session,
     });
   }
+  invalidateCatalogCaches(updated._id).catch(() => {});
   return updated;
 }
 
@@ -226,6 +230,7 @@ async function adjustStock({ storeId, productId, delta, actionType = 'MANUAL_ADJ
     performedBy: userId,
   });
 
+  invalidateCatalogCaches(product._id).catch(() => {});
   return { product, inventory: inv };
 }
 

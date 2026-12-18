@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Trash2, Plus, Minus, Tag, ShieldCheck, Clock, Sparkles, CreditCard, Banknote, Wallet, Bike, MapPin, Check, Edit3, Star } from 'lucide-react';
 import { api, resolveMediaUrl } from '../lib/api.js';
@@ -52,6 +52,25 @@ export function CartDrawer({
   const [addrForm, setAddrForm] = useState(EMPTY_ADDR_FORM);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const checkoutAttemptRef = useRef({ fingerprint: '', key: '' });
+
+  const hasBuckets = Boolean(cart && cart.storeBuckets?.length > 0);
+  const minOrderBlockerBucket = cart?.storeBuckets?.find((b) => !b.meetsMinOrder);
+  const unserviceableBucket = cart?.storeBuckets?.find((b) => b.isServiceable === false);
+  const stockBlockerBucket = cart?.storeBuckets?.find((b) => b.allItemsInStock === false);
+  const primaryBlockerMsg =
+    cart?.checkoutBlockers?.[0]?.message ||
+    (minOrderBlockerBucket
+      ? `${minOrderBlockerBucket.store.name} requires a minimum order of ₹${minOrderBlockerBucket.store.minOrderValue} (add ₹${Math.max(
+          0,
+          (minOrderBlockerBucket.store.minOrderValue || 0) - (minOrderBlockerBucket.priceSnapshot?.itemSubtotal || 0)
+        )} more).`
+      : unserviceableBucket
+      ? unserviceableBucket.serviceabilityReason || `${unserviceableBucket.store.name} does not deliver to your selected address.`
+      : stockBlockerBucket
+      ? `Some items in ${stockBlockerBucket.store.name} exceed currently available stock.`
+      : '');
+  const canProceedCheckout = Boolean(selectedAddress && hasBuckets && !primaryBlockerMsg);
 
   useEffect(() => {
     if (open && user && (!user.addresses || user.addresses.length === 0)) {
@@ -215,22 +234,37 @@ export function CartDrawer({
       setError('Please select a delivery address before checkout');
       return;
     }
+    if (!hasBuckets) {
+      setError('Your bag is empty');
+      return;
+    }
+    if (primaryBlockerMsg) {
+      setError(primaryBlockerMsg);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
-      const idempotencyKey = `WEB-${user.id}-${Date.now()}`;
+      const fingerprint = `${user.id}|${cart?.cartId || ''}|${cart?.combinedGrandTotal || 0}|${cart?.storeCount || 0}|${selectedAddress._id}|${paymentMethod}|${deliveryType}|${useWallet}|${cart?.couponCode || ''}`;
+      if (checkoutAttemptRef.current.fingerprint !== fingerprint || !checkoutAttemptRef.current.key) {
+        checkoutAttemptRef.current = {
+          fingerprint,
+          key: `WEB-${user.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        };
+      }
+      const idempotencyKey = checkoutAttemptRef.current.key;
       const hasAddrGps = Array.isArray(selectedAddress.location?.coordinates) && selectedAddress.location.coordinates.length === 2;
       const hasDetectedGps = detectedCoords?.lat !== null && detectedCoords?.lat !== undefined && detectedCoords?.lng !== null && detectedCoords?.lng !== undefined;
       const res = await api.post('/orders/checkout', {
         addressId: selectedAddress._id,
-        ...( !hasAddrGps && hasDetectedGps ? { checkoutGps: { lat: detectedCoords.lat, lng: detectedCoords.lng } } : {}),
+        ...(!hasAddrGps && hasDetectedGps ? { checkoutGps: { lat: Number(detectedCoords.lat), lng: Number(detectedCoords.lng) } } : {}),
         paymentMethod,
         idempotencyKey,
         deliveryType,
-        scheduledSlot: deliveryType === 'SCHEDULED' ? scheduledSlot : '',
+        scheduledSlot: deliveryType === 'SCHEDULED' ? scheduledSlot || 'Today, 4 PM - 6 PM' : '',
         contactlessDelivery: contactless,
         deliveryInstructions: instructions,
-        couponCode: cart?.couponCode || couponInput,
+        couponCode: (cart?.couponCode || '').trim(),
         useWalletBalance: useWallet,
         subscriptionFrequency: recurring,
         preferredVehicleType,
@@ -246,12 +280,18 @@ export function CartDrawer({
         });
       }
 
+      checkoutAttemptRef.current = { fingerprint: '', key: '' };
       await onRefreshCart();
       onCheckoutComplete(checkoutGroupId);
       onClose();
     } catch (err) {
-      const msg = err?.response?.data?.message || 'Checkout failed';
+      const details = err?.response?.data?.details;
+      const detailText = Array.isArray(details) && details.length ? details.map((d) => d.message).join(', ') : '';
+      const msg = detailText || err?.response?.data?.message || 'Checkout failed';
       setError(msg);
+      if (err?.response?.status && err.response.status < 500) {
+        checkoutAttemptRef.current = { fingerprint: '', key: '' };
+      }
     } finally {
       setLoading(false);
     }
@@ -289,7 +329,11 @@ export function CartDrawer({
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {error && <div className="p-3 rounded-2xl bg-red-100 text-red-800 text-xs font-semibold">{error}</div>}
+              {error && (
+                <div role="alert" className="p-3 rounded-2xl bg-red-100 text-red-800 text-xs font-semibold">
+                  {error}
+                </div>
+              )}
 
               {!cart && user ? (
                 <CartDrawerSkeleton />
@@ -579,7 +623,17 @@ export function CartDrawer({
 
                       {!bucket.meetsMinOrder && (
                         <div className="text-xs px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 font-semibold">
-                          Add ₹{Math.max(0, bucket.store.minOrderValue - bucket.priceSnapshot.itemSubtotal)} more to meet store minimum.
+                          Add ₹{Math.max(0, bucket.store.minOrderValue - bucket.priceSnapshot.itemSubtotal)} more to meet store minimum (₹{bucket.store.minOrderValue}).
+                        </div>
+                      )}
+                      {bucket.isServiceable === false && (
+                        <div className="text-xs px-3 py-1.5 rounded-xl bg-red-100 text-red-900 font-semibold">
+                          {bucket.serviceabilityReason || `${bucket.store.name} does not deliver to this selected address.`}
+                        </div>
+                      )}
+                      {bucket.allItemsInStock === false && (
+                        <div className="text-xs px-3 py-1.5 rounded-xl bg-red-100 text-red-900 font-semibold">
+                          Quantity for one or more items exceeds currently available stock.
                         </div>
                       )}
 
@@ -818,8 +872,16 @@ export function CartDrawer({
             </div>
 
             {cart && cart.storeBuckets.length > 0 && (
-              <div className="p-4 sm:p-5 safe-pb border-t" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)' }}>
-                <div className="flex items-center justify-between gap-2 mb-3 text-xs">
+              <div className="p-4 sm:p-5 safe-pb border-t space-y-2.5" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)' }}>
+                {(error || primaryBlockerMsg) && (
+                  <div
+                    role="alert"
+                    className="px-3 py-2 rounded-xl text-xs font-bold bg-amber-50 border border-amber-200 text-amber-900"
+                  >
+                    {error || primaryBlockerMsg}
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="truncate">
                     Deliver to:{' '}
                     <strong>
@@ -834,7 +896,7 @@ export function CartDrawer({
                 </div>
                 <motion.button
                   whileTap={{ scale: 0.98 }}
-                  disabled={loading || !selectedAddress}
+                  disabled={loading || !canProceedCheckout}
                   onClick={handleCheckout}
                   className="w-full min-h-[48px] py-3.5 rounded-full text-xs sm:text-sm font-extrabold text-white flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   style={{ backgroundColor: 'var(--bg-noir)' }}
@@ -845,6 +907,16 @@ export function CartDrawer({
                     ? user && !user.addresses?.length
                       ? 'Please add your delivery address'
                       : 'Select Delivery Address to Pay'
+                    : minOrderBlockerBucket
+                    ? `Add ₹${Math.max(
+                        0,
+                        (minOrderBlockerBucket.store.minOrderValue || 0) -
+                          (minOrderBlockerBucket.priceSnapshot?.itemSubtotal || 0)
+                      )} More for Store Minimum`
+                    : unserviceableBucket
+                    ? 'Outside Store Delivery Radius'
+                    : stockBlockerBucket
+                    ? 'Adjust Out-of-Stock Items'
                     : `Pay ₹${cart.combinedGrandTotal} • Place ${cart.storeCount} Order(s)`}
                 </motion.button>
               </div>

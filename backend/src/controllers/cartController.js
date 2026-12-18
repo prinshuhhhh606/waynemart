@@ -2,11 +2,11 @@ const Cart = require('../models/Cart');
 const Product = require('../models/Product');
 const Store = require('../models/Store');
 const { sendSuccess, sendError } = require('../views/apiResponseView');
-const { calculateStoreOrderPricing } = require('../services/pricingService');
+const { calculateStoreOrderPricing, haversineDistanceKm } = require('../services/pricingService');
 const { isProductPubliclyVisible } = require('../services/productVisibilityService');
 const { parseOptionalCoordinates, hasValidGeoPoint } = require('../services/addressValidationService');
 
-async function buildEnrichedCart(user, lat, lng) {
+async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
   let cart = await Cart.findOne({ user: user._id });
   if (!cart) {
     cart = await Cart.create({ user: user._id, items: [] });
@@ -15,6 +15,7 @@ async function buildEnrichedCart(user, lat, lng) {
   const queryCoords = parseOptionalCoordinates(lat, lng);
   const defaultAddr = user.addresses?.find((a) => a.isDefault) || null;
   const deliveryCoords = queryCoords || (hasValidGeoPoint(defaultAddr?.location) ? defaultAddr.location.coordinates : null);
+  const deliveryCity = String(selectedCity || defaultAddr?.city || '').trim().toLowerCase();
 
   // Group items by store
   const storeGroupsMap = new Map();
@@ -81,11 +82,63 @@ async function buildEnrichedCart(user, lat, lng) {
         inStock: v.product.availableStock >= v.quantity && v.product.isAvailable,
       })),
       meetsMinOrder: pricing.priceSnapshot.itemSubtotal >= (store.minOrderValue || 0),
+      ...(() => {
+        const hasCoords = deliveryCoords && hasValidGeoPoint(store.location);
+        const distanceKm = hasCoords
+          ? Number(haversineDistanceKm(store.location.coordinates, deliveryCoords).toFixed(2))
+          : null;
+        const maxRadiusKm = (store.serviceRadiusKm || 8) + 2;
+        const storeCity = String(store.address?.city || '').trim().toLowerCase();
+        let isServiceable = true;
+        let serviceabilityReason = '';
+        if (hasCoords && distanceKm > maxRadiusKm) {
+          isServiceable = false;
+          serviceabilityReason = `${store.name} delivers within ${maxRadiusKm} km (${distanceKm} km away).`;
+        } else if (!hasCoords && storeCity && deliveryCity && storeCity !== deliveryCity) {
+          isServiceable = false;
+          serviceabilityReason = `${store.name} delivers only within ${store.address.city} (selected address: ${selectedCity || defaultAddr?.city}).`;
+        }
+        return {
+          distanceKm,
+          isServiceable,
+          serviceabilityReason,
+          allItemsInStock: validItems.every((v) => (v.product.availableStock ?? 0) >= v.quantity && v.product.isAvailable),
+        };
+      })(),
       freeDeliveryEligible: pricing.freeDeliveryEligible,
       freeDeliveryRemaining: pricing.freeDeliveryRemaining,
       couponError: pricing.couponError,
       priceSnapshot: pricing.priceSnapshot,
     });
+  }
+
+  const checkoutBlockers = [];
+  for (const bucket of storeBuckets) {
+    if (!bucket.meetsMinOrder) {
+      const shortBy = Math.max(0, (bucket.store.minOrderValue || 0) - (bucket.priceSnapshot?.itemSubtotal || 0));
+      checkoutBlockers.push({
+        type: 'MIN_ORDER_NOT_MET',
+        storeId: bucket.store._id,
+        storeName: bucket.store.name,
+        message: `${bucket.store.name} requires a minimum order of ₹${bucket.store.minOrderValue} (add ₹${shortBy} more).`,
+      });
+    }
+    if (bucket.isServiceable === false) {
+      checkoutBlockers.push({
+        type: 'OUT_OF_SERVICE_AREA',
+        storeId: bucket.store._id,
+        storeName: bucket.store.name,
+        message: bucket.serviceabilityReason,
+      });
+    }
+    if (bucket.allItemsInStock === false) {
+      checkoutBlockers.push({
+        type: 'INSUFFICIENT_STOCK',
+        storeId: bucket.store._id,
+        storeName: bucket.store.name,
+        message: `Some items in ${bucket.store.name} exceed currently available stock.`,
+      });
+    }
   }
 
   return {
@@ -100,13 +153,18 @@ async function buildEnrichedCart(user, lat, lng) {
     useWalletBalance: cart.useWalletBalance,
     combinedGrandTotal: Number(combinedGrandTotal.toFixed(2)),
     combinedSavings: Number(combinedSavings.toFixed(2)),
+    allStoresMeetMinOrder: storeBuckets.every((b) => b.meetsMinOrder),
+    allStoresServiceable: storeBuckets.every((b) => b.isServiceable !== false),
+    allItemsInStock: storeBuckets.every((b) => b.allItemsInStock !== false),
+    canCheckout: storeBuckets.length > 0 && checkoutBlockers.length === 0,
+    checkoutBlockers,
     storeBuckets,
   };
 }
 
 async function getCart(req, res, next) {
   try {
-    const data = await buildEnrichedCart(req.user, req.query.lat, req.query.lng);
+    const data = await buildEnrichedCart(req.user, req.query.lat, req.query.lng, req.query.city);
     return sendSuccess(res, { data });
   } catch (err) {
     return next(err);

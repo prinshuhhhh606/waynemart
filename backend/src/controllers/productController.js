@@ -5,6 +5,7 @@ const User = require('../models/User');
 const { sendSuccess, sendError } = require('../views/apiResponseView');
 const { sendNotification } = require('../services/notificationService');
 const { recordAudit } = require('../services/auditService');
+const { invalidateCatalogCaches } = require('../config/redis');
 
 const PROTECTED_APPROVAL_KEYS = [
   'approvalStatus',
@@ -228,6 +229,7 @@ async function createProduct(req, res, next) {
     if (!requestedDraft) {
       await notifyAdminsNewPendingProduct({ product, store, sellerUser: req.user });
     }
+    invalidateCatalogCaches(product._id).catch(() => {});
 
     return sendSuccess(res, {
       status: 201,
@@ -361,6 +363,8 @@ async function updateProduct(req, res, next) {
       });
     }
 
+    invalidateCatalogCaches(product._id).catch(() => {});
+
     return sendSuccess(res, {
       message: returnedToPending
         ? 'Product updated and sent for Admin approval before publishing.'
@@ -379,6 +383,7 @@ async function deleteProduct(req, res, next) {
       return sendError(res, { status: 404, message: 'Product not found in your store', code: 'PRODUCT_NOT_FOUND' });
     }
     await Inventory.deleteOne({ store: req.store._id, product: deleted._id });
+    invalidateCatalogCaches(deleted._id).catch(() => {});
     return sendSuccess(res, { message: 'Product deleted' });
   } catch (err) {
     return next(err);
@@ -443,6 +448,7 @@ async function bulkImportProducts(req, res, next) {
 
     if (created.length > 0) {
       await notifyAdminsNewPendingProduct({ product: created[0], store, sellerUser: req.user });
+      invalidateCatalogCaches().catch(() => {});
     }
 
     return sendSuccess(res, {

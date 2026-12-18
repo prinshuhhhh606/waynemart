@@ -36,7 +36,15 @@ import {
 } from 'lucide-react';
 import { api, resolveMediaUrl } from './lib/api.js';
 import { navigateToExternalPortal } from './lib/portals.js';
-import { dedupedFetch, getInstantCache, optimizeImageUrl } from './lib/fastCache.js';
+import {
+  DEFAULT_STALE_MS,
+  dedupedFetch,
+  getCacheEntry,
+  getInstantCache,
+  optimizeImageUrl,
+  prefetchPopularCategories,
+  prefetchProductDetail,
+} from './lib/fastCache.js';
 import { ThemeProvider, useTheme } from './context/ThemeContext.jsx';
 import { ThemeSwitcher } from './components/ThemeSwitcher.jsx';
 import { ShopifyHeroSection, FullscreenVideoHero } from './components/ShopifyHeroSection.jsx';
@@ -165,22 +173,38 @@ const StoreCard = memo(function StoreCard({ store, active, fav, coverSrc, viewAl
   );
 });
 
-const ProductCard = memo(function ProductCard({ product, wished, added, wishPending, cartPending, onOpenDetail, onToggleWishlist, onAddToCart }) {
+const ProductCard = memo(function ProductCard({
+  product,
+  wished,
+  added,
+  wishPending,
+  cartPending,
+  priority = false,
+  onOpenDetail,
+  onPrefetchDetail,
+  onToggleWishlist,
+  onAddToCart,
+}) {
   const imageSrc = optimizeImageUrl(
     resolveMediaUrl(product.images?.[0]) ||
       'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80',
-    480,
-    75
+    360,
+    74
   );
   return (
-    <div className="themed-card rounded-[24px] sm:rounded-[28px] overflow-hidden flex flex-col justify-between group min-w-0 transition-transform duration-200 hover:-translate-y-1">
+    <div
+      onMouseEnter={() => onPrefetchDetail?.(product._id)}
+      onFocus={() => onPrefetchDetail?.(product._id)}
+      className="themed-card rounded-[24px] sm:rounded-[28px] overflow-hidden flex flex-col justify-between group min-w-0 transition-transform duration-200 hover:-translate-y-1"
+    >
       <div className="relative cursor-pointer" onClick={() => onOpenDetail(product._id)}>
         <img
           src={imageSrc}
           alt={product.name}
           width={320}
           height={176}
-          loading="lazy"
+          loading={priority ? 'eager' : 'lazy'}
+          fetchPriority={priority ? 'high' : 'auto'}
           decoding="async"
           className="w-full h-36 sm:h-44 object-cover group-hover:scale-105 transition-transform duration-300"
         />
@@ -278,11 +302,13 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     label: 'Select delivery location',
   });
   const [selectedAddress, setSelectedAddress] = useState(null);
-  const [stores, setStores] = useState([]);
+  const initialDiscoveryCache = useMemo(() => getInstantCache('discovery:all'), []);
+  const initialCatalogCache = useMemo(() => getInstantCache('catalog:sort=popular&page=1&limit=12'), []);
+  const [stores, setStores] = useState(() => initialDiscoveryCache?.stores || []);
   const [selectedStoreId, setSelectedStoreId] = useState('');
-  const [categories, setCategories] = useState([]);
+  const [categories, setCategories] = useState(() => initialDiscoveryCache?.categories || []);
   const [activeCategory, setActiveCategory] = useState('ALL');
-  const [products, setProducts] = useState([]);
+  const [products, setProducts] = useState(() => initialCatalogCache?.items || []);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState('popular');
   const [inStockOnly, setInStockOnly] = useState(false);
@@ -290,8 +316,8 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   const [maxPrice, setMaxPrice] = useState('');
   const [conditionFilter, setConditionFilter] = useState('ALL');
   const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [totalCatalogCount, setTotalCatalogCount] = useState(0);
+  const [totalPages, setTotalPages] = useState(() => initialCatalogCache?.totalPages || 1);
+  const [totalCatalogCount, setTotalCatalogCount] = useState(() => initialCatalogCache?.total || 0);
 
   const [cart, setCart] = useState(null);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
@@ -315,10 +341,13 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   const [favoriteStoreIds, setFavoriteStoreIds] = useState([]);
   const [viewAllStores, setViewAllStores] = useState(false);
   const storeRailRef = useRef(null);
+  const loadMoreSentinelRef = useRef(null);
   const [toast, setToast] = useState('');
-  const [loadingDiscovery, setLoadingDiscovery] = useState(true);
+  const [loadingDiscovery, setLoadingDiscovery] = useState(() => !(initialDiscoveryCache?.stores?.length && initialDiscoveryCache?.categories?.length));
   const [discoveryError, setDiscoveryError] = useState('');
-  const [loadingProducts, setLoadingProducts] = useState(true);
+  const [loadingProducts, setLoadingProducts] = useState(() => !initialCatalogCache?.items?.length);
+  const [loadingMoreProducts, setLoadingMoreProducts] = useState(false);
+  const [isRefreshingProducts, setIsRefreshingProducts] = useState(false);
   const [productsError, setProductsError] = useState('');
 
   const showDiscoverySkeleton = useDelayedLoading(loadingDiscovery, stores.length > 0 && categories.length > 0, 120);
@@ -419,7 +448,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     setTimeout(() => setToast(''), 2800);
   };
 
-  const fetchCart = async (overrideLat, overrideLng) => {
+  const fetchCart = async (overrideLat, overrideLng, overrideCity) => {
     if (!localStorage.getItem('waynemart_customer_token')) {
       setCart(null);
       return;
@@ -427,8 +456,18 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     try {
       const targetLat = overrideLat !== undefined ? overrideLat : coords.lat;
       const targetLng = overrideLng !== undefined ? overrideLng : coords.lng;
+      const targetCity = overrideCity !== undefined ? overrideCity : selectedAddress?.city || '';
       const hasCoords = targetLat !== null && targetLat !== undefined && targetLng !== null && targetLng !== undefined;
-      const res = await api.get(hasCoords ? `/cart?lat=${targetLat}&lng=${targetLng}` : '/cart');
+      const cartParams = new URLSearchParams();
+      if (hasCoords) {
+        cartParams.set('lat', String(targetLat));
+        cartParams.set('lng', String(targetLng));
+      }
+      if (targetCity) {
+        cartParams.set('city', String(targetCity));
+      }
+      const qs = cartParams.toString();
+      const res = await api.get(qs ? `/cart?${qs}` : '/cart');
       setCart(res.data.data);
     } catch {
       setCart(null);
@@ -506,12 +545,14 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
       ? `/quick-commerce/stores/nearby?lat=${coords.lat}&lng=${coords.lng}`
       : '/quick-commerce/stores/nearby';
     const discoveryKey = `discovery:${hasCoords ? `${coords.lat},${coords.lng}` : 'all'}`;
-    const cached = !forceRefresh ? getInstantCache(discoveryKey, 90000) : null;
-    if (cached) {
-      setCategories(cached.categories || []);
-      setStores(cached.stores || []);
+    const entry = !forceRefresh ? getCacheEntry(discoveryKey, DEFAULT_STALE_MS) : null;
+    if (entry?.data) {
+      setCategories(entry.data.categories || []);
+      setStores(entry.data.stores || []);
       setLoadingDiscovery(false);
       setDiscoveryError('');
+      prefetchPopularCategories(api, (entry.data.categories || []).map((c) => c.id), activeCategory);
+      if (entry.isFresh) return;
     } else {
       setLoadingDiscovery(true);
       setDiscoveryError('');
@@ -527,8 +568,9 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
       setCategories(payload.categories);
       setStores(payload.stores);
       setDiscoveryError('');
+      prefetchPopularCategories(api, payload.categories.map((c) => c.id), activeCategory);
     } catch (err) {
-      if (!cached) {
+      if (!entry?.data) {
         setDiscoveryError(err?.response?.data?.message || 'Unable to load nearby stores and aisles right now.');
       }
     } finally {
@@ -551,18 +593,42 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
 
     const queryStr = params.toString();
     const cacheKey = `catalog:${queryStr}`;
-    const cached = !forceRefresh ? getInstantCache(cacheKey, 45000) : null;
-    if (cached) {
-      setProducts(cached.items || []);
-      setTotalPages(cached.totalPages || 1);
-      setTotalCatalogCount(cached.total ?? (cached.items?.length || 0));
+    const entry = !forceRefresh ? getCacheEntry(cacheKey, DEFAULT_STALE_MS) : null;
+    const isNextPage = page > 1;
+
+    const mergePageItems = (incomingItems) => {
+      if (!isNextPage) {
+        setProducts(incomingItems || []);
+        return;
+      }
+      setProducts((prev) => {
+        const seen = new Set(prev.map((p) => p._id));
+        const nextItems = (incomingItems || []).filter((p) => !seen.has(p._id));
+        return [...prev, ...nextItems];
+      });
+    };
+
+    if (entry?.data) {
+      mergePageItems(entry.data.items);
+      setTotalPages(entry.data.totalPages || 1);
+      setTotalCatalogCount(entry.data.total ?? (entry.data.items?.length || 0));
       setProductsError('');
       setLoadingProducts(false);
-      return;
+      setLoadingMoreProducts(false);
+      if (entry.isFresh) return;
+      setIsRefreshingProducts(true);
+    } else if (isNextPage) {
+      setLoadingMoreProducts(true);
+      setProductsError('');
+    } else {
+      if (products.length > 0) {
+        setIsRefreshingProducts(true);
+      } else {
+        setLoadingProducts(true);
+      }
+      setProductsError('');
     }
 
-    setLoadingProducts(true);
-    setProductsError('');
     try {
       const payload = await dedupedFetch(cacheKey, async () => {
         const res = await api.get(`/quick-commerce/products?${queryStr}`);
@@ -572,13 +638,18 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
           total: res.data.meta?.total ?? (res.data.data?.length || 0),
         };
       });
-      setProducts(payload.items);
+      mergePageItems(payload.items);
       setTotalPages(payload.totalPages);
       setTotalCatalogCount(payload.total);
+      setProductsError('');
     } catch (err) {
-      setProductsError(err?.response?.data?.message || 'Unable to load products. Please check your connection and retry.');
+      if (!entry?.data && !isNextPage && products.length === 0) {
+        setProductsError(err?.response?.data?.message || 'Unable to load products. Please check your connection and retry.');
+      }
     } finally {
       setLoadingProducts(false);
+      setLoadingMoreProducts(false);
+      setIsRefreshingProducts(false);
     }
   };
 
@@ -590,21 +661,44 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     fetchDiscovery();
     fetchCart();
     if (user?.id) fetchWishlistProducts();
-  }, [coords.lat, coords.lng, user?.id]);
+  }, [coords.lat, coords.lng, user?.id, selectedAddress?._id, selectedAddress?.city]);
+
+  const prevFilterSigRef = useRef('');
 
   useEffect(() => {
-    setPage(1);
-  }, [selectedStoreId, activeCategory, searchQuery, sortBy, inStockOnly, minPrice, maxPrice, conditionFilter]);
-
-  useEffect(() => {
+    const filterSig = `${selectedStoreId}|${activeCategory}|${searchQuery}|${sortBy}|${inStockOnly}|${minPrice}|${maxPrice}|${conditionFilter}`;
     if (isInitialCatalogMount.current) {
       isInitialCatalogMount.current = false;
+      prevFilterSigRef.current = filterSig;
       fetchProducts();
-      return;
+      return undefined;
     }
-    const timer = setTimeout(fetchProducts, 150);
+    if (prevFilterSigRef.current !== filterSig) {
+      prevFilterSigRef.current = filterSig;
+      if (page !== 1) {
+        setPage(1);
+        return undefined;
+      }
+    }
+    const debounceMs = page > 1 ? 0 : 120;
+    const timer = setTimeout(fetchProducts, debounceMs);
     return () => clearTimeout(timer);
   }, [selectedStoreId, activeCategory, searchQuery, sortBy, inStockOnly, minPrice, maxPrice, conditionFilter, page]);
+
+  useEffect(() => {
+    const el = loadMoreSentinelRef.current;
+    if (!el || tab !== 'shop' || page >= totalPages || loadingProducts || loadingMoreProducts) return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setPage((p) => (p < totalPages ? p + 1 : p));
+        }
+      },
+      { rootMargin: '420px 0px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [tab, page, totalPages, loadingProducts, loadingMoreProducts]);
 
   useEffect(() => {
     if (!checkingSession && !user && PROTECTED_TABS.includes(tab)) {
@@ -628,6 +722,10 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
 
   const handleOpenDetail = useCallback((productId) => {
     setDetailProductId(productId);
+  }, []);
+
+  const handlePrefetchDetail = useCallback((productId) => {
+    prefetchProductDetail(api, productId);
   }, []);
 
   const detectGpsLocation = () => {
@@ -1530,6 +1628,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                         return (
                           <button
                             key={cat.id}
+                            onMouseEnter={() => prefetchPopularCategories(api, [cat.id], '')}
                             onClick={() => setActiveCategory(isActive ? 'ALL' : cat.id)}
                             className="group flex flex-col items-center gap-2 min-w-[78px] sm:min-w-[92px] text-center cursor-pointer shrink-0"
                           >
@@ -1674,11 +1773,18 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
               </section>
 
               <section className="space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <h2 className="font-editorial text-2xl sm:text-3xl font-bold">
                     {activeCategory === 'ALL' ? 'Curated Fresh & Express Picks' : activeCategory}
                   </h2>
-                  <span className="text-xs font-semibold opacity-70">{totalCatalogCount} item(s)</span>
+                  <div className="flex items-center gap-2">
+                    {isRefreshingProducts && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold opacity-65">
+                        <Loader2 className="w-3 h-3 animate-spin" /> Syncing
+                      </span>
+                    )}
+                    <span className="text-xs font-semibold opacity-70">{totalCatalogCount} item(s)</span>
+                  </div>
                 </div>
 
                 {productsError ? (
@@ -1686,22 +1792,24 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                 ) : showProductsSkeleton ? (
                   <ProductGridSkeleton count={8} />
                 ) : products.length === 0 && !loadingProducts ? (
-                  <div className="themed-card rounded-[28px] p-12 text-center">
+                  <div className="themed-card rounded-[28px] p-12 text-center min-h-[340px] flex flex-col items-center justify-center">
                     <Package className="w-10 h-10 mx-auto mb-2 opacity-40" />
                     <p className="font-bold">No matching products found</p>
                     <p className="text-xs opacity-70 mt-1">Try clearing filters or searching another keyword.</p>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-                    {products.map((product) => (
+                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4 min-h-[340px]">
+                    {products.map((product, idx) => (
                       <ProductCard
                         key={product._id}
                         product={product}
+                        priority={idx < 4}
                         wished={user?.wishlist?.includes(product._id) || false}
                         added={Boolean(justAddedMap[product._id])}
                         wishPending={Boolean(pendingActionMap[`wish:${product._id}`])}
                         cartPending={Boolean(pendingActionMap[`cart:${product._id}`])}
                         onOpenDetail={handleOpenDetail}
+                        onPrefetchDetail={handlePrefetchDetail}
                         onToggleWishlist={handleToggleWishlist}
                         onAddToCart={handleAddToCart}
                       />
@@ -1709,33 +1817,33 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                   </div>
                 )}
 
-                {totalPages > 1 && (
-                  <div className="flex items-center justify-center gap-3 pt-2">
+                <div ref={loadMoreSentinelRef} className="h-2" aria-hidden="true" />
+
+                {page < totalPages && (
+                  <div className="flex flex-col items-center justify-center gap-2 pt-2">
                     <button
-                      disabled={page <= 1}
-                      onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      className="px-4 py-2 rounded-full text-xs font-bold border flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                      style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)' }}
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" /> Prev
-                    </button>
-                    <span className="text-xs font-bold">
-                      Page {page} of {totalPages}
-                    </span>
-                    <button
-                      disabled={page >= totalPages}
+                      type="button"
+                      disabled={loadingMoreProducts}
                       onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                      className="px-4 py-2 rounded-full text-xs font-bold border flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                      className="px-6 py-2.5 rounded-full text-xs font-bold border inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
                       style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)' }}
                     >
-                      Next <ChevronRight className="w-3.5 h-3.5" />
+                      {loadingMoreProducts ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading more items...
+                        </>
+                      ) : (
+                        <>
+                          Load More ({products.length} of {totalCatalogCount}) <ChevronRight className="w-3.5 h-3.5" />
+                        </>
+                      )}
                     </button>
                   </div>
                 )}
               </section>
 
               <div className="cv-auto">
-                <Suspense fallback={<div className="h-48" />}>
+                <Suspense fallback={<div className="min-h-[820px]" />}>
                   <ShopifyLowerSections
                     onSwitchPortal={(target) => onSwitchPortal(target, undefined, showToast)}
                     onJumpToCatalog={() => document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' })}
@@ -1747,7 +1855,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
           )}
 
           <div className="cv-auto">
-            <Suspense fallback={<div className="h-40" />}>
+            <Suspense fallback={<div className="min-h-[420px]" />}>
               <EditorialFooter
                 onSwitchPortal={(target) => onSwitchPortal(target, undefined, showToast)}
                 onNavigateAuth={(path) => navigateToAuth(path)}

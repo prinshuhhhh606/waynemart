@@ -172,6 +172,9 @@ test('3. Concurrent inventory race condition protection (stock never goes negati
 
   const refreshedProd = await Product.findById(lowStockProd._id);
   assert.ok(refreshedProd.availableStock >= 0);
+
+  // Clean up shared customer cart from intentional race condition so subsequent tests stay isolated
+  await request(app).delete('/api/v1/cart').set('Authorization', `Bearer ${customerToken}`);
 });
 
 test('4. Seller fulfilment -> Automatic Dispatch -> Delivery Partner OTP Pickup & Delivery -> Admin Settlements', async () => {
@@ -989,4 +992,170 @@ test('9. Dynamic Customer & Seller Address System (no hardcoded Bengaluru, CRUD,
   assert.equal(changeLocRes.body.data.addressVerified, false);
   assert.equal(changeLocRes.body.meta.reverificationTriggered, true);
 });
+
+test('10. Checkout 400 validation, cart blockers, legacy/8-digit phone resilience & catalog cache invalidation', async () => {
+  const uniqueTag = Date.now();
+  const regSeller = await request(app).post('/api/v1/auth/register-seller').send({
+    name: 'Speed Store Owner',
+    email: `speed_seller_${uniqueTag}@waynemart.com`,
+    phone: `9831${String(uniqueTag).slice(-6)}`,
+    password: 'Password@123',
+    storeName: `Fast Cache Mart ${uniqueTag}`,
+    storeCategory: 'Groceries',
+    address: {
+      shopNumber: '7',
+      street: 'Residency Road',
+      area: 'Ashok Nagar',
+      city: 'Bengaluru',
+      state: 'Karnataka',
+      pincode: '560025',
+    },
+    lat: 12.9716,
+    lng: 77.5946,
+  });
+  assert.equal(regSeller.status, 201);
+  const sTok = regSeller.body.data.accessToken;
+  const storeId = regSeller.body.data.store._id;
+
+  await request(app)
+    .patch(`/api/v1/admin/sellers/${storeId}/status`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ status: 'ACTIVE' })
+    .expect(200);
+
+  await request(app)
+    .patch(`/api/v1/seller/stores/settings?storeId=${storeId}`)
+    .set('Authorization', `Bearer ${sTok}`)
+    .send({ minOrderValue: 199 })
+    .expect(200);
+
+  const pCreate = await request(app)
+    .post(`/api/v1/seller/products?storeId=${storeId}`)
+    .set('Authorization', `Bearer ${sTok}`)
+    .send({
+      name: `CacheSync Oats ${uniqueTag}`,
+      category: 'Groceries',
+      sellingPrice: 70,
+      mrp: 90,
+      sku: `CACHE-${uniqueTag}`,
+      availableStock: 15,
+      unitLabel: '500 g',
+    });
+  assert.equal(pCreate.status, 201);
+  const prodId = pCreate.body.data._id;
+
+  await request(app)
+    .patch(`/api/v1/admin/products/${prodId}/approve`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .expect(200);
+
+  // Customer registered with 8-digit optional phone (allowed by auth register schema)
+  const regCust = await request(app).post('/api/v1/auth/register').send({
+    name: 'Checkout Verifier',
+    email: `chk_${uniqueTag}@waynemart.com`,
+    phone: '98765432',
+    password: 'Password@123',
+  });
+  assert.equal(regCust.status, 201);
+  const cTok = regCust.body.data.accessToken;
+
+  // Empty cart returns structured EMPTY_CART 400
+  const emptyCheckout = await request(app)
+    .post('/api/v1/orders/checkout')
+    .set('Authorization', `Bearer ${cTok}`)
+    .send({ paymentMethod: 'COD', idempotencyKey: `EMPTY-${uniqueTag}` });
+  assert.equal(emptyCheckout.status, 400);
+  assert.equal(emptyCheckout.body.code, 'EMPTY_CART');
+
+  // Invalid addressId format rejected cleanly by Zod schema
+  const badAddrIdCheckout = await request(app)
+    .post('/api/v1/orders/checkout')
+    .set('Authorization', `Bearer ${cTok}`)
+    .send({ addressId: 'not-an-objectid', paymentMethod: 'COD' });
+  assert.equal(badAddrIdCheckout.status, 400);
+
+  const addrRes = await request(app)
+    .post('/api/v1/customer/addresses')
+    .set('Authorization', `Bearer ${cTok}`)
+    .send({
+      label: 'HOME',
+      recipientName: 'Checkout Verifier',
+      phone: '9876543210',
+      houseNumber: '22',
+      street: 'MG Road',
+      area: 'Ashok Nagar',
+      city: 'Bengaluru',
+      state: 'Karnataka',
+      pincode: '560001',
+      lat: 12.975,
+      lng: 77.6,
+      isDefault: true,
+    });
+  assert.equal(addrRes.status, 201);
+  const addrId = addrRes.body.data[0]._id;
+
+  // Add 1 unit (₹70 < ₹199 minimum) -> cart pre-reports blocker & checkout returns MIN_ORDER_NOT_MET
+  await request(app)
+    .post('/api/v1/cart/items')
+    .set('Authorization', `Bearer ${cTok}`)
+    .send({ productId: prodId, quantity: 1 })
+    .expect(200);
+
+  const blockedCart = await request(app)
+    .get('/api/v1/cart?lat=12.975&lng=77.6&city=Bengaluru')
+    .set('Authorization', `Bearer ${cTok}`)
+    .expect(200);
+  assert.equal(blockedCart.body.data.allStoresMeetMinOrder, false);
+  assert.equal(blockedCart.body.data.canCheckout, false);
+  assert.ok(blockedCart.body.data.checkoutBlockers.some((b) => b.type === 'MIN_ORDER_NOT_MET'));
+
+  const minErrCheckout = await request(app)
+    .post('/api/v1/orders/checkout')
+    .set('Authorization', `Bearer ${cTok}`)
+    .send({ addressId: addrId, paymentMethod: 'COD', idempotencyKey: `MIN-${uniqueTag}` });
+  assert.equal(minErrCheckout.status, 400);
+  assert.equal(minErrCheckout.body.code, 'MIN_ORDER_NOT_MET');
+
+  // Warm public product cache & check Cache-Control header
+  const warmList1 = await request(app).get(`/api/v1/quick-commerce/products?search=${uniqueTag}`).expect(200);
+  assert.ok(String(warmList1.headers['cache-control'] || '').includes('stale-while-revalidate'));
+  assert.equal(warmList1.body.data[0].availableStock, 15);
+  await request(app).get(`/api/v1/quick-commerce/products/${prodId}`).expect(200);
+
+  // Increase quantity to 3 (₹210 >= ₹199) -> checkout blockers clear & checkout succeeds with nullable optional fields
+  await request(app)
+    .patch('/api/v1/cart/items')
+    .set('Authorization', `Bearer ${cTok}`)
+    .send({ productId: prodId, quantity: 3 })
+    .expect(200);
+
+  const readyCart = await request(app)
+    .get('/api/v1/cart?lat=12.975&lng=77.6&city=Bengaluru')
+    .set('Authorization', `Bearer ${cTok}`)
+    .expect(200);
+  assert.equal(readyCart.body.data.allStoresMeetMinOrder, true);
+  assert.equal(readyCart.body.data.allStoresServiceable, true);
+  assert.equal(readyCart.body.data.canCheckout, true);
+
+  const okCheckout = await request(app)
+    .post('/api/v1/orders/checkout')
+    .set('Authorization', `Bearer ${cTok}`)
+    .send({
+      addressId: addrId,
+      checkoutGps: null,
+      paymentMethod: 'COD',
+      couponCode: null,
+      scheduledSlot: null,
+      idempotencyKey: `OK-${uniqueTag}`,
+    });
+  assert.equal(okCheckout.status, 201);
+  assert.equal(okCheckout.body.data.orders.length, 1);
+
+  // Verify stock cache was automatically invalidated after stock reservation (15 -> 12)
+  const afterStockList = await request(app).get(`/api/v1/quick-commerce/products?search=${uniqueTag}`).expect(200);
+  assert.equal(afterStockList.body.data[0].availableStock, 12);
+  const afterStockDetail = await request(app).get(`/api/v1/quick-commerce/products/${prodId}`).expect(200);
+  assert.equal(afterStockDetail.body.data.product.availableStock, 12);
+});
+
 

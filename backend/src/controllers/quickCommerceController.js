@@ -19,15 +19,25 @@ const QUICK_CATEGORIES = [
   { id: 'Medicines', name: 'Medicines', tagline: 'OTC care from licensed pharmacies', icon: 'pill' },
 ];
 
+const LIST_PRODUCT_PROJECTION =
+  'name brand sku slug category subCategory condition unitLabel images sellingPrice mrp discountPercent gstPercent availableStock minStockAlert isAvailable isOutOfStock isFeatured store ratingAverage ratingCount totalSold viewsCount variants expiryDate';
+
 async function getCategories(_req, res) {
-  const cfg = await PlatformConfig.findOne({ key: 'GLOBAL' }).lean();
+  res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+  const cached = await cacheGet('categories:v1');
+  if (cached) {
+    return sendSuccess(res, { data: cached });
+  }
+  const cfg = await PlatformConfig.findOne({ key: 'GLOBAL' }).select('featureFlags.medicinesEnabled').lean();
   const medicinesEnabled = cfg?.featureFlags?.medicinesEnabled !== false;
   const list = medicinesEnabled ? QUICK_CATEGORIES : QUICK_CATEGORIES.filter((c) => c.id !== 'Medicines');
+  await cacheSet('categories:v1', list, 60);
   return sendSuccess(res, { data: list });
 }
 
 async function getNearbyStores(req, res, next) {
   try {
+    res.set('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
     const validCoords = parseOptionalCoordinates(req.query.lat, req.query.lng);
     const radiusKm = Number(req.query.radiusKm ?? 15);
     const category = req.query.category || '';
@@ -106,14 +116,29 @@ async function getProducts(req, res, next) {
       limit = 24,
     } = req.query;
 
+    const pageNum = Math.max(1, Number(page) || 1);
+    const limitNum = Math.min(48, Math.max(1, Number(limit) || 24));
+    const condition = req.query.condition || 'ALL';
+    const cacheKey = `products:${storeId || 'all'}:${category || 'ALL'}:${
+      search ? encodeURIComponent(search.trim().toLowerCase()) : ''
+    }:${inStockOnly || ''}:${minPrice || ''}:${maxPrice || ''}:${condition}:${sort}:${pageNum}:${limitNum}`;
+
+    res.set('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
+    const cached = await cacheGet(cacheKey);
+    if (cached) {
+      return sendSuccess(res, cached);
+    }
+
     const filter = { ...PUBLIC_PRODUCT_FILTER };
     if (storeId) {
       const storeActive = await Store.exists({ _id: storeId, status: 'ACTIVE', isPaused: false });
       if (!storeActive) {
-        return sendSuccess(res, {
+        const emptyPayload = {
           data: [],
-          meta: { total: 0, page: Number(page), limit: Number(limit), totalPages: 0 },
-        });
+          meta: { total: 0, page: pageNum, limit: limitNum, totalPages: 0 },
+        };
+        await cacheSet(cacheKey, emptyPayload, 15);
+        return sendSuccess(res, emptyPayload);
       }
       filter.store = storeId;
     } else {
@@ -159,25 +184,26 @@ async function getProducts(req, res, next) {
       discount: { discountPercent: -1 },
       rating: { ratingAverage: -1 },
     };
-    if (req.query.condition && req.query.condition !== 'ALL') {
-      filter.condition = req.query.condition;
+    if (condition !== 'ALL') {
+      filter.condition = condition;
     }
 
-    const skip = (Number(page) - 1) * Number(limit);
-    const [products, total] = await Promise.all([
-      Product.find(filter)
-        .populate('store', 'name slug deliveryTimeMinutes storeCategory address isPaused ratingAverage')
-        .sort(sortMap[sort] || sortMap.popular)
-        .skip(skip)
-        .limit(Number(limit))
-        .lean(),
-      Product.countDocuments(filter),
-    ]);
+    const skip = (pageNum - 1) * limitNum;
+    const products = await Product.find(filter)
+      .select(LIST_PRODUCT_PROJECTION)
+      .populate('store', 'name slug deliveryTimeMinutes storeCategory address isPaused ratingAverage')
+      .sort(sortMap[sort] || sortMap.popular)
+      .skip(skip)
+      .limit(limitNum)
+      .lean();
+    const total = skip === 0 && products.length < limitNum ? products.length : await Product.countDocuments(filter);
 
-    return sendSuccess(res, {
+    const payload = {
       data: products,
-      meta: { total, page: Number(page), limit: Number(limit), totalPages: Math.ceil(total / Number(limit)) },
-    });
+      meta: { total, page: pageNum, limit: limitNum, totalPages: Math.ceil(total / limitNum) },
+    };
+    await cacheSet(cacheKey, payload, 20);
+    return sendSuccess(res, payload);
   } catch (err) {
     return next(err);
   }
@@ -185,15 +211,24 @@ async function getProducts(req, res, next) {
 
 async function getProductDetails(req, res, next) {
   try {
+    res.set('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+    const detailCacheKey = `product:${req.params.id}`;
+    const cachedDetail = await cacheGet(detailCacheKey);
+    if (cachedDetail) {
+      Product.updateOne({ _id: req.params.id }, { $inc: { viewsCount: 1 } }).catch(() => {});
+      return sendSuccess(res, { data: cachedDetail });
+    }
+
     const product = await Product.findById(req.params.id)
       .populate('store', 'name slug address deliveryTimeMinutes prepTimeMinutes ratingAverage isPaused status minOrderValue')
-      .populate('frequentlyBoughtWith', 'name images sellingPrice mrp unitLabel availableStock store approvalStatus publicationStatus isPublished isAvailable');
+      .populate('frequentlyBoughtWith', 'name images sellingPrice mrp unitLabel availableStock store approvalStatus publicationStatus isPublished isAvailable')
+      .lean();
 
     if (!isProductPubliclyVisible(product, product?.store)) {
       return sendError(res, { status: 404, message: 'Product is not available or pending Admin approval', code: 'PRODUCT_NOT_FOUND' });
     }
 
-    await Product.updateOne({ _id: product._id }, { $inc: { viewsCount: 1 } });
+    Product.updateOne({ _id: product._id }, { $inc: { viewsCount: 1 } }).catch(() => {});
     product.viewsCount = (product.viewsCount || 0) + 1;
 
     const activeStoreIds = await getActiveStoreIds();
@@ -203,7 +238,7 @@ async function getProductDetails(req, res, next) {
     product.frequentlyBoughtWith = publicFrequentlyBought;
 
     const [reviews, recommendations, sameProductOtherSellers] = await Promise.all([
-      Review.find({ product: product._id }).populate('customer', 'name').sort({ createdAt: -1 }).limit(10),
+      Review.find({ product: product._id }).populate('customer', 'name').sort({ createdAt: -1 }).limit(10).lean(),
       Product.find({
         category: product.category,
         _id: { $ne: product._id },
@@ -211,26 +246,31 @@ async function getProductDetails(req, res, next) {
         ...PUBLIC_PRODUCT_FILTER,
         availableStock: { $gt: 0 },
       })
+        .select(LIST_PRODUCT_PROJECTION)
         .populate('store', 'name deliveryTimeMinutes')
-        .limit(6),
+        .limit(6)
+        .lean(),
       product.globalProduct
         ? Product.find({
             globalProduct: product.globalProduct,
             _id: { $ne: product._id },
             store: { $in: activeStoreIds },
             ...PUBLIC_PRODUCT_FILTER,
-          }).populate('store', 'name deliveryTimeMinutes')
+          })
+            .select(LIST_PRODUCT_PROJECTION)
+            .populate('store', 'name deliveryTimeMinutes')
+            .lean()
         : [],
     ]);
 
-    return sendSuccess(res, {
-      data: {
-        product,
-        reviews,
-        outOfStockOrSimilarRecommendations: recommendations,
-        otherSellerListings: sameProductOtherSellers,
-      },
-    });
+    const detailData = {
+      product,
+      reviews,
+      outOfStockOrSimilarRecommendations: recommendations,
+      otherSellerListings: sameProductOtherSellers,
+    };
+    await cacheSet(detailCacheKey, detailData, 20);
+    return sendSuccess(res, { data: detailData });
   } catch (err) {
     return next(err);
   }
@@ -238,7 +278,13 @@ async function getProductDetails(req, res, next) {
 
 async function getServiceableZones(_req, res, next) {
   try {
-    const zones = await CityZone.find({ isActive: true }).sort({ city: 1 });
+    res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    const cached = await cacheGet('zones:active:v1');
+    if (cached) {
+      return sendSuccess(res, { data: cached });
+    }
+    const zones = await CityZone.find({ isActive: true }).sort({ city: 1 }).lean();
+    await cacheSet('zones:active:v1', zones, 60);
     return sendSuccess(res, { data: zones });
   } catch (err) {
     return next(err);

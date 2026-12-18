@@ -8,6 +8,7 @@ const { restoreStockAtomic } = require('../services/inventoryService');
 const { initiateAutoDispatch } = require('../services/dispatchService');
 const { getOrderTrackingSnapshot } = require('../services/trackingService');
 const { sendNotification } = require('../services/notificationService');
+const { invalidateCatalogCaches } = require('../config/redis');
 const { emitDomainEvent, recordAudit } = require('../services/auditService');
 const {
   buildStructuredAddress,
@@ -252,6 +253,7 @@ async function updateStoreSettings(req, res, next) {
     }
 
     const reverificationTriggered = await applyStoreLocationMutation(store, req.body, req);
+    invalidateCatalogCaches().catch(() => {});
     return sendSuccess(res, {
       message: reverificationTriggered
         ? 'Store address updated. Because location changed on an active store, Admin re-verification is required.'
@@ -268,6 +270,7 @@ async function updateStoreAddress(req, res, next) {
   try {
     const store = req.store;
     const reverificationTriggered = await applyStoreLocationMutation(store, req.body, req);
+    invalidateCatalogCaches().catch(() => {});
     return sendSuccess(res, {
       message: reverificationTriggered
         ? 'Store address updated and submitted for Admin re-verification.'

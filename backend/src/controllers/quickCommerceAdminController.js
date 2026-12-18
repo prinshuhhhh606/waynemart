@@ -8,6 +8,7 @@ const Coupon = require('../models/Coupon');
 const PlatformConfig = require('../models/PlatformConfig');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
+const { invalidateCatalogCaches } = require('../config/redis');
 const { sendSuccess, sendError, presentUser, presentOrderForRole } = require('../views/apiResponseView');
 const { getAdminOverviewMetrics, getDemandAndInventoryForecast } = require('../services/analyticsService');
 const { sendNotification } = require('../services/notificationService');
@@ -69,6 +70,7 @@ async function updateSellerStatus(req, res, next) {
       title: `Store ${store.name}: ${status}`,
       body: status === 'ACTIVE' ? 'Your store is approved and live on WayneMart Quick Commerce!' : `Status updated to ${status}. ${rejectionReason}`,
     }).catch(() => {});
+    invalidateCatalogCaches().catch(() => {});
 
     return sendSuccess(res, { message: `Store status updated to ${status}`, data: store });
   } catch (err) {
@@ -480,6 +482,7 @@ async function applyAtomicProductApproval(req, res, next) {
         metadata: { productId: product._id, approvalStatus: 'APPROVED', publicationStatus: 'PUBLISHED' },
       }).catch(() => {});
     }
+    invalidateCatalogCaches(product._id).catch(() => {});
 
     return sendSuccess(res, {
       message: 'Product approved and published successfully',
@@ -560,6 +563,7 @@ async function applyAtomicProductRejection(req, res, next) {
         metadata: { productId: product._id, reason: cleanReason },
       }).catch(() => {});
     }
+    invalidateCatalogCaches(product._id).catch(() => {});
 
     return sendSuccess(res, {
       message: 'Product rejected and kept unpublished',
@@ -629,6 +633,7 @@ async function moderateProduct(req, res, next) {
         metadata: { productId: product._id },
       }).catch(() => {});
     }
+    invalidateCatalogCaches(product._id).catch(() => {});
 
     return sendSuccess(res, { message: `Product ${product.approvalStatus}`, data: product });
   } catch (err) {

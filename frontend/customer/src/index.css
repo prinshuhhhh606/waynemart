@@ -102,7 +102,7 @@
 
 .cv-auto {
   content-visibility: auto;
-  contain-intrinsic-size: 1px 520px;
+  contain-intrinsic-size: auto 820px;
 }
 
 html,

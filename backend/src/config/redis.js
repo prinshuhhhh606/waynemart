@@ -65,6 +65,16 @@ async function cacheDel(prefixOrKey) {
   }
 }
 
+async function invalidateCatalogCaches(productId = null) {
+  const prefixes = ['products:', 'stores:', 'nearby:', 'categories:', 'zones:'];
+  if (productId) {
+    prefixes.push(`product:${productId}`);
+  } else {
+    prefixes.push('product:');
+  }
+  await Promise.all(prefixes.map((prefix) => cacheDel(prefix).catch(() => {})));
+}
+
 async function closeRedis() {
   if (redisClient) {
     await redisClient.quit().catch(() => {});
@@ -77,5 +87,6 @@ module.exports = {
   cacheGet,
   cacheSet,
   cacheDel,
+  invalidateCatalogCaches,
   closeRedis,
 };

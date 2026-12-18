@@ -71,6 +71,7 @@ async function checkoutMultiStoreCart({
   if (!cart || !cart.items.length) {
     const err = new Error('Your cart is empty');
     err.status = 400;
+    err.code = 'EMPTY_CART';
     throw err;
   }
 
@@ -135,11 +136,13 @@ async function checkoutMultiStoreCart({
       if (!store || store.status !== 'ACTIVE') {
         const err = new Error(`Store ${store?.name || storeId} is currently unavailable`);
         err.status = 400;
+        err.code = 'STORE_UNAVAILABLE';
         throw err;
       }
       if (store.isPaused) {
         const err = new Error(`${store.name} is temporarily paused: ${store.pauseReason || 'High demand'}`);
         err.status = 400;
+        err.code = 'STORE_PAUSED';
         throw err;
       }
 
@@ -171,6 +174,13 @@ async function checkoutMultiStoreCart({
         if (!isProductPubliclyVisible(product, store)) {
           const err = new Error(`Product ${product?.name || ci.product} is unavailable or pending approval`);
           err.status = 409;
+          err.code = 'PRODUCT_UNAVAILABLE';
+          throw err;
+        }
+        if ((product.availableStock ?? 0) < ci.quantity) {
+          const err = new Error(`Only ${product.availableStock ?? 0} unit(s) left for ${product.name}`);
+          err.status = 409;
+          err.code = 'INSUFFICIENT_STOCK';
           throw err;
         }
         itemsWithProducts.push({ product, quantity: ci.quantity, variantLabel: ci.variantLabel });
@@ -189,6 +199,7 @@ async function checkoutMultiStoreCart({
       if (pricing.priceSnapshot.itemSubtotal < store.minOrderValue) {
         const err = new Error(`${store.name} requires a minimum order of ₹${store.minOrderValue}`);
         err.status = 400;
+        err.code = 'MIN_ORDER_NOT_MET';
         throw err;
       }
 
@@ -206,7 +217,15 @@ async function checkoutMultiStoreCart({
         items: pricing.pricedItems,
         deliveryAddress: {
           recipientName: deliveryAddress.recipientName || user.name,
-          phone: normalizePhoneNumber(deliveryAddress.phone || user.phone || '', { required: false }) || user.phone || '',
+          phone: (() => {
+            const rawPhone = String(deliveryAddress.phone || user.phone || '').trim();
+            if (!rawPhone) return '';
+            try {
+              return normalizePhoneNumber(rawPhone, { required: false }) || rawPhone;
+            } catch {
+              return rawPhone.replace(/[^\d+]/g, '').slice(0, 15) || rawPhone;
+            }
+          })(),
           houseNumber: deliveryAddress.houseNumber || '',
           street: deliveryAddress.street || '',
           area: deliveryAddress.area || '',
