@@ -19,11 +19,29 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
 
   // Group items by store
   const storeGroupsMap = new Map();
+  const storeIdSet = new Set();
+  const productIdSet = new Set();
   for (const item of cart.items) {
     const sid = String(item.store);
+    storeIdSet.add(sid);
+    productIdSet.add(String(item.product));
     if (!storeGroupsMap.has(sid)) storeGroupsMap.set(sid, []);
     storeGroupsMap.get(sid).push(item);
   }
+
+  const [storeDocs, productDocs] =
+    storeIdSet.size > 0
+      ? await Promise.all([
+          Store.find({ _id: { $in: Array.from(storeIdSet) } }).lean(),
+          Product.find({ _id: { $in: Array.from(productIdSet) } })
+            .select(
+              'name brand sku slug category unitLabel images sellingPrice mrp discountPercent gstPercent availableStock minStockAlert isAvailable isOutOfStock store variants approvalStatus publicationStatus isPublished'
+            )
+            .lean(),
+        ])
+      : [[], []];
+  const storeMap = new Map(storeDocs.map((s) => [String(s._id), s]));
+  const productMap = new Map(productDocs.map((p) => [String(p._id), p]));
 
   const storeBuckets = [];
   let combinedGrandTotal = 0;
@@ -32,12 +50,12 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
   let remainingWallet = cart.useWalletBalance ? Number(user.walletBalance || 0) : 0;
 
   for (const [storeId, items] of storeGroupsMap.entries()) {
-    const store = await Store.findById(storeId).lean();
+    const store = storeMap.get(storeId);
     if (!store || store.status !== 'ACTIVE' || store.isPaused) continue;
 
     const validItems = [];
     for (const ci of items) {
-      const product = await Product.findById(ci.product).lean();
+      const product = productMap.get(String(ci.product));
       if (!isProductPubliclyVisible(product, store)) continue;
       validItems.push({ cartItem: ci, product, quantity: ci.quantity, variantLabel: ci.variantLabel });
       totalItemsCount += ci.quantity;

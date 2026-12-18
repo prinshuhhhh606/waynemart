@@ -36,6 +36,9 @@ async function cacheGet(key) {
     memoryCache.delete(key);
     return null;
   }
+  // Refresh insertion order for lightweight LRU eviction
+  memoryCache.delete(key);
+  memoryCache.set(key, entry);
   return entry.value;
 }
 
@@ -44,6 +47,12 @@ async function cacheSet(key, value, ttlSeconds = 60) {
   if (client && client.status === 'ready') {
     await client.set(key, JSON.stringify(value), 'EX', ttlSeconds);
     return;
+  }
+  if (memoryCache.has(key)) memoryCache.delete(key);
+  while (memoryCache.size >= 500) {
+    const oldestKey = memoryCache.keys().next().value;
+    if (!oldestKey) break;
+    memoryCache.delete(oldestKey);
   }
   memoryCache.set(key, {
     value,
@@ -66,13 +75,23 @@ async function cacheDel(prefixOrKey) {
 }
 
 async function invalidateCatalogCaches(productId = null) {
-  const prefixes = ['products:', 'stores:', 'nearby:', 'categories:', 'zones:'];
+  const prefixes = ['products:', 'stores:', 'nearby:', 'categories:', 'zones:', 'admin:overview:'];
   if (productId) {
     prefixes.push(`product:${productId}`);
   } else {
     prefixes.push('product:');
   }
   await Promise.all(prefixes.map((prefix) => cacheDel(prefix).catch(() => {})));
+}
+
+async function invalidateConfigCaches() {
+  await Promise.all(
+    ['platform_config:', 'zone:', 'categories:', 'zones:'].map((prefix) => cacheDel(prefix).catch(() => {}))
+  );
+}
+
+async function invalidateAdminCaches() {
+  await cacheDel('admin:overview:').catch(() => {});
 }
 
 async function closeRedis() {
@@ -88,5 +107,7 @@ module.exports = {
   cacheSet,
   cacheDel,
   invalidateCatalogCaches,
+  invalidateConfigCaches,
+  invalidateAdminCaches,
   closeRedis,
 };

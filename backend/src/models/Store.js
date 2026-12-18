@@ -138,5 +138,7 @@ const storeSchema = new mongoose.Schema(
 storeSchema.index({ location: '2dsphere' });
 storeSchema.index({ status: 1, isPaused: 1 });
 storeSchema.index({ status: 1, 'address.city': 1, storeCategory: 1 });
+storeSchema.index({ 'staff.user': 1 });
+storeSchema.index({ createdAt: -1 });
 
 module.exports = mongoose.model('Store', storeSchema);

@@ -8,7 +8,7 @@ const Coupon = require('../models/Coupon');
 const PlatformConfig = require('../models/PlatformConfig');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
-const { invalidateCatalogCaches } = require('../config/redis');
+const { invalidateCatalogCaches, invalidateConfigCaches } = require('../config/redis');
 const { sendSuccess, sendError, presentUser, presentOrderForRole } = require('../views/apiResponseView');
 const { getAdminOverviewMetrics, getDemandAndInventoryForecast } = require('../services/analyticsService');
 const { sendNotification } = require('../services/notificationService');
@@ -29,7 +29,7 @@ async function listSellers(req, res, next) {
   try {
     const filter = {};
     if (req.query.status && req.query.status !== 'ALL') filter.status = req.query.status;
-    const stores = await Store.find(filter).populate('owner', 'name email phone').sort({ createdAt: -1 });
+    const stores = await Store.find(filter).populate('owner', 'name email phone').sort({ createdAt: -1 }).lean();
     return sendSuccess(res, { data: stores });
   } catch (err) {
     return next(err);
@@ -80,7 +80,7 @@ async function updateSellerStatus(req, res, next) {
 
 async function getStoreInventoryForAdmin(req, res, next) {
   try {
-    const products = await Product.find({ store: req.params.storeId }).sort({ availableStock: 1 });
+    const products = await Product.find({ store: req.params.storeId }).sort({ availableStock: 1 }).lean();
     return sendSuccess(res, { data: products });
   } catch (err) {
     return next(err);
@@ -91,7 +91,7 @@ async function listDeliveryPartners(req, res, next) {
   try {
     const filter = {};
     if (req.query.status && req.query.status !== 'ALL') filter.status = req.query.status;
-    const partners = await DeliveryPartner.find(filter).populate('user', 'name email phone').sort({ createdAt: -1 });
+    const partners = await DeliveryPartner.find(filter).populate('user', 'name email phone').sort({ createdAt: -1 }).lean();
     return sendSuccess(res, { data: partners });
   } catch (err) {
     return next(err);
@@ -141,7 +141,8 @@ async function listAllOrders(req, res, next) {
       .populate('store', 'name address')
       .populate('deliveryPartner', 'fullName phone vehicleNumber currentLocation')
       .sort({ createdAt: -1 })
-      .limit(100);
+      .limit(100)
+      .lean();
 
     return sendSuccess(res, { data: orders.map((o) => presentOrderForRole(o, req.user.role)) });
   } catch (err) {
@@ -152,7 +153,7 @@ async function listAllOrders(req, res, next) {
 async function manageZones(req, res, next) {
   try {
     if (req.method === 'GET') {
-      const zones = await CityZone.find({}).sort({ city: 1 });
+      const zones = await CityZone.find({}).sort({ city: 1 }).lean();
       return sendSuccess(res, { data: zones });
     }
     const zone = await CityZone.findOneAndUpdate(
@@ -160,6 +161,7 @@ async function manageZones(req, res, next) {
       { $set: req.body },
       { new: true, upsert: true, runValidators: true }
     );
+    invalidateConfigCaches().catch(() => {});
     return sendSuccess(res, { status: 201, message: 'City zone saved', data: zone });
   } catch (err) {
     return next(err);
@@ -183,7 +185,7 @@ async function manageGlobalCatalogue(req, res, next) {
 async function manageCoupons(req, res, next) {
   try {
     if (req.method === 'GET') {
-      const coupons = await Coupon.find({}).sort({ createdAt: -1 });
+      const coupons = await Coupon.find({}).sort({ createdAt: -1 }).lean();
       return sendSuccess(res, { data: coupons });
     }
     const coupon = await Coupon.findOneAndUpdate(
@@ -212,6 +214,7 @@ async function getOrUpdatePlatformConfig(req, res, next) {
       { $set: req.body },
       { new: true, upsert: true }
     );
+    invalidateConfigCaches().catch(() => {});
     await recordAudit({
       actor: req.user._id,
       actorRole: req.user.role,
@@ -256,14 +259,15 @@ async function manageAdminStaff(req, res, next) {
 async function getAuditAndFraudAlerts(_req, res, next) {
   try {
     const [logs, suspiciousUsers, delayedOrders] = await Promise.all([
-      AuditLog.find({}).populate('actor', 'name role email').sort({ createdAt: -1 }).limit(60),
-      User.find({ fraudRiskScore: { $gte: 50 } }).select('name email role fraudRiskScore').limit(20),
+      AuditLog.find({}).populate('actor', 'name role email').sort({ createdAt: -1 }).limit(60).lean(),
+      User.find({ fraudRiskScore: { $gte: 50 } }).select('name email role fraudRiskScore').limit(20).lean(),
       QuickOrder.find({
         status: { $in: ['PLACED', 'ACCEPTED', 'PREPARING', 'PACKED', 'READY_FOR_PICKUP'] },
         estimatedDeliveryAt: { $lt: new Date() },
       })
         .populate('store', 'name')
-        .limit(20),
+        .limit(20)
+        .lean(),
     ]);
     return sendSuccess(res, { data: { auditLogs: logs, suspiciousUsers, slaViolations: delayedOrders } });
   } catch (err) {
@@ -281,7 +285,7 @@ async function listUsers(req, res, next) {
         { email: { $regex: req.query.search, $options: 'i' } },
       ];
     }
-    const users = await User.find(filter).sort({ createdAt: -1 }).limit(100);
+    const users = await User.find(filter).sort({ createdAt: -1 }).limit(100).lean();
     return sendSuccess(res, { data: users.map(presentUser) });
   } catch (err) {
     return next(err);
@@ -355,7 +359,8 @@ async function listAllProductsForModeration(req, res, next) {
           .populate('rejectedBy', 'name email role')
           .sort({ createdAt: -1 })
           .skip(skip)
-          .limit(limit),
+          .limit(limit)
+          .lean(),
         Product.countDocuments(filter),
         Product.countDocuments({ approvalStatus: { $in: ['PENDING', 'PENDING_APPROVAL'] } }),
         Product.countDocuments({ approvalStatus: 'APPROVED' }),

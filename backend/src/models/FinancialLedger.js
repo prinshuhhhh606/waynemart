@@ -36,4 +36,8 @@ const financialLedgerSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+financialLedgerSchema.index({ createdAt: -1 });
+financialLedgerSchema.index({ entryType: 1, createdAt: -1 });
+financialLedgerSchema.index({ store: 1, createdAt: -1 });
+
 module.exports = mongoose.model('FinancialLedger', financialLedgerSchema);

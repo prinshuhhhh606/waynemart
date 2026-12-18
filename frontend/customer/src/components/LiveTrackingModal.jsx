@@ -41,17 +41,22 @@ export function LiveTrackingModal({ orderId, onClose }) {
   const [otpMessage, setOtpMessage] = useState('');
   const showSkeleton = useDelayedLoading(loading, Boolean(data), 100);
 
-  const fetchTracking = async () => {
-    if (!orderId) return;
+  const fetchTracking = async (signal) => {
+    if (!orderId) return null;
     setLoading(true);
     setLoadError('');
     try {
-      const res = await api.get(`/orders/${orderId}/tracking`);
-      setData(res.data.data);
+      const res = await api.get(`/orders/${orderId}/tracking`, { signal });
+      if (!signal?.aborted) {
+        setData(res.data.data);
+      }
+      return res.data.data;
     } catch (err) {
+      if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return null;
       setLoadError(err?.response?.data?.message || 'Unable to load live tracking telemetry.');
+      return null;
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   };
 
@@ -63,16 +68,20 @@ export function LiveTrackingModal({ orderId, onClose }) {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    fetchTracking();
+    const controller = new AbortController();
+    let socket = null;
 
-    const token = localStorage.getItem('waynemart_customer_token');
-    const socket = token ? io(SOCKET_URL, { auth: { token } }) : null;
-
-    if (socket) {
+    fetchTracking(controller.signal).then((snapshot) => {
+      if (controller.signal.aborted) return;
+      if (snapshot && ['DELIVERED', 'CANCELLED', 'REJECTED'].includes(snapshot.status)) {
+        return;
+      }
+      const token = localStorage.getItem('waynemart_customer_token');
+      if (!token) return;
+      socket = io(SOCKET_URL, { auth: { token } });
       socket.on('connect', () => {
         setSocketConnected(true);
         socket.emit('order:subscribe', { orderId });
-        fetchTracking();
       });
       socket.on('disconnect', () => setSocketConnected(false));
       socket.on('delivery:location_update', (payload) => {
@@ -93,11 +102,21 @@ export function LiveTrackingModal({ orderId, onClose }) {
             : prev
         );
       });
-      socket.on('order:status_updated', () => fetchTracking());
-      socket.on('order:delivery_assigned', () => fetchTracking());
-    }
+      const onTerminalOrStatus = (payload) => {
+        fetchTracking(controller.signal).then((updated) => {
+          const nextStatus = payload?.status || updated?.status;
+          if (['DELIVERED', 'CANCELLED', 'REJECTED'].includes(nextStatus)) {
+            socket?.disconnect();
+            setSocketConnected(false);
+          }
+        });
+      };
+      socket.on('order:status_updated', onTerminalOrStatus);
+      socket.on('order:delivery_assigned', () => fetchTracking(controller.signal));
+    });
 
     return () => {
+      controller.abort();
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKey);
       socket?.disconnect();

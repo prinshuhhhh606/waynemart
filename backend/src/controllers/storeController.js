@@ -363,7 +363,8 @@ async function getSellerOrders(req, res, next) {
     const orders = await QuickOrder.find(filter)
       .populate('deliveryPartner', 'fullName vehicleType vehicleNumber metrics')
       .sort({ createdAt: -1 })
-      .limit(100);
+      .limit(100)
+      .lean();
 
     return sendSuccess(res, {
       data: orders.map((o) => presentOrderForRole(o, 'SELLER')),
@@ -525,7 +526,16 @@ async function proposeSubstitution(req, res, next) {
 async function getSellerReports(req, res, next) {
   try {
     const storeId = req.store._id;
-    const orders = await QuickOrder.find({ store: storeId }).sort({ createdAt: -1 }).lean();
+    const isCsv = req.query.format === 'csv';
+    const orderQuery = QuickOrder.find({ store: storeId })
+      .select('orderNumber status paymentMethod items.sku items.name items.quantity items.lineTotal priceSnapshot refundAmount createdAt')
+      .sort({ createdAt: -1 })
+      .limit(isCsv ? 500 : 300)
+      .lean();
+    const productQuery = isCsv
+      ? Promise.resolve([])
+      : Product.find({ store: storeId }).select('category totalSold').lean();
+    const [orders, products] = await Promise.all([orderQuery, productQuery]);
 
     const productSalesMap = new Map();
     const categorySalesMap = new Map();
@@ -548,15 +558,16 @@ async function getSellerReports(req, res, next) {
       }
     }
 
-    const products = await Product.find({ store: storeId }).lean();
-    for (const p of products) {
-      const cat = categorySalesMap.get(p.category) || { category: p.category, skuCount: 0, soldUnits: 0 };
-      cat.skuCount += 1;
-      cat.soldUnits += p.totalSold || 0;
-      categorySalesMap.set(p.category, cat);
+    if (!isCsv) {
+      for (const p of products) {
+        const cat = categorySalesMap.get(p.category) || { category: p.category, skuCount: 0, soldUnits: 0 };
+        cat.skuCount += 1;
+        cat.soldUnits += p.totalSold || 0;
+        categorySalesMap.set(p.category, cat);
+      }
     }
 
-    if (req.query.format === 'csv') {
+    if (isCsv) {
       const lines = ['OrderNumber,Status,PaymentMethod,ItemSubtotal,Commission,SellerPayable,CreatedAt'];
       for (const o of orders) {
         lines.push(
@@ -596,7 +607,8 @@ async function getSellerLiveDeliveries(req, res, next) {
       .populate('store', 'name address location prepTimeMinutes phone')
       .populate('deliveryPartner', 'fullName phone vehicleType vehicleNumber currentLocation locationUpdatedAt metrics')
       .sort({ updatedAt: -1 })
-      .limit(35);
+      .limit(35)
+      .lean();
 
     const enriched = await Promise.all(
       activeOrders.map(async (ord) => {

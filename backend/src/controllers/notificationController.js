@@ -4,8 +4,10 @@ const { sendSuccess } = require('../views/apiResponseView');
 
 async function getMyNotifications(req, res, next) {
   try {
-    const notifications = await Notification.find({ recipient: req.user._id }).sort({ createdAt: -1 }).limit(40);
-    const unreadCount = await Notification.countDocuments({ recipient: req.user._id, isRead: false });
+    const [notifications, unreadCount] = await Promise.all([
+      Notification.find({ recipient: req.user._id }).sort({ createdAt: -1 }).limit(40).lean(),
+      Notification.countDocuments({ recipient: req.user._id, isRead: false }),
+    ]);
     return sendSuccess(res, { data: { notifications, unreadCount } });
   } catch (err) {
     return next(err);

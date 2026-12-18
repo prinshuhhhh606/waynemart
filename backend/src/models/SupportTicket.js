@@ -52,4 +52,7 @@ const supportTicketSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+supportTicketSchema.index({ createdBy: 1, createdAt: -1 });
+supportTicketSchema.index({ status: 1, createdAt: -1 });
+
 module.exports = mongoose.model('SupportTicket', supportTicketSchema);

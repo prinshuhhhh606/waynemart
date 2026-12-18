@@ -13,16 +13,19 @@ async function getDispatchMonitor(_req, res, next) {
         .populate('assignedPartner', 'fullName phone vehicleNumber currentLocation')
         .populate('currentCandidate', 'fullName vehicleNumber')
         .sort({ updatedAt: -1 })
-        .limit(60),
+        .limit(60)
+        .lean(),
       QuickOrder.find({
         status: { $in: ['READY_FOR_PICKUP', 'PACKED'] },
         deliveryPartner: null,
       })
         .populate('store', 'name address')
-        .sort({ createdAt: 1 }),
+        .sort({ createdAt: 1 })
+        .lean(),
       DeliveryPartner.find({ status: 'ACTIVE' })
         .select('fullName phone vehicleType vehicleNumber isOnline activeOrderCount maxBatchCapacity currentLocation locationUpdatedAt metrics')
-        .sort({ isOnline: -1 }),
+        .sort({ isOnline: -1 })
+        .lean(),
     ]);
 
     return sendSuccess(res, {

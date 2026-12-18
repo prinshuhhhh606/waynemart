@@ -126,6 +126,8 @@ const productSchema = new mongoose.Schema(
 
 productSchema.index({ store: 1, sku: 1 }, { unique: true });
 productSchema.index({ store: 1, category: 1, isAvailable: 1 });
+productSchema.index({ store: 1, availableStock: 1 });
+productSchema.index({ store: 1, approvalStatus: 1, createdAt: -1 });
 productSchema.index({ approvalStatus: 1, publicationStatus: 1, isPublished: 1, isAvailable: 1 });
 productSchema.index({ approvalStatus: 1, publicationStatus: 1, isPublished: 1, isAvailable: 1, category: 1, availableStock: -1 });
 productSchema.index({ approvalStatus: 1, publicationStatus: 1, isPublished: 1, isAvailable: 1, isFeatured: -1, totalSold: -1, ratingAverage: -1 });

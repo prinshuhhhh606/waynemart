@@ -11,13 +11,46 @@ const { setStoreSocketIo } = require('./controllers/storeController');
 const { setDeliverySocketIo } = require('./controllers/deliveryController');
 const { setTrackingSocketIo } = require('./services/trackingService');
 const { seedIfEmpty } = require('./seed/seedData');
+const { getPlatformPricingConfig } = require('./services/pricingService');
+const { getActiveStoreIds, PUBLIC_PRODUCT_FILTER } = require('./services/productVisibilityService');
+const Product = require('./models/Product');
+const CityZone = require('./models/CityZone');
+const { cacheSet } = require('./config/redis');
 
-const dns = require("node:dns");
+const dns = require('node:dns');
 
-if (process.platform === "win32") {
-  dns.setServers(["8.8.8.8", "8.8.4.4"]);
+if (process.platform === 'win32') {
+  dns.setServers(['8.8.8.8', '8.8.4.4']);
 }
 
+async function warmPublicCaches() {
+  try {
+    const [, activeStoreIds, zones] = await Promise.all([
+      getPlatformPricingConfig(),
+      getActiveStoreIds(),
+      CityZone.find({ isActive: true }).sort({ city: 1 }).lean(),
+    ]);
+    await cacheSet('zones:active:v1', zones, 60).catch(() => {});
+    if (activeStoreIds.length) {
+      const products = await Product.find({ ...PUBLIC_PRODUCT_FILTER, store: { $in: activeStoreIds } })
+        .select(
+          'name brand sku slug category subCategory condition unitLabel images sellingPrice mrp discountPercent gstPercent availableStock minStockAlert isAvailable isOutOfStock isFeatured store ratingAverage ratingCount totalSold viewsCount variants expiryDate'
+        )
+        .populate('store', 'name slug deliveryTimeMinutes storeCategory address isPaused ratingAverage')
+        .sort({ totalSold: -1, ratingAverage: -1 })
+        .limit(12)
+        .lean();
+      const total = await Product.countDocuments({ ...PUBLIC_PRODUCT_FILTER, store: { $in: activeStoreIds } });
+      await cacheSet(
+        'products:all:ALL:::::ALL:popular:1:12',
+        { data: products, meta: { total, page: 1, limit: 12, totalPages: Math.ceil(total / 12) } },
+        20
+      ).catch(() => {});
+    }
+  } catch {
+    // non-fatal warm-up
+  }
+}
 
 async function startServer() {
   await connectDB();
@@ -39,6 +72,7 @@ async function startServer() {
 
   httpServer.listen(env.port, () => {
     console.log(`[WayneMart Backend] Running on http://localhost:${env.port} (${env.nodeEnv}) | Queue: ${queueStatus.mode}`);
+    warmPublicCaches();
   });
 
   const gracefulShutdown = async (signal) => {

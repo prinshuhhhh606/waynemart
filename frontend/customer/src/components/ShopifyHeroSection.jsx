@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import LazyVideo from './LazyVideo.jsx';
 import {
   Play,
   Navigation,
@@ -92,31 +92,81 @@ export function FullscreenVideoHero({
   onOpenAuth,
 }) {
   const [phraseIdx, setPhraseIdx] = useState(0);
-  const [bgMode, setBgMode] = useState('video');
+  const [mountHeroVideo, setMountHeroVideo] = useState(false);
 
   useEffect(() => {
     const id = setInterval(() => setPhraseIdx((p) => (p + 1) % HERO_PHRASES.length), 2800);
     return () => clearInterval(id);
   }, []);
 
+  useEffect(() => {
+    const conn = typeof navigator !== 'undefined' ? navigator.connection : null;
+    if (conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g') {
+      return;
+    }
+    let cancelled = false;
+    let idleId = null;
+    let timerId = null;
+
+    const activate = () => {
+      if (!cancelled) setMountHeroVideo(true);
+    };
+
+    const scheduleIdle = () => {
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(() => {
+          timerId = setTimeout(activate, 2800);
+        }, { timeout: 4200 });
+      } else {
+        timerId = setTimeout(activate, 3400);
+      }
+    };
+
+    if (document.readyState === 'complete') {
+      scheduleIdle();
+    } else {
+      window.addEventListener('load', scheduleIdle, { once: true });
+    }
+
+    const onInteract = () => {
+      setTimeout(activate, 400);
+    };
+    window.addEventListener('pointerdown', onInteract, { once: true, passive: true });
+    window.addEventListener('scroll', onInteract, { once: true, passive: true });
+
+    return () => {
+      cancelled = true;
+      if (idleId && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleId);
+      }
+      if (timerId) clearTimeout(timerId);
+      window.removeEventListener('load', scheduleIdle);
+      window.removeEventListener('pointerdown', onInteract);
+      window.removeEventListener('scroll', onInteract);
+    };
+  }, []);
+
   return (
     <section className="relative w-full min-h-[560px] sm:min-h-[650px] lg:min-h-[84vh] flex flex-col justify-between overflow-hidden text-white bg-[#130e0b]">
       <img
-        src="https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=1400&fm=webp&q=75"
+        src="https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=960&fm=webp&q=68"
         alt="Fresh Express Groceries"
+        width={1280}
+        height={720}
         fetchPriority="high"
         loading="eager"
-        decoding="async"
+        decoding="sync"
         className="absolute inset-0 w-full h-full object-cover scale-[1.02]"
       />
-      {bgMode === 'video' && (
+      {mountHeroVideo && (
         <video
           autoPlay
           loop
           muted
           playsInline
           preload="none"
-          poster="https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=1400&fm=webp&q=75"
+          aria-hidden="true"
+          poster="https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=960&fm=webp&q=68"
           className="absolute inset-0 w-full h-full object-cover scale-[1.01]"
         >
           <source src="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/0c44df54c2ebe171f411d1e0450417fa.mp4" type="video/mp4" />
@@ -153,18 +203,9 @@ export function FullscreenVideoHero({
             <h1 className="fluid-hero-heading font-extrabold tracking-tight drop-shadow-lg">
               Be the next
               <span className="block h-[1.22em] overflow-hidden text-[#34d399] font-editorial italic font-bold">
-                <AnimatePresence mode="wait">
-                  <motion.span
-                    key={phraseIdx}
-                    initial={{ y: 28, opacity: 0 }}
-                    animate={{ y: 0, opacity: 1 }}
-                    exit={{ y: -28, opacity: 0 }}
-                    transition={{ duration: 0.35 }}
-                    className="block"
-                  >
-                    {HERO_PHRASES[phraseIdx]}
-                  </motion.span>
-                </AnimatePresence>
+                <span key={phraseIdx} className="block wm-phrase-in">
+                  {HERO_PHRASES[phraseIdx]}
+                </span>
               </span>
             </h1>
 
@@ -277,18 +318,14 @@ export function ShopifyHeroSection({
         </div>
 
         <div className="lg:col-span-6 rounded-[30px] overflow-hidden relative min-h-[280px] shadow-xl border border-white/15 bg-black">
-          <video
-            autoPlay
-            loop
-            muted
-            playsInline
-            preload="metadata"
-            poster="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/59ee2f1c4ee7318b33100d4bf6685cca.png?originalWidth=2090&originalHeight=1742"
+          <LazyVideo
+            poster="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/59ee2f1c4ee7318b33100d4bf6685cca.png?originalWidth=960&originalHeight=800&format=webp"
             className="w-full h-full object-cover"
-          >
-            <source src="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/297a585daeef11b9368ee3f8f06c6ffd.webm" type="video/webm" />
-            <source src="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/66fdd68b91e6376507fbea99e7fc153f.mp4" type="video/mp4" />
-          </video>
+            sources={[
+              { src: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/297a585daeef11b9368ee3f8f06c6ffd.webm', type: 'video/webm' },
+              { src: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/66fdd68b91e6376507fbea99e7fc153f.mp4', type: 'video/mp4' },
+            ]}
+          />
           <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent flex items-end p-5">
             <div className="text-white flex items-center justify-between w-full">
               <div>
@@ -341,30 +378,23 @@ export function ShopifyHeroSection({
           </div>
 
           <div className="lg:col-span-7">
-            <motion.div
+            <div
               key={currentTab.id}
-              initial={{ opacity: 0.6, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.35 }}
-              className="rounded-[28px] overflow-hidden border border-white/15 relative bg-black aspect-[16/10]"
+              className="wm-fade-up rounded-[28px] overflow-hidden border border-white/15 relative bg-black aspect-[16/10]"
             >
-              <video
+              <LazyVideo
                 key={currentTab.mp4}
-                autoPlay
-                loop
-                muted
-                playsInline
-                preload="none"
                 poster={currentTab.poster}
                 className="w-full h-full object-cover"
-              >
-                <source src={currentTab.webm} type="video/webm" />
-                <source src={currentTab.mp4} type="video/mp4" />
-              </video>
+                sources={[
+                  { src: currentTab.webm, type: 'video/webm' },
+                  { src: currentTab.mp4, type: 'video/mp4' },
+                ]}
+              />
               <div className="absolute top-4 left-4 px-3 py-1 rounded-full text-[11px] font-bold bg-black/70 backdrop-blur border border-white/20 flex items-center gap-1.5">
                 <CreditCard className="w-3.5 h-3.5 text-emerald-300" /> {currentTab.badge}
               </div>
-            </motion.div>
+            </div>
           </div>
         </div>
       </section>

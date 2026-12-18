@@ -43,6 +43,8 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+let refreshPromise = null;
+
 api.interceptors.response.use(
   (res) => res,
   async (error) => {
@@ -59,19 +61,33 @@ api.interceptors.response.use(
       if (refreshToken || original.headers?.Authorization) {
         original._retry = true;
         try {
-          const r = await axios.post(
-            `${API_BASE}/auth/refresh`,
-            refreshToken ? { refreshToken } : {},
-            { withCredentials: true, headers: { 'x-portal': 'customer' } }
-          );
-          const { accessToken, refreshToken: nextRefresh } = r.data.data;
-          localStorage.setItem('waynemart_customer_token', accessToken);
-          if (nextRefresh) localStorage.setItem('waynemart_customer_refresh', nextRefresh);
-          original.headers.Authorization = `Bearer ${accessToken}`;
+          if (!refreshPromise) {
+            refreshPromise = axios
+              .post(
+                `${API_BASE}/auth/refresh`,
+                refreshToken ? { refreshToken } : {},
+                { withCredentials: true, headers: { 'x-portal': 'customer' } }
+              )
+              .then((r) => {
+                const { accessToken, refreshToken: nextRefresh } = r.data.data;
+                localStorage.setItem('waynemart_customer_token', accessToken);
+                if (nextRefresh) localStorage.setItem('waynemart_customer_refresh', nextRefresh);
+                return accessToken;
+              })
+              .catch((refreshErr) => {
+                localStorage.removeItem('waynemart_customer_token');
+                localStorage.removeItem('waynemart_customer_refresh');
+                throw refreshErr;
+              })
+              .finally(() => {
+                refreshPromise = null;
+              });
+          }
+          const nextAccessToken = await refreshPromise;
+          original.headers.Authorization = `Bearer ${nextAccessToken}`;
           return api(original);
         } catch {
-          localStorage.removeItem('waynemart_customer_token');
-          localStorage.removeItem('waynemart_customer_refresh');
+          return Promise.reject(error);
         }
       }
     }

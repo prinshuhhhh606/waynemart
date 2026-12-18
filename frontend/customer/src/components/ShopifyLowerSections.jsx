@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import LazyVideo from './LazyVideo.jsx';
 import {
   Globe2,
   Cpu,
@@ -15,19 +15,19 @@ const EXPERIENCE_HIGHLIGHTS = [
     title: 'Discover Local Stores',
     subtitle: 'Verified Neighbourhood Hubs',
     quote: 'Browse nearby grocery, fresh produce, and bakery storefronts dynamically matched to your delivery address.',
-    img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/a420720ef25dc8a2fe3a9331c68ef6a9.jpg?originalWidth=916&originalHeight=600',
+    img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/a420720ef25dc8a2fe3a9331c68ef6a9.jpg?originalWidth=640&originalHeight=420&format=webp',
   },
   {
     title: 'Precision Order Dispatch',
     subtitle: 'Live GPS Route Tracking',
     quote: 'Automated nearest-rider assignment, OTP verification at doorstep drop, and instant status updates.',
-    img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/22f0b7bb3db0778cddc07b921c57434b.jpg?originalWidth=916&originalHeight=600',
+    img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/22f0b7bb3db0778cddc07b921c57434b.jpg?originalWidth=640&originalHeight=420&format=webp',
   },
   {
     title: 'Quality Verified Inventory',
     subtitle: 'Direct From Store Shelves',
     quote: 'Atomic stock reservations prevent out-of-stock surprises while transparent GST invoices arrive instantly.',
-    img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/f857190a577f2873635fe3e045dec233.png?originalWidth=916&originalHeight=600',
+    img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/f857190a577f2873635fe3e045dec233.png?originalWidth=640&originalHeight=420&format=webp',
   },
 ];
 
@@ -36,19 +36,19 @@ const LAUNCH_CARDS = [
     step: '01',
     title: 'Set GPS & browse local hubs',
     desc: 'Automatic geospatial store discovery filters serviceable hubs in seconds.',
-    img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/009e0d56f84770923ca3b27f2316b73b.jpg?originalWidth=575&originalHeight=794',
+    img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/009e0d56f84770923ca3b27f2316b73b.jpg?originalWidth=480&originalHeight=660&format=webp',
   },
   {
     step: '02',
     title: 'Curate multi-store baskets',
     desc: 'Split items across grocers, bakers, and pharmacies in one seamless checkout.',
-    img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/e01306d7c9407822b98b4558ae74b768.jpg?originalWidth=575&originalHeight=794',
+    img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/e01306d7c9407822b98b4558ae74b768.jpg?originalWidth=480&originalHeight=660&format=webp',
   },
   {
     step: '03',
     title: 'Track OTP drop live',
     desc: 'Watch Socket.IO rider GPS updates and download verified GST invoices.',
-    img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/c7bad325aac87c1f7954a84084796d3d.jpg?originalWidth=575&originalHeight=794',
+    img: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/c7bad325aac87c1f7954a84084796d3d.jpg?originalWidth=480&originalHeight=660&format=webp',
   },
 ];
 
@@ -57,8 +57,10 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
     <div className="space-y-8 pt-4">
       <section className="rounded-[34px] overflow-hidden relative text-white shadow-2xl border border-white/15 bg-black">
         <img
-          src="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/a6899266ed2cbd8bc42cdba617224792.jpg?originalWidth=1046&originalHeight=800"
+          src="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/a6899266ed2cbd8bc42cdba617224792.jpg?originalWidth=760&originalHeight=580&format=webp"
           alt="Multi-city commerce"
+          width={760}
+          height={580}
           loading="lazy"
           decoding="async"
           className="absolute inset-0 w-full h-full object-cover opacity-40"
@@ -82,13 +84,9 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
               { city: 'Koramangala 4th Blk', amt: '₹640', eta: '14 mins' },
               { city: 'HSR Sector 2', amt: '₹329', eta: '12 mins' },
               { city: 'Bandra West Hub', amt: '₹899', eta: '10 mins' },
-            ].map((pill, i) => (
-              <motion.div
+            ].map((pill) => (
+              <div
                 key={pill.city}
-                initial={{ opacity: 0, y: 10 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ delay: i * 0.08 }}
                 className="px-4 py-2.5 rounded-2xl bg-black/65 backdrop-blur border border-white/20 text-xs flex items-center gap-2.5"
               >
                 <MapPin className="w-3.5 h-3.5 text-emerald-400" />
@@ -96,7 +94,7 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
                   <div className="font-bold">{pill.city}</div>
                   <div className="text-[11px] text-white/70">Order {pill.amt} • {pill.eta}</div>
                 </div>
-              </motion.div>
+              </div>
             ))}
           </div>
         </div>
@@ -115,21 +113,18 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
         </div>
 
         <div className="grid md:grid-cols-3 gap-5">
-          {EXPERIENCE_HIGHLIGHTS.map((card, i) => (
-            <motion.div
+          {EXPERIENCE_HIGHLIGHTS.map((card) => (
+            <div
               key={card.title}
-              initial={{ opacity: 0, y: 16 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true }}
-              transition={{ delay: i * 0.08 }}
-              whileHover={{ y: -4 }}
               onClick={onJumpToCatalog}
-              className="themed-card rounded-[28px] overflow-hidden cursor-pointer flex flex-col justify-between group"
+              className="themed-card rounded-[28px] overflow-hidden cursor-pointer flex flex-col justify-between group transition-transform duration-200 hover:-translate-y-1"
             >
               <div className="relative h-52 overflow-hidden">
                 <img
                   src={card.img}
                   alt={card.title}
+                  width={640}
+                  height={420}
                   loading="lazy"
                   decoding="async"
                   className="w-full h-52 object-cover group-hover:scale-105 transition-transform duration-500"
@@ -149,7 +144,7 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
                   Explore Catalog <ArrowUpRight className="w-3.5 h-3.5" />
                 </div>
               </div>
-            </motion.div>
+            </div>
           ))}
         </div>
       </section>
@@ -186,18 +181,14 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
 
           <div className="lg:col-span-6">
             <div className="rounded-[28px] overflow-hidden border border-white/15 bg-black/40 p-3 shadow-2xl">
-              <video
-                autoPlay
-                loop
-                muted
-                playsInline
-                preload="metadata"
-                poster="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/edecfcf93c7ea58e8b257bfb6ee8a1ff.png?originalWidth=1394&originalHeight=1338"
+              <LazyVideo
+                poster="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/edecfcf93c7ea58e8b257bfb6ee8a1ff.png?originalWidth=760&originalHeight=730&format=webp"
                 className="w-full h-72 object-cover rounded-[22px]"
-              >
-                <source src="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/d74c631ce9e1ade89bf595c486f5d502.webm" type="video/webm" />
-                <source src="https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/0ffe48edaea0731ab1eebcd01d717886.mp4" type="video/mp4" />
-              </video>
+                sources={[
+                  { src: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/d74c631ce9e1ade89bf595c486f5d502.webm', type: 'video/webm' },
+                  { src: 'https://shopify-assets.shopifycdn.com/b/shopify-brochure2-assets/0ffe48edaea0731ab1eebcd01d717886.mp4', type: 'video/mp4' },
+                ]}
+              />
               <div className="flex flex-wrap items-center justify-between gap-2 px-2 pt-3 text-xs text-white/85">
                 <span className="flex items-center gap-1.5 font-semibold"><Lock className="w-3.5 h-3.5 text-emerald-300" /> Razorpay • UPI • Card • COD</span>
                 <span className="flex items-center gap-1.5 font-semibold"><ShieldCheck className="w-3.5 h-3.5 text-emerald-300" /> Immutable Financial Ledger</span>
@@ -241,7 +232,7 @@ export function ShopifyLowerSections({ onSwitchPortal, onJumpToCatalog, onOpenAu
           {LAUNCH_CARDS.map((c) => (
             <div key={c.step} className="rounded-[26px] overflow-hidden border border-white/15 bg-white/5 flex flex-col">
               <div className="relative h-56">
-                <img src={c.img} alt={c.title} loading="lazy" decoding="async" className="w-full h-full object-cover" />
+                <img src={c.img} alt={c.title} width={480} height={660} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                 <span className="absolute top-3 left-3 px-3 py-1 rounded-full text-xs font-extrabold bg-black/75 backdrop-blur">
                   {c.step}
                 </span>

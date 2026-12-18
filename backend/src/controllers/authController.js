@@ -402,10 +402,12 @@ async function login(req, res, next) {
       });
     }
 
-    user.lastLoginAt = new Date();
-    await user.save();
-
-    const tokens = await issueAuthTokens(user, req);
+    const now = new Date();
+    const [, tokens] = await Promise.all([
+      User.updateOne({ _id: user._id }, { $set: { lastLoginAt: now } }),
+      issueAuthTokens(user, req),
+    ]);
+    user.lastLoginAt = now;
     setRefreshCookie(res, req, tokens.refreshToken);
 
     await recordAudit({
@@ -500,7 +502,8 @@ async function getActiveSessions(req, res, next) {
       expiresAt: { $gt: new Date() },
     })
       .select('deviceLabel ipAddress userAgent createdAt expiresAt')
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
     return sendSuccess(res, { data: sessions });
   } catch (err) {
     return next(err);

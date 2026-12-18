@@ -44,7 +44,8 @@ async function getMyOrders(req, res, next) {
       .populate('store', 'name slug address logo deliveryTimeMinutes')
       .populate('deliveryPartner', 'fullName phone vehicleType vehicleNumber currentLocation metrics')
       .sort({ createdAt: -1 })
-      .limit(50);
+      .limit(50)
+      .lean();
 
     return sendSuccess(res, {
       data: orders.map((o) => presentOrderForRole(o, 'CUSTOMER')),
@@ -103,19 +104,24 @@ async function cancelOrder(req, res, next) {
 
 async function reorder(req, res, next) {
   try {
-    const order = await QuickOrder.findOne({ _id: req.params.id, customer: req.user._id });
+    const [order, existingCart] = await Promise.all([
+      QuickOrder.findOne({ _id: req.params.id, customer: req.user._id }).lean(),
+      Cart.findOne({ user: req.user._id }),
+    ]);
     if (!order) {
       return sendError(res, { status: 404, message: 'Order not found', code: 'ORDER_NOT_FOUND' });
     }
 
-    let cart = await Cart.findOne({ user: req.user._id });
-    if (!cart) cart = new Cart({ user: req.user._id, items: [] });
+    const cart = existingCart || new Cart({ user: req.user._id, items: [] });
+    const productIds = order.items.map((item) => item.product);
+    const productDocs = await Product.find({ _id: { $in: productIds } }).populate('store', 'status isPaused').lean();
+    const productMap = new Map(productDocs.map((p) => [String(p._id), p]));
 
     let addedCount = 0;
     const skipped = [];
 
     for (const item of order.items) {
-      const product = await Product.findById(item.product).populate('store', 'status isPaused');
+      const product = productMap.get(String(item.product));
       if (!isProductPubliclyVisible(product, product?.store) || product.availableStock < 1) {
         skipped.push(item.name);
         continue;

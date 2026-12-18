@@ -1,6 +1,5 @@
 import React from 'react';
-import { motion } from 'framer-motion';
-import { Sparkles, Coffee, Wine } from 'lucide-react';
+import { Coffee, Wine } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext.jsx';
 
 export function ThemeSwitcher() {
@@ -19,17 +18,13 @@ export function ThemeSwitcher() {
       <button
         type="button"
         onClick={() => setTheme('mocha')}
-        className="relative flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
-        style={{ color: theme === 'mocha' ? '#2B1810' : 'var(--text-on-nav)' }}
+        className="relative flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-all duration-200 cursor-pointer whitespace-nowrap"
+        style={{
+          color: theme === 'mocha' ? '#2B1810' : 'var(--text-on-nav)',
+          backgroundColor: theme === 'mocha' ? '#F3EAE0' : 'transparent',
+          boxShadow: theme === 'mocha' ? '0 1px 4px rgba(0,0,0,0.22)' : 'none',
+        }}
       >
-        {theme === 'mocha' && (
-          <motion.span
-            layoutId="navbar-theme-pill"
-            transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-            className="absolute inset-0 rounded-full"
-            style={{ backgroundColor: '#F3EAE0' }}
-          />
-        )}
         <Coffee className="w-3 h-3 relative z-10" />
         <span className="relative z-10">Mocha</span>
       </button>
@@ -37,17 +32,13 @@ export function ThemeSwitcher() {
       <button
         type="button"
         onClick={() => setTheme('velvet')}
-        className="relative flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
-        style={{ color: theme === 'velvet' ? '#5A1119' : 'var(--text-on-nav)' }}
+        className="relative flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-all duration-200 cursor-pointer whitespace-nowrap"
+        style={{
+          color: theme === 'velvet' ? '#5A1119' : 'var(--text-on-nav)',
+          backgroundColor: theme === 'velvet' ? '#EAE0D0' : 'transparent',
+          boxShadow: theme === 'velvet' ? '0 1px 4px rgba(0,0,0,0.22)' : 'none',
+        }}
       >
-        {theme === 'velvet' && (
-          <motion.span
-            layoutId="navbar-theme-pill"
-            transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-            className="absolute inset-0 rounded-full"
-            style={{ backgroundColor: '#EAE0D0' }}
-          />
-        )}
         <Wine className="w-3 h-3 relative z-10" />
         <span className="relative z-10">Velvet</span>
       </button>

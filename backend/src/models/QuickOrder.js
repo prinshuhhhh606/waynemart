@@ -215,5 +215,8 @@ quickOrderSchema.index({ customer: 1, createdAt: -1 });
 quickOrderSchema.index({ store: 1, status: 1, createdAt: -1 });
 quickOrderSchema.index({ deliveryPartner: 1, status: 1 });
 quickOrderSchema.index({ checkoutGroupId: 1, store: 1 });
+quickOrderSchema.index({ idempotencyKey: 1, customer: 1 });
+quickOrderSchema.index({ status: 1, createdAt: -1 });
+quickOrderSchema.index({ createdAt: -1 });
 
 module.exports = mongoose.model('QuickOrder', quickOrderSchema);

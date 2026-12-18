@@ -50,5 +50,7 @@ const deliveryAssignmentSchema = new mongoose.Schema(
 );
 
 deliveryAssignmentSchema.index({ status: 1, currentOfferExpiresAt: 1 });
+deliveryAssignmentSchema.index({ currentCandidate: 1, status: 1, currentOfferExpiresAt: 1 });
+deliveryAssignmentSchema.index({ store: 1, status: 1, updatedAt: -1 });
 
 module.exports = mongoose.model('DeliveryAssignment', deliveryAssignmentSchema);

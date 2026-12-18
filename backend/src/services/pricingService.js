@@ -3,8 +3,11 @@ const PlatformConfig = require('../models/PlatformConfig');
 const CityZone = require('../models/CityZone');
 const env = require('../config/env');
 const { isValidCoordinatePair } = require('./addressValidationService');
+const { cacheGet, cacheSet } = require('../config/redis');
 
 async function getPlatformPricingConfig() {
+  const cached = await cacheGet('platform_config:GLOBAL').catch(() => null);
+  if (cached) return cached;
   let config = await PlatformConfig.findOne({ key: 'GLOBAL' }).lean();
   if (!config) {
     config = {
@@ -19,6 +22,7 @@ async function getPlatformPricingConfig() {
       categoryCommissions: {},
     };
   }
+  await cacheSet('platform_config:GLOBAL', config, 30).catch(() => {});
   return config;
 }
 
@@ -88,8 +92,18 @@ async function calculateStoreOrderPricing({
   user = null,
   walletToUse = 0,
 }) {
-  const config = await getPlatformPricingConfig();
-  const zone = store.cityZone ? await CityZone.findById(store.cityZone).lean() : null;
+  const [config, zone] = await Promise.all([
+    getPlatformPricingConfig(),
+    (async () => {
+      if (!store.cityZone) return null;
+      const zKey = `zone:${store.cityZone}`;
+      const cachedZone = await cacheGet(zKey).catch(() => null);
+      if (cachedZone) return cachedZone;
+      const doc = await CityZone.findById(store.cityZone).lean();
+      if (doc) await cacheSet(zKey, doc, 60).catch(() => {});
+      return doc;
+    })(),
+  ]);
 
   let itemSubtotal = 0;
   let mrpTotal = 0;

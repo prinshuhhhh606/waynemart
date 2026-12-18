@@ -14,6 +14,9 @@ async function connectDB(uri = env.mongodbUri) {
   mongoose.set('strictQuery', true);
   await mongoose.connect(uri, {
     maxPoolSize: 25,
+    minPoolSize: 2,
+    maxIdleTimeMS: 45000,
+    connectTimeoutMS: 8000,
     serverSelectionTimeoutMS: 8000,
   });
 

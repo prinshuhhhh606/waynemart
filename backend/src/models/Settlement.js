@@ -29,4 +29,8 @@ const settlementSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+settlementSchema.index({ store: 1, createdAt: -1 });
+settlementSchema.index({ deliveryPartner: 1, createdAt: -1 });
+settlementSchema.index({ status: 1, createdAt: -1 });
+
 module.exports = mongoose.model('Settlement', settlementSchema);

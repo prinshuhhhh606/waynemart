@@ -1,7 +1,7 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Wallet, Award, Crown, MapPin, MessageSquare, Trash2, Plus, Heart, Download, Edit3, Star } from 'lucide-react';
 import { api, resolveMediaUrl } from '../lib/api.js';
-import { optimizeImageUrl } from '../lib/fastCache.js';
+import { DEFAULT_STALE_MS, dedupedFetch, getCacheEntry, optimizeImageUrl } from '../lib/fastCache.js';
 import { AccountHubSkeleton, ApiErrorBanner, SkeletonBox, useDelayedLoading } from './Skeleton.jsx';
 const AddressMapPicker = lazy(() =>
   import('./AddressMapPicker.jsx').then((m) => ({ default: m.AddressMapPicker }))
@@ -31,9 +31,10 @@ export function AccountHubView({
   onAddToCart,
   onToggleWishlist,
 }) {
-  const [walletData, setWalletData] = useState(null);
-  const [wishlist, setWishlist] = useState([]);
-  const [tickets, setTickets] = useState([]);
+  const cachedHub = getCacheEntry('account:hub', DEFAULT_STALE_MS);
+  const [walletData, setWalletData] = useState(() => cachedHub?.data?.walletData || null);
+  const [wishlist, setWishlist] = useState(() => cachedHub?.data?.wishlist || []);
+  const [tickets, setTickets] = useState(() => cachedHub?.data?.tickets || []);
   const [newAddress, setNewAddress] = useState({
     ...EMPTY_ACCOUNT_ADDRESS,
     recipientName: user?.name || '',
@@ -43,37 +44,69 @@ export function AccountHubView({
   const [addrError, setAddrError] = useState('');
   const [ticketForm, setTicketForm] = useState({ subject: '', category: 'ORDER_ISSUE', description: '' });
   const [msg, setMsg] = useState('');
-  const [loadingHub, setLoadingHub] = useState(true);
+  const [loadingHub, setLoadingHub] = useState(() => !cachedHub?.data);
   const [hubError, setHubError] = useState('');
+  const hubAbortRef = useRef(null);
   const showSkeleton = useDelayedLoading(loadingHub, Boolean(walletData), 120);
 
-  const loadHub = async () => {
-    setLoadingHub(true);
+  const loadHub = async (forceRefresh = false) => {
+    hubAbortRef.current?.abort();
+    const controller = new AbortController();
+    hubAbortRef.current = controller;
+
+    const entry = !forceRefresh ? getCacheEntry('account:hub', DEFAULT_STALE_MS) : null;
+    if (entry?.data) {
+      setWalletData(entry.data.walletData);
+      setWishlist(entry.data.wishlist || []);
+      setTickets(entry.data.tickets || []);
+      setLoadingHub(false);
+      setHubError('');
+      if (entry.isFresh) return;
+    } else if (!walletData) {
+      setLoadingHub(true);
+    }
     setHubError('');
     try {
-      const [wlRes, wishRes, tktRes] = await Promise.all([
-        api.get('/customer/wallet-loyalty'),
-        api.get('/customer/wishlist'),
-        api.get('/support/tickets'),
-      ]);
-      setWalletData(wlRes.data.data);
-      setWishlist(wishRes.data.data || []);
-      setTickets(tktRes.data.data || []);
+      const data = await dedupedFetch('account:hub', async () => {
+        const [wlRes, wishRes, tktRes] = await Promise.all([
+          api.get('/customer/wallet-loyalty', { signal: controller.signal }),
+          api.get('/customer/wishlist', { signal: controller.signal }),
+          api.get('/support/tickets', { signal: controller.signal }),
+        ]);
+        return {
+          walletData: wlRes.data.data,
+          wishlist: wishRes.data.data || [],
+          tickets: tktRes.data.data || [],
+        };
+      });
+      if (!controller.signal.aborted) {
+        setWalletData(data.walletData);
+        setWishlist(data.wishlist);
+        setTickets(data.tickets);
+      }
     } catch (err) {
-      setHubError(err?.response?.data?.message || 'Unable to load your account & loyalty details.');
+      if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
+      if (!entry?.data && !walletData) {
+        setHubError(err?.response?.data?.message || 'Unable to load your account & loyalty details.');
+      }
     } finally {
-      setLoadingHub(false);
+      if (!controller.signal.aborted) setLoadingHub(false);
     }
   };
 
   useEffect(() => {
     loadHub();
+    return () => hubAbortRef.current?.abort();
   }, []);
 
   const refreshMe = async () => {
-    const res = await api.get('/auth/me');
-    onUserUpdated(res.data.data.user);
-    await loadHub();
+    try {
+      const res = await api.get('/auth/me');
+      onUserUpdated(res.data.data.user);
+      await loadHub(true);
+    } catch (err) {
+      setMsg(err?.response?.data?.message || 'Unable to refresh account');
+    }
   };
 
   const handleAddAddress = async (e) => {
@@ -147,20 +180,32 @@ export function AccountHubView({
   };
 
   const handleSetDefault = async (id) => {
-    await api.patch(`/customer/addresses/${id}/default`);
-    setMsg('Default delivery address updated');
-    await refreshMe();
+    try {
+      await api.patch(`/customer/addresses/${id}/default`);
+      setMsg('Default delivery address updated');
+      await refreshMe();
+    } catch (err) {
+      setAddrError(err?.response?.data?.message || 'Unable to update default address');
+    }
   };
 
   const handleDeleteAddress = async (id) => {
-    await api.delete(`/customer/addresses/${id}`);
-    await refreshMe();
+    try {
+      await api.delete(`/customer/addresses/${id}`);
+      await refreshMe();
+    } catch (err) {
+      setAddrError(err?.response?.data?.message || 'Unable to delete address');
+    }
   };
 
   const handleTopUp = async (amount) => {
-    await api.post('/customer/wallet/topup', { amount });
-    setMsg(`₹${amount} added to WayneMart Wallet`);
-    await refreshMe();
+    try {
+      await api.post('/customer/wallet/topup', { amount });
+      setMsg(`₹${amount} added to WayneMart Wallet`);
+      await refreshMe();
+    } catch (err) {
+      setMsg(err?.response?.data?.message || 'Wallet top-up failed');
+    }
   };
 
   const handleRedeemPoints = async () => {
@@ -174,27 +219,40 @@ export function AccountHubView({
   };
 
   const handleMembership = async (plan) => {
-    await api.post('/customer/membership/subscribe', { plan });
-    setMsg(`Membership updated to ${plan}`);
-    await refreshMe();
+    try {
+      await api.post('/customer/membership/subscribe', { plan });
+      setMsg(`Membership updated to ${plan}`);
+      await refreshMe();
+    } catch (err) {
+      setMsg(err?.response?.data?.message || 'Could not update membership plan');
+    }
   };
 
   const handleCreateTicket = async (e) => {
     e.preventDefault();
-    await api.post('/support/tickets', ticketForm);
-    setTicketForm({ subject: '', category: 'ORDER_ISSUE', description: '' });
-    setMsg('Support ticket submitted!');
-    await loadHub();
+    try {
+      await api.post('/support/tickets', ticketForm);
+      setTicketForm({ subject: '', category: 'ORDER_ISSUE', description: '' });
+      setMsg('Support ticket submitted!');
+      await loadHub(true);
+    } catch (err) {
+      setMsg(err?.response?.data?.message || 'Unable to submit support ticket');
+    }
   };
 
   const handleExportPrivacyData = async () => {
-    const res = await api.get('/auth/privacy/export');
-    const blob = new Blob([JSON.stringify(res.data.data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `waynemart-privacy-export-${user.id}.json`;
-    a.click();
+    try {
+      const res = await api.get('/auth/privacy/export');
+      const blob = new Blob([JSON.stringify(res.data.data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `waynemart-privacy-export-${user.id}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setMsg(err?.response?.data?.message || 'Unable to export data right now');
+    }
   };
 
   if (showSkeleton || (loadingHub && !walletData)) {

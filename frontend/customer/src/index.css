@@ -1,5 +1,34 @@
 @import "tailwindcss";
-@import "leaflet/dist/leaflet.css";
+
+@keyframes wmFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes wmPhraseIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.wm-fade-up {
+  animation: wmFadeUp 0.22s ease-out both;
+}
+
+.wm-phrase-in {
+  animation: wmPhraseIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
 
 :root,
 [data-theme="mocha"] {

@@ -83,7 +83,8 @@ async function getFinancialLedger(req, res, next) {
       .populate('order', 'orderNumber')
       .populate('store', 'name')
       .sort({ createdAt: -1 })
-      .limit(100);
+      .limit(100)
+      .lean();
     return sendSuccess(res, { data: entries });
   } catch (err) {
     return next(err);
@@ -99,7 +100,8 @@ async function listSettlements(req, res, next) {
       .populate('store', 'name owner')
       .populate('deliveryPartner', 'fullName vehicleNumber')
       .sort({ createdAt: -1 })
-      .limit(80);
+      .limit(80)
+      .lean();
     return sendSuccess(res, { data: settlements });
   } catch (err) {
     return next(err);

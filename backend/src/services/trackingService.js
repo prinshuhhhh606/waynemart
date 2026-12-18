@@ -2,6 +2,7 @@ const env = require('../config/env');
 const QuickOrder = require('../models/QuickOrder');
 const Store = require('../models/Store');
 const { haversineDistanceKm } = require('./pricingService');
+const { cacheGet, cacheSet } = require('../config/redis');
 
 let ioInstance = null;
 
@@ -28,6 +29,9 @@ async function computeRouteStats(fromCoords, toCoords) {
 
   const [lng1, lat1] = fromCoords.map(Number);
   const [lng2, lat2] = toCoords.map(Number);
+  const routeKey = `route:${lat1.toFixed(3)},${lng1.toFixed(3)}:${lat2.toFixed(3)},${lng2.toFixed(3)}`;
+  const cachedRoute = await cacheGet(routeKey).catch(() => null);
+  if (cachedRoute) return cachedRoute;
 
   // 1. Google Maps Directions API if key is configured
   if (env.googleMapsApiKey) {
@@ -47,7 +51,9 @@ async function computeRouteStats(fromCoords, toCoords) {
           [lat1, lng1],
           ...((leg.steps || []).map((s) => [s.end_location.lat, s.end_location.lng])),
         ];
-        return { distanceKm, etaMinutes, polyline, provider: 'GOOGLE_MAPS' };
+        const out = { distanceKm, etaMinutes, polyline, provider: 'GOOGLE_MAPS' };
+        await cacheSet(routeKey, out, 30).catch(() => {});
+        return out;
       }
     } catch {
       // fall through cleanly to OSRM / road estimate
@@ -58,7 +64,7 @@ async function computeRouteStats(fromCoords, toCoords) {
   try {
     const url = `https://router.project-osrm.org/route/v1/driving/${lng1},${lat1};${lng2},${lat2}?overview=full&geometries=geojson`;
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 2500);
+    const t = setTimeout(() => ctrl.abort(), 1600);
     const res = await fetch(url, { signal: ctrl.signal });
     clearTimeout(t);
     if (res.ok) {
@@ -68,7 +74,9 @@ async function computeRouteStats(fromCoords, toCoords) {
         const distanceKm = Number((route.distance / 1000).toFixed(2));
         const etaMinutes = Math.max(1, Math.round(route.duration / 60));
         const polyline = (route.geometry?.coordinates || []).map(([lng, lat]) => [lat, lng]);
-        return { distanceKm, etaMinutes, polyline, provider: 'OSRM' };
+        const out = { distanceKm, etaMinutes, polyline, provider: 'OSRM' };
+        await cacheSet(routeKey, out, 30).catch(() => {});
+        return out;
       }
     }
   } catch {
@@ -81,7 +89,7 @@ async function computeRouteStats(fromCoords, toCoords) {
   const etaMinutes = Math.max(2, Math.round((distanceKm / 22) * 60));
   const midLat = (lat1 + lat2) / 2 + (lng2 - lng1) * 0.08;
   const midLng = (lng1 + lng2) / 2 - (lat2 - lat1) * 0.08;
-  return {
+  const fallback = {
     distanceKm,
     etaMinutes,
     polyline: [
@@ -91,6 +99,8 @@ async function computeRouteStats(fromCoords, toCoords) {
     ],
     provider: 'ROAD_ESTIMATE',
   };
+  await cacheSet(routeKey, fallback, 20).catch(() => {});
+  return fallback;
 }
 
 function deriveTrackingPhase(order, riderToStoreKm, riderToCustomerKm) {
@@ -213,35 +223,46 @@ async function getOrderTrackingSnapshot(orderDoc) {
   let riderToCustomerEtaMin = order.trackingMeta?.riderToCustomerEtaMin ?? null;
   let routePolyline = order.trackingMeta?.routePolyline || [];
 
-  if (isValidCoordinates(riderCoords)) {
-    if (!isPostPickup) {
-      const leg1 = await computeRouteStats(riderCoords, storeCoords);
-      if (leg1) {
-        riderToStoreKm = leg1.distanceKm;
-        riderToStoreEtaMin = leg1.etaMinutes;
-        if (!routePolyline.length) routePolyline = leg1.polyline;
-      }
-    }
-    const leg2 = await computeRouteStats(riderCoords, custCoords);
-    if (leg2) {
-      riderToCustomerKm = leg2.distanceKm;
-      riderToCustomerEtaMin = leg2.etaMinutes;
-      if (isPostPickup || !routePolyline.length) routePolyline = leg2.polyline;
-    }
-  } else if (!routePolyline.length) {
-    const fallbackRoute = await computeRouteStats(storeCoords, custCoords);
-    if (fallbackRoute) {
-      routePolyline = fallbackRoute.polyline;
-      riderToCustomerKm = fallbackRoute.distanceKm;
-      riderToCustomerEtaMin = fallbackRoute.etaMinutes;
-    }
-  }
-
   const lastUpdateMs = rider?.locationUpdatedAt
     ? new Date(rider.locationUpdatedAt).getTime()
     : order.trackingMeta?.lastLocationUpdatedAt
     ? new Date(order.trackingMeta.lastLocationUpdatedAt).getTime()
     : null;
+  const isTerminal = ['DELIVERED', 'CANCELLED', 'REJECTED', 'REFUNDED'].includes(order.status);
+  const storedRiderCoords = order.trackingMeta?.riderLocation?.coordinates;
+  const hasFreshStoredRoute =
+    routePolyline.length >= 2 &&
+    (isTerminal ||
+      (isValidCoordinates(storedRiderCoords) &&
+        isValidCoordinates(riderCoords) &&
+        haversineDistanceKm(storedRiderCoords, riderCoords) < 0.04));
+
+  if (!hasFreshStoredRoute) {
+    if (isValidCoordinates(riderCoords) && !isTerminal) {
+      const [leg1, leg2] = await Promise.all([
+        !isPostPickup && isValidCoordinates(storeCoords) ? computeRouteStats(riderCoords, storeCoords) : null,
+        isValidCoordinates(custCoords) ? computeRouteStats(riderCoords, custCoords) : null,
+      ]);
+      if (leg1) {
+        riderToStoreKm = leg1.distanceKm;
+        riderToStoreEtaMin = leg1.etaMinutes;
+        if (!routePolyline.length) routePolyline = leg1.polyline;
+      }
+      if (leg2) {
+        riderToCustomerKm = leg2.distanceKm;
+        riderToCustomerEtaMin = leg2.etaMinutes;
+        if (isPostPickup || !routePolyline.length) routePolyline = leg2.polyline;
+      }
+    } else if (!routePolyline.length && isValidCoordinates(storeCoords) && isValidCoordinates(custCoords)) {
+      const fallbackRoute = await computeRouteStats(storeCoords, custCoords);
+      if (fallbackRoute) {
+        routePolyline = fallbackRoute.polyline;
+        riderToCustomerKm = fallbackRoute.distanceKm;
+        riderToCustomerEtaMin = fallbackRoute.etaMinutes;
+      }
+    }
+  }
+
   const staleGps = lastUpdateMs ? Date.now() - lastUpdateMs > 120 * 1000 : false;
   const trackingPhase = deriveTrackingPhase(order, riderToStoreKm, riderToCustomerKm);
   const isDelayed = order.estimatedDeliveryAt

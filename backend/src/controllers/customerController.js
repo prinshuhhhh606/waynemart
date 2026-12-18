@@ -194,11 +194,14 @@ async function toggleWishlist(req, res, next) {
 
 async function getWishlist(req, res, next) {
   try {
-    const user = await User.findById(req.user._id).populate({
-      path: 'wishlist',
-      populate: { path: 'store', select: 'name deliveryTimeMinutes status isPaused' },
-    });
-    const visibleWishlist = (user.wishlist || []).filter((p) => isProductPubliclyVisible(p, p?.store));
+    const user = await User.findById(req.user._id)
+      .select('wishlist')
+      .populate({
+        path: 'wishlist',
+        populate: { path: 'store', select: 'name deliveryTimeMinutes status isPaused' },
+      })
+      .lean();
+    const visibleWishlist = (user?.wishlist || []).filter((p) => isProductPubliclyVisible(p, p?.store));
     return sendSuccess(res, { data: visibleWishlist });
   } catch (err) {
     return next(err);
@@ -207,9 +210,13 @@ async function getWishlist(req, res, next) {
 
 async function getWalletAndLoyalty(req, res, next) {
   try {
-    const user = await User.findById(req.user._id);
-    const coupons = await Coupon.find({ isActive: true, validUntil: { $gt: new Date() } }).sort({ discountValue: -1 }).limit(10);
-    const memberships = await Membership.find({ user: req.user._id }).sort({ createdAt: -1 }).limit(5);
+    const [user, coupons, memberships] = await Promise.all([
+      User.findById(req.user._id)
+        .select('walletBalance loyaltyPoints loyaltyTier referralCode membershipPlan membershipExpiresAt')
+        .lean(),
+      Coupon.find({ isActive: true, validUntil: { $gt: new Date() } }).sort({ discountValue: -1 }).limit(10).lean(),
+      Membership.find({ user: req.user._id }).sort({ createdAt: -1 }).limit(5).lean(),
+    ]);
     return sendSuccess(res, {
       data: {
         walletBalance: user.walletBalance,
@@ -312,8 +319,10 @@ async function subscribeMembership(req, res, next) {
 
 async function getRecommendations(req, res, next) {
   try {
-    const activeStoreIds = await getActiveStoreIds();
-    const pastOrders = await QuickOrder.find({ customer: req.user._id }).sort({ createdAt: -1 }).limit(10).lean();
+    const [activeStoreIds, pastOrders] = await Promise.all([
+      getActiveStoreIds(),
+      QuickOrder.find({ customer: req.user._id }).select('items.product').sort({ createdAt: -1 }).limit(10).lean(),
+    ]);
     const purchasedIds = pastOrders.flatMap((o) => o.items.map((i) => i.product));
 
     const [frequentlyPurchased, trending] = await Promise.all([
@@ -323,17 +332,21 @@ async function getRecommendations(req, res, next) {
             store: { $in: activeStoreIds },
             ...PUBLIC_PRODUCT_FILTER,
           })
+            .select('name brand sku category unitLabel images sellingPrice mrp discountPercent availableStock store ratingAverage ratingCount')
             .populate('store', 'name deliveryTimeMinutes')
             .limit(8)
+            .lean()
         : [],
       Product.find({
         store: { $in: activeStoreIds },
         ...PUBLIC_PRODUCT_FILTER,
         isOutOfStock: false,
       })
+        .select('name brand sku category unitLabel images sellingPrice mrp discountPercent availableStock store ratingAverage ratingCount')
         .sort({ totalSold: -1, ratingAverage: -1 })
         .populate('store', 'name deliveryTimeMinutes')
-        .limit(12),
+        .limit(12)
+        .lean(),
     ]);
 
     return sendSuccess(res, {

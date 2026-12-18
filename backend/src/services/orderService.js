@@ -13,6 +13,7 @@ const { createGatewayOrder, captureOrderPayment, processOrderRefund, createLedge
 const { sendNotification } = require('./notificationService');
 const { emitDomainEvent } = require('./auditService');
 const { isProductPubliclyVisible } = require('./productVisibilityService');
+const { invalidateAdminCaches } = require('../config/redis');
 const {
   buildStructuredAddress,
   parseOptionalCoordinates,
@@ -77,7 +78,7 @@ async function checkoutMultiStoreCart({
 
   let deliveryAddress = null;
   if (addressId) {
-    deliveryAddress = user.addresses.id(addressId);
+    deliveryAddress = (user.addresses || []).find((a) => String(a._id) === String(addressId)) || null;
     if (!deliveryAddress) {
       const err = new Error('Selected delivery address was not found. Please select or add a delivery address.');
       err.status = 400;
@@ -127,6 +128,7 @@ async function checkoutMultiStoreCart({
 
   const checkoutGroupId = `GRP-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const createdOrders = [];
+  const storeInfoMap = new Map();
   let totalPayableAcrossStores = 0;
   let remainingWallet = useWalletBalance ? Number(user.walletBalance || 0) : 0;
 
@@ -139,6 +141,7 @@ async function checkoutMultiStoreCart({
         err.code = 'STORE_UNAVAILABLE';
         throw err;
       }
+      storeInfoMap.set(String(store._id), { owner: store.owner, name: store.name });
       if (store.isPaused) {
         const err = new Error(`${store.name} is temporarily paused: ${store.pauseReason || 'High demand'}`);
         err.status = 400;
@@ -354,29 +357,30 @@ async function checkoutMultiStoreCart({
     await User.findByIdAndUpdate(user._id, { $inc: { loyaltyPoints: earnedPoints } });
   }
 
-  // Notify customer & each seller
+  // Notify customer & each seller without duplicate DB store lookups
   for (const ord of createdOrders) {
-    const store = await Store.findById(ord.store).select('owner name').lean();
+    const storeInfo = storeInfoMap.get(String(ord.store));
     sendNotification({
       recipientId: user._id,
       eventType: 'ORDER_PLACED',
       title: `Order #${ord.orderNumber} placed`,
-      body: `Your order with ${store?.name} (₹${ord.priceSnapshot.grandTotal}) is awaiting store confirmation.`,
+      body: `Your order with ${storeInfo?.name} (₹${ord.priceSnapshot.grandTotal}) is awaiting store confirmation.`,
       metadata: { orderId: ord._id },
     }).catch(() => {});
 
-    if (store?.owner) {
+    if (storeInfo?.owner) {
       sendNotification({
-        recipientId: store.owner,
+        recipientId: storeInfo.owner,
         eventType: 'NEW_SELLER_ORDER',
         title: `New Order #${ord.orderNumber}`,
         body: `${ord.items.length} item(s) • ₹${ord.priceSnapshot.grandTotal} • ${ord.paymentMethod}`,
-        metadata: { orderId: ord._id, storeId: store._id },
+        metadata: { orderId: ord._id, storeId: ord.store },
       }).catch(() => {});
     }
   }
+  invalidateAdminCaches().catch(() => {});
 
-  const payment = await Payment.findOne({ checkoutGroupId });
+  const payment = await Payment.findOne({ checkoutGroupId }).lean();
   return { checkoutGroupId, orders: createdOrders, payment, duplicatePrevented: false };
 }
 

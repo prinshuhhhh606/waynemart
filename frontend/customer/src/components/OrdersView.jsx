@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { io } from 'socket.io-client';
 import {
@@ -15,6 +15,7 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { api, API_BASE, SOCKET_URL, resolveMediaUrl } from '../lib/api.js';
+import { DEFAULT_STALE_MS, dedupedFetch, getCacheEntry } from '../lib/fastCache.js';
 import { ApiErrorBanner, OrdersListSkeleton, useDelayedLoading } from './Skeleton.jsx';
 const LiveTrackingModal = lazy(() =>
   import('./LiveTrackingModal.jsx').then((m) => ({ default: m.LiveTrackingModal }))
@@ -23,8 +24,9 @@ const LiveTrackingModal = lazy(() =>
 const STATUS_STEPS = ['PLACED', 'ACCEPTED', 'PREPARING', 'PACKED', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY', 'DELIVERED'];
 
 export function OrdersView({ onRefreshCart, onOpenCart }) {
-  const [orders, setOrders] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const initialOrdersEntry = useMemo(() => getCacheEntry('orders:my', DEFAULT_STALE_MS), []);
+  const [orders, setOrders] = useState(() => initialOrdersEntry?.data || []);
+  const [loading, setLoading] = useState(() => !initialOrdersEntry?.data);
   const [loadError, setLoadError] = useState('');
   const [ratingOrder, setRatingOrder] = useState(null);
   const [storeRating, setStoreRating] = useState(5);
@@ -33,6 +35,7 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
   const [liveCoords, setLiveCoords] = useState({});
   const [feedback, setFeedback] = useState('');
   const [trackingOrderId, setTrackingOrderId] = useState(null);
+  const ordersAbortRef = useRef(null);
   const showSkeleton = useDelayedLoading(loading, orders.length > 0, 120);
 
   useEffect(() => {
@@ -44,36 +47,66 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [ratingOrder]);
 
-  const fetchOrders = async () => {
-    setLoading(true);
+  const fetchOrders = useCallback(async (forceRefresh = false) => {
+    ordersAbortRef.current?.abort();
+    const controller = new AbortController();
+    ordersAbortRef.current = controller;
+
+    const entry = !forceRefresh ? getCacheEntry('orders:my', DEFAULT_STALE_MS) : null;
+    if (entry?.data) {
+      setOrders(entry.data);
+      setLoading(false);
+      setLoadError('');
+      if (entry.isFresh) return;
+    } else if (orders.length === 0) {
+      setLoading(true);
+    }
     setLoadError('');
     try {
-      const res = await api.get('/orders');
-      setOrders(res.data.data || []);
+      const list = await dedupedFetch('orders:my', async () => {
+        const res = await api.get('/orders', { signal: controller.signal });
+        return res.data.data || [];
+      });
+      if (!controller.signal.aborted) {
+        setOrders(list);
+      }
     } catch (err) {
-      setLoadError(err?.response?.data?.message || 'Unable to load your orders right now.');
+      if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
+      if (!entry?.data && orders.length === 0) {
+        setLoadError(err?.response?.data?.message || 'Unable to load your orders right now.');
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  };
+  }, [orders.length]);
 
   useEffect(() => {
     fetchOrders();
+    return () => ordersAbortRef.current?.abort();
   }, []);
+
+  const activeOrderIdsKey = useMemo(
+    () =>
+      orders
+        .filter((o) => !['DELIVERED', 'CANCELLED', 'REJECTED', 'REFUNDED'].includes(o.status))
+        .map((o) => o._id)
+        .sort()
+        .join(','),
+    [orders]
+  );
 
   useEffect(() => {
     const token = localStorage.getItem('waynemart_customer_token');
-    if (!token || !orders.length) return;
+    if (!token || !activeOrderIdsKey) return undefined;
 
+    const ids = activeOrderIdsKey.split(',').filter(Boolean);
     const socket = io(SOCKET_URL, { auth: { token } });
     socket.on('connect', () => {
-      orders
-        .filter((o) => !['DELIVERED', 'CANCELLED', 'REFUNDED'].includes(o.status))
-        .forEach((o) => socket.emit('order:subscribe', { orderId: o._id }));
+      ids.forEach((orderId) => socket.emit('order:subscribe', { orderId }));
     });
 
-    socket.on('order:status_updated', () => fetchOrders());
-    socket.on('order:delivery_assigned', () => fetchOrders());
+    socket.on('order:status_updated', () => fetchOrders(true));
+    socket.on('order:delivery_assigned', () => fetchOrders(true));
     socket.on('delivery:location_update', (payload) => {
       setLiveCoords((prev) => ({ ...prev, [payload.orderId]: payload.coordinates }));
     });
@@ -81,7 +114,7 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
     return () => {
       socket.disconnect();
     };
-  }, [orders.length]);
+  }, [activeOrderIdsKey]);
 
   const handleCancelOrder = async (orderId, itemId) => {
     try {
@@ -98,15 +131,23 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
   };
 
   const handleReorder = async (orderId) => {
-    const res = await api.post(`/orders/${orderId}/reorder`);
-    setFeedback(res.data.message);
-    await onRefreshCart();
-    onOpenCart();
+    try {
+      const res = await api.post(`/orders/${orderId}/reorder`);
+      setFeedback(res.data.message);
+      await onRefreshCart();
+      onOpenCart();
+    } catch (err) {
+      setFeedback(err?.response?.data?.message || 'Unable to reorder items right now');
+    }
   };
 
   const handleSubstitution = async (orderId, itemId, approved) => {
-    await api.post(`/orders/${orderId}/substitution`, { itemId, approved });
-    await fetchOrders();
+    try {
+      await api.post(`/orders/${orderId}/substitution`, { itemId, approved });
+      await fetchOrders(true);
+    } catch (err) {
+      setFeedback(err?.response?.data?.message || 'Could not update substitution preference');
+    }
   };
 
   const handleResendOtp = async (orderId) => {
@@ -117,7 +158,7 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
           ? `Fresh Delivery OTP issued: ${res.data.data.deliveryOtp}`
           : 'Fresh Delivery OTP issued!'
       );
-      await fetchOrders();
+      await fetchOrders(true);
     } catch (err) {
       const msg = err?.response?.data?.message || 'Unable to resend OTP right now';
       setFeedback(msg);
@@ -127,28 +168,37 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
   const submitRatings = async (e) => {
     e.preventDefault();
     if (!ratingOrder) return;
-    await api.post(`/orders/${ratingOrder._id}/ratings`, {
-      storeRating,
-      storeComment: comment,
-      deliveryRating: ratingOrder.deliveryPartner ? deliveryRating : undefined,
-      deliveryComment: comment,
-    });
-    setRatingOrder(null);
-    setComment('');
-    setFeedback('Ratings submitted! Thank you.');
-    await fetchOrders();
+    try {
+      await api.post(`/orders/${ratingOrder._id}/ratings`, {
+        storeRating,
+        storeComment: comment,
+        deliveryRating: ratingOrder.deliveryPartner ? deliveryRating : undefined,
+        deliveryComment: comment,
+      });
+      setRatingOrder(null);
+      setComment('');
+      setFeedback('Ratings submitted! Thank you.');
+      await fetchOrders(true);
+    } catch (err) {
+      setFeedback(err?.response?.data?.message || 'Could not submit ratings');
+    }
   };
 
   const openInvoice = async (orderId) => {
-    const token = localStorage.getItem('waynemart_customer_token');
-    const res = await fetch(`${API_BASE}/orders/${orderId}/invoice`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const html = await res.text();
-    const w = window.open('', '_blank');
-    if (w) {
-      w.document.write(html);
-      w.document.close();
+    try {
+      const token = localStorage.getItem('waynemart_customer_token');
+      const res = await fetch(`${API_BASE}/orders/${orderId}/invoice`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error('Invoice unavailable');
+      const html = await res.text();
+      const w = window.open('', '_blank');
+      if (w) {
+        w.document.write(html);
+        w.document.close();
+      }
+    } catch {
+      setFeedback('Unable to open GST invoice right now');
     }
   };
 
