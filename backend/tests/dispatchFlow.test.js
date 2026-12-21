@@ -43,7 +43,7 @@ let testPartner;
 let secondPartner;
 let seededProduct;
 
-function connectPanelSocket(token) {
+function connectPanelSocket(token, preListenEvents = []) {
   return new Promise((resolve, reject) => {
     const socket = ioClient(baseUrl, {
       auth: { token },
@@ -51,12 +51,19 @@ function connectPanelSocket(token) {
       forceNew: true,
       reconnection: false,
     });
+    const buffered = {};
+    for (const ev of preListenEvents) {
+      socket.once(ev, (payload) => {
+        buffered[ev] = payload;
+      });
+    }
     const timer = setTimeout(() => {
       socket.disconnect();
       reject(new Error('Socket connect timeout'));
     }, 6000);
     socket.on('connect', () => {
       clearTimeout(timer);
+      socket._buffered = buffered;
       resolve(socket);
     });
     socket.on('connect_error', (err) => {
@@ -67,6 +74,11 @@ function connectPanelSocket(token) {
 }
 
 function waitForSocketEvent(socket, eventName, timeoutMs = 6000) {
+  if (socket._buffered && Object.prototype.hasOwnProperty.call(socket._buffered, eventName)) {
+    const val = socket._buffered[eventName];
+    delete socket._buffered[eventName];
+    return Promise.resolve(val);
+  }
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error(`Timed out waiting for socket event ${eventName}`));
@@ -189,8 +201,14 @@ test.before(async () => {
 
 test.after(async () => {
   stopDispatchRecovery();
-  if (ioServer) ioServer.close();
-  if (httpServer) await new Promise((resolve) => httpServer.close(resolve));
+  if (ioServer) {
+    ioServer.disconnectSockets(true);
+    ioServer.close();
+  }
+  if (httpServer) {
+    httpServer.closeAllConnections?.();
+    await new Promise((resolve) => httpServer.close(resolve));
+  }
   await shutdownQueue();
   await disconnectDB();
 });
@@ -407,7 +425,7 @@ test('Dispatch Flow 3: Socket.IO disconnected during dispatch -> reconnected imm
   assert.equal(disp.body.data.dispatch.socketSendResult, 'NO_ACTIVE_SOCKET');
 
   // Rider reconnects Socket.IO -> socketServer immediately delivers pending offer without refreshing HTTP
-  const reconnectSocket = await connectPanelSocket(testRiderToken);
+  const reconnectSocket = await connectPanelSocket(testRiderToken, ['delivery:request:new']);
   try {
     const receivedOnReconnect = await waitForSocketEvent(reconnectSocket, 'delivery:request:new');
     assert.equal(String(receivedOnReconnect.orderId), String(order._id));
@@ -463,5 +481,116 @@ test('Dispatch Flow 3: Socket.IO disconnected during dispatch -> reconnected imm
     assert.equal(prodAdminApprove.body.code, 'KYC_DOCUMENTS_REQUIRED');
   } finally {
     process.env.NODE_ENV = prevNodeEnv;
+  }
+});
+
+test('Dispatch Flow 4: Dashboard 200 onboarding before registration, idempotent Register (no spurious 409), Admin live availability broadcast & Active order survives OFFLINE switch', async () => {
+  // 1) Newly signed-up delivery user (no DeliveryPartner doc yet) gets 200 needsOnboarding on /delivery/dashboard (NO 404!)
+  const regAuthRes = await request(app)
+    .post('/api/v1/auth/register-delivery')
+    .send({
+      name: 'Fresh Rider',
+      email: `fresh_rider_${Date.now()}@waynemart.com`,
+      phone: `9655${String(Date.now()).slice(-6)}`,
+      password: 'Password@123',
+    })
+    .expect(201);
+  const freshToken = regAuthRes.body.data.accessToken;
+
+  const dashPre = await request(app)
+    .get('/api/v1/delivery/dashboard')
+    .set('Authorization', `Bearer ${freshToken}`)
+    .expect(200);
+  assert.equal(dashPre.body.data.needsOnboarding, true);
+  assert.equal(dashPre.body.data.partner, null);
+
+  // Customer role must STILL receive 403 Forbidden on /delivery/dashboard
+  await request(app)
+    .get('/api/v1/delivery/dashboard')
+    .set('Authorization', `Bearer ${customerToken}`)
+    .expect(403);
+
+  // 2) Register delivery partner profile cleanly -> 201 Created; retry/incomplete completion -> 200 OK (NO spurious 409!)
+  const plate = `KA09TST${String(Date.now()).slice(-4)}`;
+  const reg1 = await request(app)
+    .post('/api/v1/delivery/register')
+    .set('Authorization', `Bearer ${freshToken}`)
+    .send({ vehicleType: 'BIKE', vehicleNumber: plate })
+    .expect(201);
+  assert.equal(reg1.body.data.status, 'PENDING_VERIFICATION');
+
+  const reg2 = await request(app)
+    .post('/api/v1/delivery/register')
+    .set('Authorization', `Bearer ${freshToken}`)
+    .send({ vehicleType: 'BIKE', vehicleNumber: plate, drivingLicenceNumber: 'DL-FRESH-7788' })
+    .expect(200);
+  assert.equal(reg2.body.data.alreadyRegistered, true);
+  assert.equal(reg2.body.data.documents.drivingLicenceNumber, 'DL-FRESH-7788');
+
+  // Different partner attempting to claim SAME vehicle number still receives explicit 409 conflict
+  const conflictRes = await request(app)
+    .post('/api/v1/delivery/register')
+    .set('Authorization', `Bearer ${testRiderToken}`)
+    .send({ vehicleNumber: plate });
+  assert.equal(conflictRes.status, 409);
+  assert.equal(conflictRes.body.code, 'VEHICLE_NUMBER_EXISTS');
+
+  // 3) Admin Socket receives delivery:availability_changed & location updates; going OFFLINE keeps active order intact
+  const adminSocket = await connectPanelSocket(adminToken);
+  try {
+    const availPromise = waitForSocketEvent(adminSocket, 'delivery:availability_changed');
+
+    await request(app)
+      .patch('/api/v1/delivery/availability')
+      .set('Authorization', `Bearer ${testRiderToken}`)
+      .send({ isOnline: true, lat: 12.9765, lng: 77.6415, accuracy: 20, gpsPermissionGranted: true })
+      .expect(200);
+    const availOn = await availPromise;
+    assert.equal(availOn.isOnline, true);
+
+    // Location update while ONLINE updates coordinates in MongoDB without changing availability
+    await request(app)
+      .post('/api/v1/delivery/location')
+      .set('Authorization', `Bearer ${testRiderToken}`)
+      .send({ lat: 12.977, lng: 77.6412, accuracy: 18, gpsPermissionGranted: true })
+      .expect(200);
+    const statusSnap = await request(app)
+      .get('/api/v1/delivery/status')
+      .set('Authorization', `Bearer ${testRiderToken}`)
+      .expect(200);
+    assert.equal(statusSnap.body.data.isOnline, true);
+    assert.deepEqual(statusSnap.body.data.currentLocation.coordinates, [77.6412, 12.977]);
+
+    // Accept an order, then switch OFFLINE -> partner is OFFLINE for new requests, active order remains assigned & intact
+    const activeOrder = await createAndPackCustomerOrder('KEEPALIVE');
+    const dispRes = await request(app)
+      .patch(`/api/v1/seller/stores/orders/${activeOrder._id}/status`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ status: 'READY_FOR_PICKUP' })
+      .expect(200);
+    await request(app)
+      .post(`/api/v1/delivery/assignments/${dispRes.body.data.dispatch._id}/respond`)
+      .set('Authorization', `Bearer ${testRiderToken}`)
+      .send({ decision: 'ACCEPT' })
+      .expect(200);
+
+    await request(app)
+      .patch('/api/v1/delivery/availability')
+      .set('Authorization', `Bearer ${testRiderToken}`)
+      .send({ isOnline: false })
+      .expect(200);
+
+    const postOfflineDash = await request(app)
+      .get('/api/v1/delivery/dashboard')
+      .set('Authorization', `Bearer ${testRiderToken}`)
+      .expect(200);
+    assert.equal(postOfflineDash.body.data.partner.isOnline, false);
+    assert.equal(postOfflineDash.body.data.activeDeliveries.length, 1);
+    assert.equal(String(postOfflineDash.body.data.activeDeliveries[0]._id), String(activeOrder._id));
+  } finally {
+    adminSocket.disconnect();
+    await DeliveryPartner.findByIdAndUpdate(testPartner._id, {
+      $set: { activeOrderCount: 0, activeOrderIds: [], isOnline: false },
+    });
   }
 });

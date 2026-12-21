@@ -318,6 +318,29 @@ function AdminCommandCenter() {
     socket.on('dispatch:monitor_update', () => {
       refreshDispatchMonitorOnly();
     });
+    socket.on('delivery:availability_changed', (payload) => {
+      if (payload?.partnerId) {
+        setPartners((prev) =>
+          prev.map((p) =>
+            String(p._id) === String(payload.partnerId)
+              ? {
+                  ...p,
+                  isOnline: Boolean(payload.isOnline),
+                  status: payload.status ?? p.status,
+                  lastLocationAccuracy: payload.lastLocationAccuracy ?? p.lastLocationAccuracy,
+                  kycTestModeBypass: payload.kycTestModeBypass ?? p.kycTestModeBypass,
+                  currentLocation:
+                    Array.isArray(payload.coordinates) && payload.coordinates.length === 2
+                      ? { type: 'Point', coordinates: payload.coordinates }
+                      : p.currentLocation,
+                  locationUpdatedAt: payload.updatedAt || p.locationUpdatedAt,
+                }
+              : p
+          )
+        );
+      }
+      refreshLocations();
+    });
     socket.on('fleet:location_update', (payload) => {
       if (payload?.partnerId) {
         setPartners((prev) =>

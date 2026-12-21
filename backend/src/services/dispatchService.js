@@ -694,17 +694,17 @@ async function respondToAssignment({ assignmentId, partnerId, decision, rejectio
         const activeZone = zoneId ? await CityZone.findOne({ _id: zoneId, isActive: true }).session(session || null).lean() : null;
         let liveStoreCoverage = null;
         try { liveStoreCoverage = await getStoreDeliveryCoverage(store); } catch { liveStoreCoverage = null; }
-        const gpsFresh = livePartner?.locationUpdatedAt && Date.now() - new Date(livePartner.locationUpdatedAt).getTime() <= 120000;
+        const gpsFresh = livePartner?.locationUpdatedAt && Date.now() - new Date(livePartner.locationUpdatedAt).getTime() <= env.deliveryGpsGracePeriodMs;
         const distanceKm = hasValidGeoPoint(store?.location) && hasValidGeoPoint(livePartner?.currentLocation)
           ? haversineDistanceKm(store.location.coordinates, livePartner.currentLocation.coordinates)
           : Infinity;
         const vehicleOk = !dispatchOrder?.preferredVehicleType || dispatchOrder.preferredVehicleType === 'ANY' ||
           await DeliveryPartner.exists({ _id: partnerId, $or: [{ vehicleType: dispatchOrder.preferredVehicleType }, { supportedVehicles: dispatchOrder.preferredVehicleType }] }).session(session || null);
         const gpsAccuracy = Number(livePartner?.lastLocationAccuracy);
-        const { maxRadiusKm } = await getDispatchSettings(store?.address?.city, store?.address?.state, store?.serviceRadiusKm);
+        const { maxRadiusKm } = await getDispatchSettings(store?.address?.city, store?.address?.state);
         if (!dispatchOrder || !liveStoreCoverage || store?.status !== 'ACTIVE' || !store.addressVerified || !zoneContainsCoordinates(activeZone, store?.location?.coordinates) || !vehicleOk ||
             !zoneContainsCoordinates(activeZone, livePartner?.currentLocation?.coordinates) || livePartner?.status !== 'ACTIVE' || !livePartner.isOnline ||
-            livePartner.documents?.verified !== true || livePartner.gpsPermissionGranted !== true ||
+            !isPartnerKycEligible(livePartner) || livePartner.gpsPermissionGranted !== true ||
             !gpsFresh || !Number.isFinite(gpsAccuracy) || gpsAccuracy > env.deliveryGpsAccuracyThresholdMeters || distanceKm > maxRadiusKm) {
           const err = new Error('Partner no longer meets live city service-zone and delivery-radius eligibility');
           err.status = 409;
@@ -717,7 +717,7 @@ async function respondToAssignment({ assignmentId, partnerId, decision, rejectio
             _id: partnerId,
             status: 'ACTIVE',
             isOnline: true,
-            'documents.verified': true,
+            ...(env.deliveryTestMode ? {} : { 'documents.verified': true }),
             gpsPermissionGranted: true,
             activeOrderCount: 0,
             activeOrderIds: { $size: 0 },

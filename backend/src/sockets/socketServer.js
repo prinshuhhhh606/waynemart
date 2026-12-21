@@ -63,97 +63,9 @@ function initSocketServer(httpServer) {
       socket.join('admin:ops');
     }
 
-    if (role === 'SELLER' || role === 'SELLER_STAFF') {
-      const stores = await Store.find({
-        $or: [{ owner: socket.user._id }, { 'staff.user': socket.user._id }],
-      }).select('_id');
-      stores.forEach((s) => socket.join(`store:${s._id}`));
-    }
-
     let linkedPartnerId = null;
-    if (role === 'DELIVERY_PARTNER' || ADMIN_ROLES.includes(role)) {
-      const partner = await DeliveryPartner.findOne({ user: socket.user._id }).select('_id').lean();
-      if (partner) {
-        linkedPartnerId = String(partner._id);
-        socket.join(`delivery:${linkedPartnerId}`);
 
-        // Push any still-valid pending offer immediately upon Socket.IO connect/reconnect
-        const pendingOffer = await DeliveryAssignment.findOne({
-          currentCandidate: partner._id,
-          status: 'OFFERED',
-          currentOfferExpiresAt: { $gt: new Date() },
-        })
-          .populate({ path: 'order', select: 'orderNumber priceSnapshot deliveryAddress preferredVehicleType estimatedMinutes store' })
-          .populate('store', 'name address location')
-          .lean();
-        if (pendingOffer?.order) {
-          const latestAttempt = pendingOffer.attempts?.[pendingOffer.attempts.length - 1];
-          const offerPayload = buildOfferPayload({
-            assignment: pendingOffer,
-            order: pendingOffer.order,
-            store: pendingOffer.store,
-            distanceKm: latestAttempt?.distanceKm ?? null,
-            dropDistKm: latestAttempt?.deliveryDistanceKm ?? null,
-            estimatedPickupMin: latestAttempt?.estimatedPickupMin ?? null,
-            roadDistanceKm: latestAttempt?.roadDistanceKm ?? null,
-            expiresAt: pendingOffer.currentOfferExpiresAt,
-            timeoutSeconds: Math.max(
-              1,
-              Math.floor((new Date(pendingOffer.currentOfferExpiresAt).getTime() - Date.now()) / 1000)
-            ),
-          });
-          socket.emit('delivery:request:new', offerPayload);
-          await DeliveryAssignment.updateOne(
-            { _id: pendingOffer._id, currentCandidate: partner._id, status: 'OFFERED' },
-            { $set: { socketSendResult: 'SENT', socketRecipientCount: 1 } }
-          ).catch(() => {});
-        }
-      }
-    }
-
-    socket.on('delivery:request:ack', async ({ assignmentId }, acknowledge) => {
-      const ack = typeof acknowledge === 'function' ? acknowledge : () => {};
-      if (!linkedPartnerId || !assignmentId) {
-        ack({ ok: false });
-        return;
-      }
-      try {
-        const now = new Date();
-        const updated = await DeliveryAssignment.findOneAndUpdate(
-          {
-            _id: assignmentId,
-            currentCandidate: linkedPartnerId,
-            status: 'OFFERED',
-          },
-          {
-            $set: {
-              requestReceivedResult: 'RECEIVED',
-              requestReceivedAt: now,
-            },
-          },
-          { new: true }
-        );
-        if (updated?.attempts?.length) {
-          const lastAttempt = updated.attempts[updated.attempts.length - 1];
-          if (String(lastAttempt.partner) === linkedPartnerId && lastAttempt.status === 'OFFERED') {
-            lastAttempt.receivedViaSocket = true;
-            lastAttempt.receivedAt = lastAttempt.receivedAt || now;
-            await updated.save();
-          }
-          io.to('admin:ops').emit('dispatch:monitor_update', {
-            assignmentId: updated._id,
-            orderId: updated.order,
-            requestReceivedResult: 'RECEIVED',
-            requestReceivedAt: now,
-          });
-        }
-        ack({ ok: Boolean(updated), receivedAt: now });
-      } catch {
-        ack({ ok: false });
-      }
-    });
-
-    // Room-level authorization before subscribing to an order room
+    // Register all client-to-server listeners synchronously before async room lookups
     socket.on('order:subscribe', async ({ orderId }) => {
       try {
         const order = await QuickOrder.findById(orderId).select('customer store deliveryPartner');
@@ -192,9 +104,67 @@ function initSocketServer(httpServer) {
       }
     });
 
+    socket.on('delivery:request:ack', async ({ assignmentId }, acknowledge) => {
+      const ack = typeof acknowledge === 'function' ? acknowledge : () => {};
+      let partnerIdForAck = linkedPartnerId;
+      if (!partnerIdForAck && (role === 'DELIVERY_PARTNER' || ADMIN_ROLES.includes(role))) {
+        const p = await DeliveryPartner.findOne({ user: socket.user._id }).select('_id').lean();
+        if (p) {
+          partnerIdForAck = String(p._id);
+          linkedPartnerId = partnerIdForAck;
+        }
+      }
+      if (!partnerIdForAck || !assignmentId) {
+        ack({ ok: false });
+        return;
+      }
+      try {
+        const now = new Date();
+        const updated = await DeliveryAssignment.findOneAndUpdate(
+          {
+            _id: assignmentId,
+            currentCandidate: partnerIdForAck,
+            status: 'OFFERED',
+          },
+          {
+            $set: {
+              requestReceivedResult: 'RECEIVED',
+              requestReceivedAt: now,
+            },
+          },
+          { new: true }
+        );
+        if (updated?.attempts?.length) {
+          const lastAttempt = updated.attempts[updated.attempts.length - 1];
+          if (String(lastAttempt.partner) === partnerIdForAck && lastAttempt.status === 'OFFERED') {
+            lastAttempt.receivedViaSocket = true;
+            lastAttempt.receivedAt = lastAttempt.receivedAt || now;
+            await updated.save();
+          }
+          io.to('admin:ops').emit('dispatch:monitor_update', {
+            assignmentId: updated._id,
+            orderId: updated.order,
+            requestReceivedResult: 'RECEIVED',
+            requestReceivedAt: now,
+          });
+        }
+        ack({ ok: Boolean(updated), receivedAt: now });
+      } catch {
+        ack({ ok: false });
+      }
+    });
+
     socket.on('delivery:location_ping', async ({ lat, lng, accuracy, heading, speedKmh }, acknowledge) => {
       const ack = typeof acknowledge === 'function' ? acknowledge : () => {};
-      if (role !== 'DELIVERY_PARTNER' && !linkedPartnerId) {
+      let partnerExists = Boolean(linkedPartnerId);
+      if (!partnerExists && (role === 'DELIVERY_PARTNER' || ADMIN_ROLES.includes(role))) {
+        const p = await DeliveryPartner.findOne({ user: socket.user._id }).select('_id').lean();
+        if (p) {
+          partnerExists = true;
+          linkedPartnerId = String(p._id);
+        }
+      }
+      if (role !== 'DELIVERY_PARTNER' && !partnerExists) {
         ack({ ok: false, code: 'FORBIDDEN' });
         return;
       }
@@ -243,7 +213,24 @@ function initSocketServer(httpServer) {
           isOnline: partner.isOnline,
           transitionReason: hasDispatchAccuracy ? 'fresh accurate socket GPS stored' : `accuracy exceeds ${env.deliveryGpsAccuracyThresholdMeters}m; previous good fix retained`,
         }));
-        ack({ ok: true, updatedAt, gpsDispatchEligible: hasDispatchAccuracy });
+        if (hasDispatchAccuracy) {
+          io.to('admin:ops').emit('fleet:location_update', {
+            partnerId: partner._id,
+            fullName: partner.fullName,
+            status: partner.status,
+            isOnline: partner.isOnline,
+            lastLocationAccuracy: partner.lastLocationAccuracy,
+            coordinates: partner.currentLocation?.coordinates,
+            updatedAt: partner.locationUpdatedAt,
+          });
+        }
+        ack({
+          ok: true,
+          updatedAt,
+          gpsDispatchEligible: hasDispatchAccuracy,
+          accuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
+          locationUpdatedAt: partner.locationUpdatedAt,
+        });
         if (partner.activeOrderIds?.length) {
           const activeOrders = await QuickOrder.find({
             _id: { $in: partner.activeOrderIds },
@@ -269,6 +256,53 @@ function initSocketServer(httpServer) {
         ack({ ok: false, code: 'LOCATION_UPDATE_FAILED' });
       }
     });
+
+    if (role === 'SELLER' || role === 'SELLER_STAFF') {
+      const stores = await Store.find({
+        $or: [{ owner: socket.user._id }, { 'staff.user': socket.user._id }],
+      }).select('_id');
+      stores.forEach((s) => socket.join(`store:${s._id}`));
+    }
+
+    if (role === 'DELIVERY_PARTNER' || ADMIN_ROLES.includes(role)) {
+      const partner = await DeliveryPartner.findOne({ user: socket.user._id }).select('_id').lean();
+      if (partner) {
+        linkedPartnerId = String(partner._id);
+        socket.join(`delivery:${linkedPartnerId}`);
+
+        // Push any still-valid pending offer immediately upon Socket.IO connect/reconnect
+        const pendingOffer = await DeliveryAssignment.findOne({
+          currentCandidate: partner._id,
+          status: 'OFFERED',
+          currentOfferExpiresAt: { $gt: new Date() },
+        })
+          .populate({ path: 'order', select: 'orderNumber priceSnapshot deliveryAddress preferredVehicleType estimatedMinutes store' })
+          .populate('store', 'name address location')
+          .lean();
+        if (pendingOffer?.order) {
+          const latestAttempt = pendingOffer.attempts?.[pendingOffer.attempts.length - 1];
+          const offerPayload = buildOfferPayload({
+            assignment: pendingOffer,
+            order: pendingOffer.order,
+            store: pendingOffer.store,
+            distanceKm: latestAttempt?.distanceKm ?? null,
+            dropDistKm: latestAttempt?.deliveryDistanceKm ?? null,
+            estimatedPickupMin: latestAttempt?.estimatedPickupMin ?? null,
+            roadDistanceKm: latestAttempt?.roadDistanceKm ?? null,
+            expiresAt: pendingOffer.currentOfferExpiresAt,
+            timeoutSeconds: Math.max(
+              1,
+              Math.floor((new Date(pendingOffer.currentOfferExpiresAt).getTime() - Date.now()) / 1000)
+            ),
+          });
+          socket.emit('delivery:request:new', offerPayload);
+          await DeliveryAssignment.updateOne(
+            { _id: pendingOffer._id, currentCandidate: partner._id, status: 'OFFERED' },
+            { $set: { socketSendResult: 'SENT', socketRecipientCount: 1 } }
+          ).catch(() => {});
+        }
+      }
+    }
   });
 
   return io;

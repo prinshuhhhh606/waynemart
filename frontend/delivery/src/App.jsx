@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { io } from 'socket.io-client';
 import {
@@ -33,7 +33,9 @@ import {
 } from 'lucide-react';
 import { api, SOCKET_URL, CUSTOMER_PORTAL_URL } from './lib/api.js';
 import { ThemeProvider, ThemeSwitcher } from './context/ThemeContext.jsx';
-import { ApiErrorBanner, DeliveryDashboardSkeleton, useDelayedLoading } from './components/Skeleton.jsx';
+import { ApiErrorBanner, DeliveryDashboardSkeleton, SkeletonBox, useDelayedLoading } from './components/Skeleton.jsx';
+
+const LiveRiderMap = lazy(() => import('./components/LiveRiderMap.jsx'));
 
 function consumeSsoHash(tokenKey, refreshKey) {
   try {
@@ -77,6 +79,9 @@ function DeliveryPartnerApp() {
   const [authForm, setAuthForm] = useState({ name: '', email: 'delivery@waynemart.com', phone: '', password: 'Password@123' });
 
   const [needsProfileReg, setNeedsProfileReg] = useState(false);
+  const [submittingReg, setSubmittingReg] = useState(false);
+  const [regError, setRegError] = useState('');
+  const [togglingAvailability, setTogglingAvailability] = useState(false);
   const [regForm, setRegForm] = useState({
     fullName: '',
     phone: '',
@@ -185,14 +190,24 @@ function DeliveryPartnerApp() {
     try {
       const res = await api.get('/delivery/dashboard', { signal: controller.signal });
       const d = res.data.data;
-      setNeedsProfileReg(false);
-      setPartner(d.partner);
       if (d.runtime) {
         setRuntimeConfig(d.runtime);
         if (Number.isFinite(Number(d.runtime.gpsAccuracyThresholdMeters))) {
           gpsAccuracyThresholdRef.current = Number(d.runtime.gpsAccuracyThresholdMeters);
         }
       }
+      if (d.needsOnboarding || !d.partner) {
+        setNeedsProfileReg(true);
+        setPartner(null);
+        setKpis(d.kpis || {});
+        setOffers([]);
+        setActiveOrders([]);
+        setHistory([]);
+        setSettlements([]);
+        return;
+      }
+      setNeedsProfileReg(false);
+      setPartner(d.partner);
       setKpis(d.kpis || {});
       const incomingOffersList = d.availableRequests || [];
       setOffers((prev) => {
@@ -339,6 +354,15 @@ function DeliveryPartnerApp() {
     socket.on('delivery:request:expired', closeOffer);
     socket.on('delivery:request:rejected', closeOffer);
     socket.on('delivery:request:accepted', closeOffer);
+    socket.on('delivery:availability_changed', (payload) => {
+      if (payload?.partnerId) {
+        setPartner((prev) =>
+          prev && String(prev._id) === String(payload.partnerId)
+            ? { ...prev, isOnline: Boolean(payload.isOnline), status: payload.status || prev.status }
+            : prev
+        );
+      }
+    });
     socket.on('dispatch:manual_assigned', () => {
       notify('Admin assigned a delivery order to you!');
       loadDashboard();
@@ -387,7 +411,7 @@ function DeliveryPartnerApp() {
     if (gpsPingInFlightRef.current) return;
     gpsPingInFlightRef.current = true;
     const payload = {
-      isOnline: isOnlineFlag,
+      ...(isOnlineFlag !== undefined ? { isOnline: isOnlineFlag } : {}),
       lat: coordsData.lat,
       lng: coordsData.lng,
       accuracy: coordsData.accuracy,
@@ -404,7 +428,7 @@ function DeliveryPartnerApp() {
             setGpsStatus((prev) => ({
               ...prev,
               state: 'ERROR',
-              error: 'Unable to sync live GPS. Reconnecting or retrying shortly.',
+              error: 'Location update failed. Reconnecting or retrying shortly.',
             }));
             return;
           }
@@ -421,14 +445,15 @@ function DeliveryPartnerApp() {
         setGpsStatus((prev) => ({
           ...prev,
           state: 'ERROR',
-          error: 'Unable to sync live GPS. Reconnecting or retrying shortly.',
+          error: 'Location update failed. Reconnecting or retrying shortly.',
         }));
       }
       return;
     }
 
     try {
-      const response = await api.post('/delivery/heartbeat', payload);
+      const endpoint = isOnlineFlag === undefined ? '/delivery/location' : '/delivery/availability';
+      const response = await api.post(endpoint, payload);
       if (response.data?.data?.gpsDispatchEligible === false) {
         gpsAccuracyThresholdRef.current = response.data.data.accuracyThresholdMeters || gpsAccuracyThresholdRef.current;
         setGpsStatus((prev) => ({ ...prev, state: 'IMPROVING', accuracyThresholdMeters: gpsAccuracyThresholdRef.current, error: response.data.message }));
@@ -443,29 +468,28 @@ function DeliveryPartnerApp() {
         accuracyThresholdMeters: gpsAccuracyThresholdRef.current,
         lastSyncedAt: new Date().toLocaleTimeString(),
       });
-      if (response.data?.data?.isOnline && !partner?.isOnline) await loadDashboard();
     } catch (err) {
       setGpsStatus((prev) => ({
         ...prev,
         state: 'ERROR',
-        error: err?.response?.data?.message || 'GPS sync failed. Check your connection and retry.',
+        error: err?.response?.data?.message || 'Location update failed. Check your connection and retry.',
       }));
     } finally {
       gpsPingInFlightRef.current = false;
     }
   };
 
+  // Continuous live GPS tracking ONLY runs while partner is explicitly ONLINE.
+  // Never auto-switch a partner ONLINE after login, and stop tracking cleanly on OFFLINE.
   useEffect(() => {
-    if (!partner) return;
-    const shouldTrackGps = partner.status === 'ACTIVE' || activeOrders.length > 0;
-    if (!shouldTrackGps) return;
+    if (!partner?.isOnline) return undefined;
 
     if (!navigator.geolocation) {
       setGpsStatus({
         state: 'UNAVAILABLE',
         error: 'Device geolocation API unavailable.',
       });
-      return;
+      return undefined;
     }
 
     setGpsStatus((prev) => prev.state === 'DENIED' ? prev : { ...prev, state: latestCoordsRef.current ? prev.state : 'DETECTING' });
@@ -487,7 +511,7 @@ function DeliveryPartnerApp() {
         latestCoordsRef.current = nextCoords;
         setGpsStatus((prev) => ({
           ...prev,
-          state: nextCoords.accuracy <= gpsAccuracyThresholdRef.current ? 'VERIFYING' : 'IMPROVING',
+          state: nextCoords.accuracy <= gpsAccuracyThresholdRef.current ? 'ACTIVE' : 'IMPROVING',
           lat: nextCoords.lat,
           lng: nextCoords.lng,
           accuracy: nextCoords.accuracy,
@@ -499,35 +523,33 @@ function DeliveryPartnerApp() {
           latestCoordsRef.current = null;
           setGpsStatus({
             state: 'DENIED',
-            error: 'Location permission denied. Enable browser location access to receive nearby orders.',
+            error: 'GPS permission required. Partner set OFFLINE until location access is granted.',
           });
-          api.post('/delivery/heartbeat', { isOnline: false, gpsPermissionGranted: false }).catch(() => {});
+          api.patch('/delivery/availability', { isOnline: false, gpsPermissionGranted: false }).catch(() => {});
+          setPartner((prev) => (prev ? { ...prev, isOnline: false, gpsPermissionGranted: false } : prev));
         } else {
-          setGpsStatus((prev) => ({ ...prev, state: 'UNAVAILABLE', error: 'GPS signal unavailable. Keeping the current status during the recovery window.' }));
+          setGpsStatus((prev) => ({ ...prev, state: 'UNAVAILABLE', error: 'GPS signal unavailable. Retrying location capture...' }));
         }
       },
       { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }
     );
 
-    const runHeartbeat = () => {
+    const runLocationSync = () => {
       const coords = latestCoordsRef.current;
       if (coords && Date.now() - coords.capturedAt <= 30000) {
-        const threshold = gpsAccuracyThresholdRef.current;
-        const kycEligible = partner.documents?.verified === true || runtimeConfigRef.current?.deliveryTestMode === true;
-        const canAutoOnline = !manualOfflineRef.current && partner.status === 'ACTIVE' && kycEligible && coords.accuracy <= threshold;
-        if (coords.accuracy > threshold) {
+        if (coords.accuracy > gpsAccuracyThresholdRef.current) {
           setGpsStatus((prev) => ({ ...prev, state: 'IMPROVING', error: undefined }));
         }
-        pushGpsUpdate(coords, partner.isOnline || canAutoOnline, true);
+        pushGpsUpdate(coords, undefined, false);
       } else {
         setGpsStatus((prev) => ({ ...prev, state: 'UNAVAILABLE', error: 'GPS Signal Lost. Waiting for a fresh location.' }));
       }
     };
 
     const intervalMs = typeof document !== 'undefined' && document.hidden ? 20000 : 7000;
-    const intervalId = setInterval(runHeartbeat, intervalMs);
+    const intervalId = setInterval(runLocationSync, intervalMs);
     const onVisibility = () => {
-      if (typeof document !== 'undefined' && !document.hidden) runHeartbeat();
+      if (typeof document !== 'undefined' && !document.hidden) runLocationSync();
     };
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
 
@@ -536,7 +558,7 @@ function DeliveryPartnerApp() {
       clearInterval(intervalId);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [partner?.isOnline, partner?.status, partner?.documents?.verified, partner?._id, activeOrders.length, runtimeConfig.deliveryTestMode]);
+  }, [partner?.isOnline, partner?._id]);
 
   const handleAuth = async (e) => {
     e.preventDefault();
@@ -583,6 +605,9 @@ function DeliveryPartnerApp() {
 
   const handleRegisterPartner = async (e) => {
     e.preventDefault();
+    if (submittingReg) return;
+    setSubmittingReg(true);
+    setRegError('');
     try {
       const response = await api.post('/delivery/register', {
         ...regForm,
@@ -591,10 +616,22 @@ function DeliveryPartnerApp() {
         bankDetails: { accountNumber: regForm.accountNumber, ifscCode: regForm.ifscCode },
       });
       if (Object.keys(kycFiles).length) await submitKycDocuments();
-      notify(response.data?.message || 'Profile submitted for Admin verification.');
+      notify(response.data?.message || 'Profile saved. Opening Delivery Dashboard.');
+      setNeedsProfileReg(false);
       await loadDashboard();
     } catch (err) {
-      notify(err?.response?.data?.message || 'Could not submit delivery profile.');
+      const code = err?.response?.data?.code;
+      const msg = err?.response?.data?.message || 'Could not submit delivery profile.';
+      if (err?.response?.status === 409 && code === 'PARTNER_EXISTS') {
+        notify('Existing delivery partner profile found. Redirecting to dashboard.');
+        setNeedsProfileReg(false);
+        await loadDashboard();
+      } else {
+        setRegError(msg);
+        notify(msg);
+      }
+    } finally {
+      setSubmittingReg(false);
     }
   };
 
@@ -632,21 +669,26 @@ function DeliveryPartnerApp() {
   };
 
   const toggleDutyAndHeartbeat = async () => {
-    if (!partner) return;
+    if (!partner || togglingAvailability) return;
     const nextOnline = !partner.isOnline;
 
     if (!nextOnline) {
       manualOfflineRef.current = true;
+      setTogglingAvailability(true);
       try {
-        await api.post('/delivery/heartbeat', { isOnline: false });
+        await api.patch('/delivery/availability', { isOnline: false });
+        setPartner((prev) => (prev ? { ...prev, isOnline: false } : prev));
+        setGpsStatus((prev) => ({ ...prev, state: 'OFFLINE', error: undefined }));
         notify(
           activeOrders.length > 0
-            ? 'Set OFFLINE for new requests (active deliveries continue until completed)'
-            : 'You are now OFFLINE'
+            ? 'You are OFFLINE and will not receive new requests (active deliveries continue cleanly).'
+            : 'You are OFFLINE and will not receive new requests.'
         );
         await loadDashboard();
       } catch (err) {
-        notify(err?.response?.data?.message || 'Toggle failed');
+        notify(err?.response?.data?.message || 'Could not switch offline');
+      } finally {
+        setTogglingAvailability(false);
       }
       return;
     }
@@ -654,11 +696,13 @@ function DeliveryPartnerApp() {
     manualOfflineRef.current = false;
 
     if (!navigator.geolocation) {
-      setGpsStatus({ state: 'UNAVAILABLE', error: 'Browser geolocation is required to go ONLINE.' });
-      notify('GPS unavailable in browser — cannot go online without location');
+      setGpsStatus({ state: 'UNAVAILABLE', error: 'GPS location is unavailable in this browser.' });
+      notify('GPS unavailable in browser — cannot go ONLINE without valid coordinates');
       return;
     }
 
+    setTogglingAvailability(true);
+    setGpsStatus((prev) => ({ ...prev, state: 'DETECTING', error: undefined }));
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         try {
@@ -669,11 +713,22 @@ function DeliveryPartnerApp() {
             heading: pos.coords.heading ?? undefined,
             speedKmh: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : undefined,
           };
-          latestCoordsRef.current = payload;
-          const response = await api.post('/delivery/heartbeat', { isOnline: true, ...payload, gpsPermissionGranted: true });
+          latestCoordsRef.current = { ...payload, capturedAt: Date.now() };
+          const response = await api.patch('/delivery/availability', {
+            isOnline: true,
+            ...payload,
+            gpsPermissionGranted: true,
+          });
           if (response.data?.data?.isOnline === false) {
-            setGpsStatus({ state: 'ERROR', error: response.data.message || 'GPS accuracy is too low to receive delivery requests.' });
-            notify(response.data.message || 'Improve GPS accuracy to go online.');
+            gpsAccuracyThresholdRef.current = response.data.data.accuracyThresholdMeters || gpsAccuracyThresholdRef.current;
+            setGpsStatus({
+              state: 'IMPROVING',
+              lat: payload.lat,
+              lng: payload.lng,
+              accuracy: payload.accuracy,
+              error: response.data.message || 'Improving GPS accuracy before going ONLINE.',
+            });
+            notify(response.data.message || 'Improve GPS accuracy to go ONLINE.');
             await loadDashboard();
             return;
           }
@@ -684,22 +739,27 @@ function DeliveryPartnerApp() {
             accuracy: payload.accuracy,
             lastSyncedAt: new Date().toLocaleTimeString(),
           });
-          notify('You are ONLINE with verified live GPS!');
+          notify('You are ONLINE and eligible for requests.');
           await loadDashboard();
         } catch (err) {
-          notify(err?.response?.data?.message || 'Unable to go online');
+          const msg = err?.response?.data?.message || 'Unable to go online';
+          setGpsStatus((prev) => ({ ...prev, state: 'ERROR', error: msg }));
+          notify(msg);
+        } finally {
+          setTogglingAvailability(false);
         }
       },
       async (err) => {
+        setTogglingAvailability(false);
         if (err.code === err.PERMISSION_DENIED) {
           setGpsStatus({
             state: 'DENIED',
-            error: 'GPS permission was denied. Allow browser location to go Online.',
+            error: 'GPS permission required. Allow browser location access to go ONLINE.',
           });
-          await api.post('/delivery/heartbeat', { isOnline: false, gpsPermissionGranted: false }).catch(() => {});
-          notify('GPS permission denied — cannot mark partner ONLINE');
+          await api.patch('/delivery/availability', { isOnline: false, gpsPermissionGranted: false }).catch(() => {});
+          notify('GPS permission required — cannot go ONLINE');
         } else {
-          setGpsStatus({ state: 'UNAVAILABLE', error: 'Unable to acquire GPS fix. Move outdoors or retry.' });
+          setGpsStatus({ state: 'UNAVAILABLE', error: 'Unable to capture browser GPS. Retry location sync.' });
           notify('GPS signal unavailable — retry location sync');
         }
       },
@@ -715,12 +775,20 @@ function DeliveryPartnerApp() {
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
           accuracy: Number(pos.coords.accuracy),
+          capturedAt: Date.now(),
         };
         latestCoordsRef.current = coords;
-        await pushGpsUpdate(coords, partner.isOnline, true);
+        await pushGpsUpdate(coords, undefined, true);
         notify('GPS coordinates synced!');
       },
-      () => notify('Could not sync GPS — check location permission'),
+      (err) => {
+        if (err.code === err.PERMISSION_DENIED) {
+          setGpsStatus({ state: 'DENIED', error: 'GPS permission required.' });
+        } else {
+          setGpsStatus((prev) => ({ ...prev, state: 'UNAVAILABLE', error: 'Could not capture GPS location.' }));
+        }
+        notify('Could not sync GPS — check location permission');
+      },
       { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }
     );
   };
@@ -1014,6 +1082,7 @@ function DeliveryPartnerApp() {
       {needsProfileReg ? (
         <form onSubmit={handleRegisterPartner} className="themed-card rounded-[28px] p-6 space-y-3">
           <h2 className="font-editorial text-2xl font-bold">Complete Delivery KYC &amp; Vehicle Onboarding</h2>
+          {regError && <div className="p-3 rounded-xl bg-red-100 text-red-900 text-xs font-semibold">{regError}</div>}
           <input required placeholder="Full Legal Name" value={regForm.fullName} onChange={(e) => setRegForm({ ...regForm, fullName: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl text-xs border" />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <select value={regForm.vehicleType} onChange={(e) => setRegForm({ ...regForm, vehicleType: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border">
@@ -1028,8 +1097,13 @@ function DeliveryPartnerApp() {
             <input placeholder="Bank Account No." value={regForm.accountNumber} onChange={(e) => setRegForm({ ...regForm, accountNumber: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border" />
             <input placeholder="IFSC Code" value={regForm.ifscCode} onChange={(e) => setRegForm({ ...regForm, ifscCode: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border" />
           </div>
-          <button type="submit" className="w-full py-3 rounded-full text-xs font-extrabold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>
-            Submit for Verification
+          <button
+            type="submit"
+            disabled={submittingReg}
+            className="w-full py-3 rounded-full text-xs font-extrabold text-white cursor-pointer disabled:opacity-60"
+            style={{ backgroundColor: 'var(--bg-noir)' }}
+          >
+            {submittingReg ? 'Submitting...' : 'Submit for Verification'}
           </button>
         </form>
       ) : (showDashboardSkeleton || (loadingDashboard && !partner)) ? (
@@ -1076,12 +1150,20 @@ function DeliveryPartnerApp() {
               <motion.button
                 whileTap={{ scale: 0.92 }}
                 onClick={toggleDutyAndHeartbeat}
-                disabled={partner?.status !== 'ACTIVE' || !canOperateWithKyc}
-                className="px-4 py-3 rounded-full text-xs font-extrabold flex items-center gap-2 cursor-pointer shrink-0"
-                style={{ backgroundColor: partner?.isOnline ? '#27272a' : '#f97316', color: '#fff', opacity: partner?.status === 'ACTIVE' && canOperateWithKyc ? 1 : 0.55 }}
+                disabled={togglingAvailability || partner?.status !== 'ACTIVE' || !canOperateWithKyc}
+                className="px-5 py-3 rounded-full text-xs font-extrabold flex items-center gap-2 cursor-pointer shrink-0 shadow-lg"
+                style={{ backgroundColor: partner?.isOnline ? '#16a34a' : '#f97316', color: '#fff', opacity: togglingAvailability || (partner?.status === 'ACTIVE' && canOperateWithKyc) ? 1 : 0.55 }}
               >
                 <Power className="w-4 h-4" />
-                {partner?.isOnline ? 'Go Offline' : partner?.status !== 'ACTIVE' ? 'Account pending' : !canOperateWithKyc ? 'KYC pending' : 'Go Online'}
+                {togglingAvailability
+                  ? 'Updating...'
+                  : partner?.isOnline
+                  ? 'ONLINE · Tap to Go Offline'
+                  : partner?.status !== 'ACTIVE'
+                  ? 'Account pending'
+                  : !canOperateWithKyc
+                  ? 'KYC pending'
+                  : 'OFFLINE · Go Online'}
               </motion.button>
             </div>
             {(partner?.status !== 'ACTIVE' || !canOperateWithKyc) && <p className="rounded-xl bg-white/10 px-3 py-2 text-[11px]">{partner?.status !== 'ACTIVE' ? `Account approval pending (${partner?.status}).` : partner?.documents?.rejectionReason ? `KYC rejected: ${partner.documents.rejectionReason}` : 'KYC verification is required before online availability.'}</p>}
@@ -1093,29 +1175,32 @@ function DeliveryPartnerApp() {
 
             <div className="pt-2 border-t border-white/15 flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <div className="space-y-0.5">
-                <span className="flex items-center gap-1.5">
-                  <Wifi className={`w-3.5 h-3.5 ${gpsStatus.state === 'ACTIVE' ? 'text-emerald-300' : 'text-amber-300'}`} />
-                  {gpsStatus.state === 'ACTIVE'
-                    ? `You're Online - Receiving Delivery Offers. GPS Accuracy: ${Math.round(gpsStatus.accuracy ?? partner?.lastLocationAccuracy ?? 0)}m (limit ≤ ${runtimeConfig.gpsAccuracyThresholdMeters}m).`
-                    : gpsStatus.state === 'VERIFYING'
-                    ? `Location Verified. GPS Accuracy: ${Math.round(gpsStatus.accuracy)}m. Confirming online status...`
-                    : gpsStatus.state === 'VERIFIED'
-                    ? `Location Verified. GPS Accuracy: ${Math.round(gpsStatus.accuracy)}m (limit ≤ ${runtimeConfig.gpsAccuracyThresholdMeters}m).`
+                <span className="flex items-center gap-1.5 font-semibold">
+                  <Wifi className={`w-3.5 h-3.5 ${partner?.isOnline && gpsStatus.state === 'ACTIVE' ? 'text-emerald-300' : 'text-amber-300'}`} />
+                  {gpsStatus.state === 'DENIED'
+                    ? 'GPS permission required.'
+                    : gpsStatus.state === 'ERROR'
+                    ? `Location update failed. ${gpsStatus.error || ''}`
                     : gpsStatus.state === 'IMPROVING'
-                    ? `Improving GPS Accuracy... ${Number.isFinite(gpsStatus.accuracy) ? `Current: ${Math.round(gpsStatus.accuracy)}m (need ≤ ${runtimeConfig.gpsAccuracyThresholdMeters}m).` : ''}`
-                    : gpsStatus.state === 'DENIED'
-                    ? 'Location Permission Required.'
+                    ? `Improving GPS accuracy... Current: ${Number.isFinite(gpsStatus.accuracy) ? `${Math.round(gpsStatus.accuracy)}m` : 'N/A'} (threshold ≤ ${runtimeConfig.gpsAccuracyThresholdMeters}m). Note: Laptop Wi-Fi/IP location can be less accurate than mobile phone GPS.`
                     : gpsStatus.state === 'UNAVAILABLE'
                     ? (gpsStatus.error || 'GPS Signal Lost.')
                     : gpsStatus.state === 'DETECTING'
-                    ? 'Detecting GPS...'
-                    : 'GPS ready. Location will be checked automatically.'}
+                    ? 'Detecting GPS coordinates...'
+                    : partner?.isOnline
+                    ? `GPS location active. You are ONLINE and eligible for requests. Accuracy: ${Math.round(gpsStatus.accuracy ?? partner?.lastLocationAccuracy ?? 0)}m (limit ≤ ${runtimeConfig.gpsAccuracyThresholdMeters}m).`
+                    : 'You are OFFLINE and will not receive new requests.'}
                 </span>
-                <div className="opacity-75 text-[10px]">
-                  Live Coordinates:{' '}
-                  {Number.isFinite(gpsStatus.lat ?? partner?.currentLocation?.coordinates?.[1])
-                    ? `${Number(gpsStatus.lat ?? partner.currentLocation.coordinates[1]).toFixed(5)}, ${Number(gpsStatus.lng ?? partner.currentLocation.coordinates[0]).toFixed(5)} · Accuracy: ${Math.round(gpsStatus.accuracy ?? partner?.lastLocationAccuracy ?? 0)}m`
-                    : 'Waiting for browser GPS fix'}
+                <div className="opacity-75 text-[10px] flex flex-wrap gap-3">
+                  <span>
+                    Coordinates:{' '}
+                    {Number.isFinite(gpsStatus.lat ?? partner?.currentLocation?.coordinates?.[1])
+                      ? `${Number(gpsStatus.lat ?? partner.currentLocation.coordinates[1]).toFixed(5)}, ${Number(gpsStatus.lng ?? partner.currentLocation.coordinates[0]).toFixed(5)}`
+                      : 'Not captured yet'}
+                  </span>
+                  <span>Accuracy: {Number.isFinite(gpsStatus.accuracy ?? partner?.lastLocationAccuracy) ? `${Math.round(gpsStatus.accuracy ?? partner.lastLocationAccuracy)}m` : 'N/A'}</span>
+                  <span>Permission: {gpsStatus.state === 'DENIED' ? 'Denied' : partner?.gpsPermissionGranted ? 'Granted' : 'Not requested'}</span>
+                  <span>Last Updated: {gpsStatus.lastSyncedAt || (partner?.locationUpdatedAt ? new Date(partner.locationUpdatedAt).toLocaleTimeString() : 'Never')}</span>
                 </div>
               </div>
               <button
@@ -1126,6 +1211,29 @@ function DeliveryPartnerApp() {
                 <RefreshCw className="w-3 h-3" /> Sync GPS
               </button>
             </div>
+          </div>
+
+          <div className="themed-card rounded-[24px] p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="font-bold flex items-center gap-1.5">
+                <MapPin className="w-4 h-4 text-orange-600" /> Live Partner Location &amp; Dispatch Radius Telemetry
+              </div>
+              <span className="text-[11px] opacity-70">
+                {partner?.isOnline ? 'Live watchPosition active while ONLINE' : 'Tracking paused while OFFLINE (Sync GPS updates once)'}
+              </span>
+            </div>
+            <Suspense fallback={<SkeletonBox className="h-56 w-full rounded-2xl" />}>
+              <LiveRiderMap
+                riderCoords={
+                  Number.isFinite(gpsStatus.lat) && Number.isFinite(gpsStatus.lng)
+                    ? [gpsStatus.lng, gpsStatus.lat]
+                    : partner?.currentLocation?.coordinates
+                }
+                accuracyMeters={gpsStatus.accuracy ?? partner?.lastLocationAccuracy}
+                isOnline={Boolean(partner?.isOnline)}
+                activeOrder={activeOrders[0]}
+              />
+            </Suspense>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-5 gap-3">

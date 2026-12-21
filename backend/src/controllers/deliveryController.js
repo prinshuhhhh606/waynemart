@@ -104,11 +104,6 @@ async function getDeliveryHistory(req, res, next) {
 
 async function registerDeliveryPartner(req, res, next) {
   try {
-    const existing = await DeliveryPartner.findOne({ user: req.user._id });
-    if (existing) {
-      return sendError(res, { status: 409, message: 'Delivery profile already exists', code: 'PARTNER_EXISTS' });
-    }
-
     const {
       fullName,
       phone,
@@ -122,35 +117,181 @@ async function registerDeliveryPartner(req, res, next) {
       bankDetails = {},
       lat,
       lng,
-    } = req.body;
-    const initialCoords = parseOptionalCoordinates(lat, lng);
+      accuracy,
+    } = req.body || {};
 
-    const acct = bankDetails.accountNumber || '';
+    const cleanEmail = String(email || req.user.email || '').trim().toLowerCase();
+    const cleanPhone = String(phone || req.user.phone || '').trim();
+    const cleanVehicle = vehicleNumber ? String(vehicleNumber).trim().toUpperCase() : '';
+    const cleanLicence = String(drivingLicenceNumber || '').trim();
+    const cleanGovtNum = String(governmentIdNumber || '').trim();
+    const initialCoords = parseOptionalCoordinates(lat, lng);
+    const parsedAccuracy = accuracy !== undefined && accuracy !== null && accuracy !== '' ? Number(accuracy) : null;
+
+    const existing = await DeliveryPartner.findOne({ user: req.user._id });
+
+    // Check uniqueness conflicts against OTHER partners before creating or completing profile
+    const conflictOr = [];
+    if (cleanEmail) conflictOr.push({ email: cleanEmail });
+    if (cleanPhone) conflictOr.push({ phone: cleanPhone });
+    if (cleanVehicle) conflictOr.push({ vehicleNumber: cleanVehicle });
+    if (cleanLicence) conflictOr.push({ 'documents.drivingLicenceNumber': cleanLicence });
+    if (conflictOr.length) {
+      const conflictPartner = await DeliveryPartner.findOne({
+        ...(existing ? { _id: { $ne: existing._id } } : { user: { $ne: req.user._id } }),
+        $or: conflictOr,
+      }).lean();
+      if (conflictPartner) {
+        if (cleanVehicle && conflictPartner.vehicleNumber === cleanVehicle) {
+          return sendError(res, {
+            status: 409,
+            message: 'This vehicle number is already registered with another delivery partner.',
+            code: 'VEHICLE_NUMBER_EXISTS',
+          });
+        }
+        if (cleanLicence && conflictPartner.documents?.drivingLicenceNumber === cleanLicence) {
+          return sendError(res, {
+            status: 409,
+            message: 'This driving licence number is already registered with another delivery partner.',
+            code: 'LICENCE_EXISTS',
+          });
+        }
+        if (cleanPhone && conflictPartner.phone === cleanPhone) {
+          return sendError(res, {
+            status: 409,
+            message: 'This mobile number is already registered with another delivery partner.',
+            code: 'PHONE_EXISTS',
+          });
+        }
+        return sendError(res, {
+          status: 409,
+          message: 'This email is already registered with another delivery partner.',
+          code: 'EMAIL_EXISTS',
+        });
+      }
+    }
+
+    if (cleanVehicle) {
+      const fleetTaken = await FleetVehicle.findOne({ vehicleNumber: cleanVehicle }).lean();
+      if (fleetTaken?.assignedPartner && (!existing || String(fleetTaken.assignedPartner) !== String(existing._id))) {
+        return sendError(res, {
+          status: 409,
+          message: 'This vehicle number is already assigned to another fleet partner.',
+          code: 'VEHICLE_NUMBER_EXISTS',
+        });
+      }
+    }
+
+    if (existing) {
+      // Complete only missing/incomplete fields without duplicating the profile
+      const updatedFields = [];
+      if (!existing.fullName && (fullName || req.user.name)) {
+        existing.fullName = String(fullName || req.user.name).trim();
+        updatedFields.push('fullName');
+      }
+      if (!existing.phone && cleanPhone) {
+        existing.phone = cleanPhone;
+        updatedFields.push('phone');
+      }
+      if (!existing.vehicleNumber && cleanVehicle) {
+        existing.vehicleNumber = cleanVehicle;
+        updatedFields.push('vehicleNumber');
+      }
+      if (!existing.documents?.drivingLicenceNumber && cleanLicence) {
+        existing.documents.drivingLicenceNumber = cleanLicence;
+        updatedFields.push('drivingLicenceNumber');
+      }
+      if (
+        (!existing.documents?.governmentIdNumberMasked ||
+          ['XXXX0000', 'XXXX1234'].includes(existing.documents.governmentIdNumberMasked)) &&
+        cleanGovtNum
+      ) {
+        existing.documents.governmentIdType = governmentIdType || existing.documents.governmentIdType;
+        existing.documents.governmentIdNumberMasked = `XXXX${cleanGovtNum.slice(-4)}`;
+        updatedFields.push('governmentIdNumberMasked');
+      }
+      const acct = String(bankDetails?.accountNumber || '').trim();
+      if (
+        (!existing.bankDetails?.accountNumberMasked || existing.bankDetails.accountNumberMasked === 'XXXX0000') &&
+        acct.length > 4
+      ) {
+        existing.bankDetails.accountHolder = bankDetails.accountHolder || existing.fullName;
+        existing.bankDetails.accountNumberMasked = `XXXX${acct.slice(-4)}`;
+        if (bankDetails.ifscCode) existing.bankDetails.ifscCode = bankDetails.ifscCode;
+        if (bankDetails.upiId) existing.bankDetails.upiId = bankDetails.upiId;
+        updatedFields.push('bankDetails');
+      }
+      if (!hasValidGeoPoint(existing.currentLocation) && initialCoords) {
+        existing.currentLocation = { type: 'Point', coordinates: initialCoords };
+        existing.locationUpdatedAt = new Date();
+        existing.gpsPermissionGranted = true;
+        if (Number.isFinite(parsedAccuracy) && parsedAccuracy >= 0) existing.lastLocationAccuracy = parsedAccuracy;
+        updatedFields.push('currentLocation');
+      }
+      if (updatedFields.length) await existing.save();
+
+      if (existing.vehicleNumber) {
+        await FleetVehicle.findOneAndUpdate(
+          { vehicleNumber: existing.vehicleNumber },
+          {
+            $setOnInsert: {
+              vehicleNumber: existing.vehicleNumber,
+              vehicleType: existing.vehicleType,
+              assignedPartner: existing._id,
+              ownershipType: 'PARTNER_OWNED',
+            },
+          },
+          { upsert: true }
+        );
+      }
+
+      if (req.user.role === 'CUSTOMER') {
+        await User.findByIdAndUpdate(req.user._id, { role: 'DELIVERY_PARTNER' });
+      }
+
+      return sendSuccess(res, {
+        status: 200,
+        message: updatedFields.length
+          ? 'Incomplete delivery partner details updated. Redirecting to dashboard.'
+          : 'Existing delivery partner profile loaded. Redirecting to dashboard.',
+        data: {
+          ...existing.toObject(),
+          partner: existing.toObject(),
+          alreadyRegistered: true,
+          updatedFields,
+        },
+      });
+    }
+
+    const acct = String(bankDetails?.accountNumber || '').trim();
+    const resolvedVehicleNumber =
+      cleanVehicle || `KA01SW${Math.floor(1000 + Math.random() * 9000)}`;
     const partner = await DeliveryPartner.create({
       user: req.user._id,
-      fullName: fullName || req.user.name,
-      phone: phone || req.user.phone || '9999999999',
-      email: email || req.user.email,
+      fullName: String(fullName || req.user.name || '').trim(),
+      phone: cleanPhone || '9999999999',
+      email: cleanEmail,
       profilePhoto,
       documents: {
         governmentIdType,
-        governmentIdNumberMasked: governmentIdNumber ? `XXXX${governmentIdNumber.slice(-4)}` : 'XXXX1234',
-        drivingLicenceNumber,
+        governmentIdNumberMasked: cleanGovtNum ? `XXXX${cleanGovtNum.slice(-4)}` : 'XXXX1234',
+        drivingLicenceNumber: cleanLicence,
         verified: false,
       },
       vehicleType,
-      vehicleNumber: vehicleNumber || `KA01SW${Math.floor(1000 + Math.random() * 9000)}`,
+      vehicleNumber: resolvedVehicleNumber,
       bankDetails: {
-        accountHolder: bankDetails.accountHolder || req.user.name,
+        accountHolder: bankDetails?.accountHolder || req.user.name,
         accountNumberMasked: acct.length > 4 ? `XXXX${acct.slice(-4)}` : 'XXXX0000',
-        ifscCode: bankDetails.ifscCode || '',
-        upiId: bankDetails.upiId || '',
+        ifscCode: bankDetails?.ifscCode || '',
+        upiId: bankDetails?.upiId || '',
       },
       ...(initialCoords
         ? {
             currentLocation: { type: 'Point', coordinates: initialCoords },
             locationUpdatedAt: new Date(),
             gpsPermissionGranted: true,
+            ...(Number.isFinite(parsedAccuracy) && parsedAccuracy >= 0 ? { lastLocationAccuracy: parsedAccuracy } : {}),
           }
         : {}),
       status: 'PENDING_VERIFICATION',
@@ -193,7 +334,52 @@ async function registerDeliveryPartner(req, res, next) {
 
 async function getDeliveryDashboard(req, res, next) {
   try {
-    const partner = req.deliveryPartner;
+    const partner = req.deliveryPartner || (await DeliveryPartner.findOne({ user: req.user._id }));
+    if (!partner) {
+      return sendSuccess(res, {
+        message: 'Complete your delivery partner onboarding details to activate your profile.',
+        data: {
+          needsOnboarding: true,
+          partner: null,
+          runtime: {
+            deliveryTestMode: env.deliveryTestMode,
+            kycVerified: false,
+            kycTestModeBypass: false,
+            gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
+            gpsGracePeriodMs: env.deliveryGpsGracePeriodMs,
+            nodeEnv: env.nodeEnv,
+          },
+          kpis: {
+            isOnline: false,
+            status: 'NOT_REGISTERED',
+            totalDeliveries: 0,
+            availableRequests: 0,
+            pendingRequests: 0,
+            activeDeliveries: 0,
+            todayDeliveries: 0,
+            cancelledDeliveries: 0,
+            averageDeliveryMinutes: 0,
+            customerRating: 0,
+            customerRatingCount: 0,
+            completedDeliveries: 0,
+            todayEarnings: 0,
+            weeklyEarnings: 0,
+            weeklyDeliveries: 0,
+            totalEarnings: 0,
+            walletBalance: 0,
+            codCollectedPending: 0,
+            gpsVerified: false,
+            kycVerified: false,
+            kycStatus: 'NOT_SUBMITTED',
+          },
+          availableRequests: [],
+          activeDeliveries: [],
+          deliveryHistory: [],
+          settlements: [],
+        },
+      });
+    }
+
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
     const weekStart = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
@@ -251,22 +437,36 @@ async function getDeliveryDashboard(req, res, next) {
     ]);
     const todayTotals = todaySummary[0] || { count: 0, earnings: 0 };
     const weekTotals = weekSummary[0] || { count: 0, earnings: 0 };
+    const kycVerified = hasVerifiedDeliveryKyc(partner);
+    const gpsVerified = Boolean(
+      partner.gpsPermissionGranted &&
+        hasValidGeoPoint(partner.currentLocation) &&
+        Number.isFinite(Number(partner.lastLocationAccuracy)) &&
+        Number(partner.lastLocationAccuracy) <= env.deliveryGpsAccuracyThresholdMeters
+    );
 
     return sendSuccess(res, {
       data: {
+        needsOnboarding: false,
         partner,
         runtime: {
           deliveryTestMode: env.deliveryTestMode,
-          kycVerified: hasVerifiedDeliveryKyc(partner),
-          kycTestModeBypass: Boolean(env.deliveryTestMode && partner.status === 'ACTIVE' && !hasVerifiedDeliveryKyc(partner)),
+          kycVerified,
+          kycTestModeBypass: Boolean(env.deliveryTestMode && partner.status === 'ACTIVE' && !kycVerified),
           gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
           gpsGracePeriodMs: env.deliveryGpsGracePeriodMs,
           nodeEnv: env.nodeEnv,
         },
         kpis: {
           isOnline: partner.isOnline,
+          accountStatus: partner.status,
+          kycVerified,
+          kycStatus: partner.documents?.verificationStatus || 'NOT_SUBMITTED',
+          gpsVerified,
           availableRequests: offeredAssignments.length,
+          pendingRequests: offeredAssignments.length,
           activeDeliveries: activeOrders.length,
+          totalDeliveries: (partner.metrics?.completedDeliveries || 0) + activeOrders.length,
           todayDeliveries: todayTotals.count,
           cancelledDeliveries: partner.metrics.cancelledCount || 0,
           averageDeliveryMinutes: partner.metrics.avgDeliveryMinutes || 0,
@@ -291,6 +491,58 @@ async function getDeliveryDashboard(req, res, next) {
   }
 }
 
+async function getDeliveryStatus(req, res, next) {
+  try {
+    const partner = req.deliveryPartner || (await DeliveryPartner.findOne({ user: req.user._id }).lean());
+    if (!partner) {
+      return sendSuccess(res, {
+        data: {
+          isRegistered: false,
+          needsOnboarding: true,
+          status: 'NOT_REGISTERED',
+          isOnline: false,
+          kycVerified: false,
+          deliveryTestMode: env.deliveryTestMode,
+          gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
+          gpsPermissionGranted: false,
+          currentLocation: null,
+          locationUpdatedAt: null,
+          lastLocationAccuracy: null,
+          activeDeliveriesCount: 0,
+        },
+      });
+    }
+    const kycVerified = hasVerifiedDeliveryKyc(partner);
+    return sendSuccess(res, {
+      data: {
+        isRegistered: true,
+        needsOnboarding: false,
+        partnerId: partner._id,
+        status: partner.status,
+        isOnline: partner.isOnline,
+        kycVerified,
+        kycStatus: partner.documents?.verificationStatus || 'NOT_SUBMITTED',
+        kycTestModeBypass: Boolean(env.deliveryTestMode && partner.status === 'ACTIVE' && !kycVerified),
+        deliveryTestMode: env.deliveryTestMode,
+        gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
+        gpsPermissionGranted: Boolean(partner.gpsPermissionGranted),
+        currentLocation: partner.currentLocation || null,
+        locationUpdatedAt: partner.locationUpdatedAt || null,
+        lastLocationAccuracy: partner.lastLocationAccuracy ?? null,
+        activeDeliveriesCount: partner.activeOrderCount || (partner.activeOrderIds?.length || 0),
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function updateDeliveryLocation(req, res, next) {
+  // Never switch availability automatically when only posting GPS coordinates
+  req.body = { ...(req.body || {}), isOnline: undefined };
+  return toggleOnlineAndHeartbeat(req, res, next);
+}
+
 async function toggleOnlineAndHeartbeat(req, res, next) {
   try {
     const partner = req.deliveryPartner;
@@ -301,6 +553,19 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
       partner.gpsPermissionGranted = false;
       partner.isOnline = false;
       await partner.save();
+      if (ioInstance) {
+        const denyPayload = {
+          partnerId: partner._id,
+          fullName: partner.fullName,
+          status: partner.status,
+          isOnline: false,
+          coordinates: partner.currentLocation?.coordinates,
+          lastLocationAccuracy: partner.lastLocationAccuracy,
+          updatedAt: partner.locationUpdatedAt,
+        };
+        ioInstance.to('admin:ops').emit('fleet:location_update', denyPayload);
+        ioInstance.to('admin:ops').emit('delivery:availability_changed', denyPayload);
+      }
       console.warn('[Delivery GPS]', JSON.stringify({
         partnerId: String(partner._id),
         latitude: partner.currentLocation?.coordinates?.[1] ?? null,
@@ -417,7 +682,7 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
     }
 
     if (ioInstance) {
-      ioInstance.to('admin:ops').emit('fleet:location_update', {
+      const broadcastPayload = {
         partnerId: partner._id,
         fullName: partner.fullName,
         status: partner.status,
@@ -427,7 +692,12 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
         lastLocationAccuracy: partner.lastLocationAccuracy,
         coordinates: partner.currentLocation?.coordinates,
         updatedAt: partner.locationUpdatedAt,
-      });
+      };
+      ioInstance.to('admin:ops').emit('fleet:location_update', broadcastPayload);
+      if (isOnline !== undefined || gpsPermissionGranted === false) {
+        ioInstance.to('admin:ops').emit('delivery:availability_changed', broadcastPayload);
+        ioInstance.to(`delivery:${partner._id}`).emit('delivery:availability_changed', broadcastPayload);
+      }
     }
 
     return sendSuccess(res, {
@@ -888,8 +1158,10 @@ module.exports = {
   submitDeliveryDocuments,
   getDeliveryDocument,
   getDeliveryDashboard,
+  getDeliveryStatus,
   getDeliveryHistory,
   toggleOnlineAndHeartbeat,
+  updateDeliveryLocation,
   ackAssignmentReceipt,
   respondAssignment,
   markArrivedAtStore,

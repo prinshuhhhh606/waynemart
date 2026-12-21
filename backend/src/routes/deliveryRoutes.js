@@ -16,9 +16,14 @@ router.post('/documents', authorizeRole('DELIVERY_PARTNER'), validateDeliveryPar
   { name: 'vehicleInsurance', maxCount: 1 },
 ]), deliveryController.submitDeliveryDocuments);
 router.get('/documents/:documentType', authorizeRole('DELIVERY_PARTNER'), validateDeliveryPartner(), deliveryController.getDeliveryDocument);
-router.get('/dashboard', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), validateDeliveryPartner(), deliveryController.getDeliveryDashboard);
+router.get('/dashboard', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), deliveryController.getDeliveryDashboard);
+router.get('/status', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), deliveryController.getDeliveryStatus);
 router.get('/history', authorizeRole('DELIVERY_PARTNER'), validateDeliveryPartner(), deliveryController.getDeliveryHistory);
 router.post('/heartbeat', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), validateDeliveryPartner(), deliveryController.toggleOnlineAndHeartbeat);
+router.post('/availability', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), validateDeliveryPartner(), deliveryController.toggleOnlineAndHeartbeat);
+router.patch('/availability', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), validateDeliveryPartner(), deliveryController.toggleOnlineAndHeartbeat);
+router.post('/location', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), validateDeliveryPartner(), deliveryController.updateDeliveryLocation);
+router.patch('/location', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), validateDeliveryPartner(), deliveryController.updateDeliveryLocation);
 router.post('/assignments/:assignmentId/ack', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), validateDeliveryPartner(), deliveryController.ackAssignmentReceipt);
 router.post('/assignments/:assignmentId/respond', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), validateDeliveryPartner({ requireActive: true }), deliveryController.respondAssignment);
 router.post('/orders/:orderId/arrived', authorizeRole('DELIVERY_PARTNER'), validateDeliveryPartner({ requireActive: true }), deliveryController.markArrivedAtStore);
