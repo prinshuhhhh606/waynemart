@@ -500,8 +500,13 @@ function SellerConsole() {
 
   const handleOrderStatus = async (orderId, status, rejectionReason = '') => {
     try {
-      await api.patch(`/seller/stores/orders/${orderId}/status?storeId=${activeStoreId}`, { status, rejectionReason });
-      notify(status === 'READY_FOR_PICKUP' ? 'Marked READY_FOR_PICKUP — 10 KM Auto-Dispatch triggered!' : `Order updated to ${status}`);
+      const response = await api.patch(`/seller/stores/orders/${orderId}/status?storeId=${activeStoreId}`, { status, rejectionReason });
+      const dispatchStatus = response.data?.data?.dispatch?.status;
+      notify(status === 'READY_FOR_PICKUP'
+        ? dispatchStatus === 'OFFERED'
+          ? 'Order is READY_FOR_PICKUP. A delivery request was sent to an eligible rider within 10 km.'
+          : 'Order is READY_FOR_PICKUP, but no eligible rider is online within 10 km. It is queued for retry.'
+        : `Order updated to ${status}`);
       setRejectModalOrder(null);
       await loadSellerData();
     } catch (err) {

@@ -295,7 +295,12 @@ function DeliveryPartnerApp() {
     }
 
     try {
-      await api.post('/delivery/heartbeat', payload);
+      const response = await api.post('/delivery/heartbeat', payload);
+      if (isOnlineFlag && response.data?.data?.isOnline === false) {
+        setGpsStatus({ state: 'ERROR', error: response.data.message || 'GPS accuracy is too low to receive delivery requests.' });
+        await loadDashboard();
+        return;
+      }
       setGpsStatus({
         state: 'ACTIVE',
         lat: coordsData.lat,
@@ -303,11 +308,11 @@ function DeliveryPartnerApp() {
         accuracy: coordsData.accuracy,
         lastSyncedAt: new Date().toLocaleTimeString(),
       });
-    } catch {
+    } catch (err) {
       setGpsStatus((prev) => ({
         ...prev,
         state: 'ERROR',
-        error: 'GPS sync failed. Check your connection and retry.',
+        error: err?.response?.data?.message || 'GPS sync failed. Check your connection and retry.',
       }));
     } finally {
       gpsPingInFlightRef.current = false;
@@ -456,7 +461,13 @@ function DeliveryPartnerApp() {
             speedKmh: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : undefined,
           };
           latestCoordsRef.current = payload;
-          await api.post('/delivery/heartbeat', { isOnline: true, ...payload, gpsPermissionGranted: true });
+          const response = await api.post('/delivery/heartbeat', { isOnline: true, ...payload, gpsPermissionGranted: true });
+          if (response.data?.data?.isOnline === false) {
+            setGpsStatus({ state: 'ERROR', error: response.data.message || 'GPS accuracy is too low to receive delivery requests.' });
+            notify(response.data.message || 'Improve GPS accuracy to go online.');
+            await loadDashboard();
+            return;
+          }
           setGpsStatus({
             state: 'ACTIVE',
             lat: payload.lat,

@@ -195,13 +195,14 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
       partner.gpsPermissionGranted = false;
       partner.isOnline = false;
       await partner.save();
-      return sendError(res, {
-        status: 400,
-        message: 'GPS location permission is required to stay online',
-        code: 'GPS_PERMISSION_REQUIRED',
+      return sendSuccess(res, {
+        message: 'GPS permission is blocked; partner set offline.',
+        data: { isOnline: false, gpsPermissionGranted: false },
       });
     }
 
+    let gpsAccuracyDispatchEligible = true;
+    let hasGpsAccuracyReading = false;
     if (lat !== undefined && lng !== undefined) {
       const candidateCoords = [Number(lng), Number(lat)];
       if (!isValidCoordinates(candidateCoords)) {
@@ -212,9 +213,11 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
         });
       }
       const parsedAccuracy = Number(accuracy);
-      if (!Number.isFinite(parsedAccuracy) || parsedAccuracy < 0 || parsedAccuracy > 100) {
-        return sendError(res, { status: 400, message: 'GPS accuracy must be between 0 and 100 meters', code: 'INVALID_GPS_ACCURACY' });
+      if (!Number.isFinite(parsedAccuracy) || parsedAccuracy < 0 || parsedAccuracy > 5000) {
+        return sendError(res, { status: 400, message: 'GPS accuracy reading is invalid', code: 'INVALID_GPS_ACCURACY' });
       }
+      gpsAccuracyDispatchEligible = parsedAccuracy <= 50;
+      hasGpsAccuracyReading = true;
       if (heading !== undefined && (!Number.isFinite(Number(heading)) || Number(heading) < 0 || Number(heading) >= 360)) {
         return sendError(res, { status: 400, message: 'Invalid GPS heading', code: 'INVALID_HEADING' });
       }
@@ -244,7 +247,13 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
           code: 'INVALID_COORDINATES',
         });
       }
-      partner.isOnline = Boolean(isOnline);
+      if (isOnline && !hasGpsAccuracyReading) {
+        gpsAccuracyDispatchEligible = partner.lastLocationAccuracy !== null && partner.lastLocationAccuracy !== undefined &&
+          Number.isFinite(Number(partner.lastLocationAccuracy)) && Number(partner.lastLocationAccuracy) <= 50;
+      }
+      partner.isOnline = Boolean(isOnline) && gpsAccuracyDispatchEligible;
+    } else if (partner.isOnline && !gpsAccuracyDispatchEligible) {
+      partner.isOnline = false;
     }
 
     if (shiftSchedule) {
@@ -280,9 +289,12 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
     }
 
     return sendSuccess(res, {
-      message: 'Partner status & GPS updated',
+      message: !gpsAccuracyDispatchEligible
+        ? 'GPS updated, but accuracy must be 50 m or better to receive delivery offers. Partner set offline.'
+        : 'Partner status & GPS updated',
       data: {
         isOnline: partner.isOnline,
+        gpsDispatchEligible: gpsAccuracyDispatchEligible,
         currentLocation: partner.currentLocation,
         locationUpdatedAt: partner.locationUpdatedAt,
       },
