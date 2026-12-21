@@ -16,6 +16,11 @@ const { emitDomainEvent, recordAudit } = require('../services/auditService');
 const { isValidCoordinates, updateOrderTrackingTelemetry } = require('../services/trackingService');
 const { parseOptionalCoordinates, hasValidGeoPoint } = require('../services/addressValidationService');
 const { haversineDistanceKm } = require('../services/pricingService');
+const {
+  PREFERRED_GPS_ACCURACY_METERS,
+  applyPartnerGpsReading,
+  buildPartnerLocationState,
+} = require('../services/gpsTelemetryHelper');
 
 function sha256(val) {
   return crypto.createHash('sha256').update(String(val)).digest('hex');
@@ -345,6 +350,7 @@ async function getDeliveryDashboard(req, res, next) {
             deliveryTestMode: env.deliveryTestMode,
             kycVerified: false,
             kycTestModeBypass: false,
+            preferredAccuracyMeters: PREFERRED_GPS_ACCURACY_METERS,
             gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
             gpsGracePeriodMs: env.deliveryGpsGracePeriodMs,
             nodeEnv: env.nodeEnv,
@@ -438,9 +444,15 @@ async function getDeliveryDashboard(req, res, next) {
     const todayTotals = todaySummary[0] || { count: 0, earnings: 0 };
     const weekTotals = weekSummary[0] || { count: 0, earnings: 0 };
     const kycVerified = hasVerifiedDeliveryKyc(partner);
+    const locationState = buildPartnerLocationState(
+      partner,
+      env.deliveryGpsGracePeriodMs,
+      env.deliveryGpsAccuracyThresholdMeters
+    );
     const gpsVerified = Boolean(
       partner.gpsPermissionGranted &&
         hasValidGeoPoint(partner.currentLocation) &&
+        !locationState.gpsIsStale &&
         Number.isFinite(Number(partner.lastLocationAccuracy)) &&
         Number(partner.lastLocationAccuracy) <= env.deliveryGpsAccuracyThresholdMeters
     );
@@ -453,10 +465,12 @@ async function getDeliveryDashboard(req, res, next) {
           deliveryTestMode: env.deliveryTestMode,
           kycVerified,
           kycTestModeBypass: Boolean(env.deliveryTestMode && partner.status === 'ACTIVE' && !kycVerified),
+          preferredAccuracyMeters: PREFERRED_GPS_ACCURACY_METERS,
           gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
           gpsGracePeriodMs: env.deliveryGpsGracePeriodMs,
           nodeEnv: env.nodeEnv,
         },
+        locationState,
         kpis: {
           isOnline: partner.isOnline,
           accountStatus: partner.status,
@@ -513,6 +527,11 @@ async function getDeliveryStatus(req, res, next) {
       });
     }
     const kycVerified = hasVerifiedDeliveryKyc(partner);
+    const locationState = buildPartnerLocationState(
+      partner,
+      env.deliveryGpsGracePeriodMs,
+      env.deliveryGpsAccuracyThresholdMeters
+    );
     return sendSuccess(res, {
       data: {
         isRegistered: true,
@@ -524,11 +543,14 @@ async function getDeliveryStatus(req, res, next) {
         kycStatus: partner.documents?.verificationStatus || 'NOT_SUBMITTED',
         kycTestModeBypass: Boolean(env.deliveryTestMode && partner.status === 'ACTIVE' && !kycVerified),
         deliveryTestMode: env.deliveryTestMode,
+        preferredAccuracyMeters: PREFERRED_GPS_ACCURACY_METERS,
         gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
+        gpsGracePeriodMs: env.deliveryGpsGracePeriodMs,
         gpsPermissionGranted: Boolean(partner.gpsPermissionGranted),
         currentLocation: partner.currentLocation || null,
         locationUpdatedAt: partner.locationUpdatedAt || null,
         lastLocationAccuracy: partner.lastLocationAccuracy ?? null,
+        ...locationState,
         activeDeliveriesCount: partner.activeOrderCount || (partner.activeOrderIds?.length || 0),
       },
     });
@@ -546,8 +568,59 @@ async function updateDeliveryLocation(req, res, next) {
 async function toggleOnlineAndHeartbeat(req, res, next) {
   try {
     const partner = req.deliveryPartner;
-    const { isOnline, lat, lng, accuracy, heading, speedKmh, shiftSchedule, gpsPermissionGranted } = req.body;
-    partner.lastHeartbeatAt = new Date();
+    const {
+      isOnline,
+      lat,
+      lng,
+      accuracy,
+      heading,
+      speedKmh,
+      shiftSchedule,
+      gpsPermissionGranted,
+      source,
+      manualFallback,
+    } = req.body || {};
+    const now = new Date();
+    partner.lastHeartbeatAt = now;
+
+    if (manualFallback === true || source === 'MANUAL_FALLBACK') {
+      const manualCoords = parseOptionalCoordinates(lat, lng);
+      if (!manualCoords) {
+        return sendError(res, {
+          status: 400,
+          message: 'Valid manual latitude and longitude are required.',
+          code: 'INVALID_COORDINATES',
+        });
+      }
+      partner.gpsPermissionGranted = false;
+      partner.isOnline = false;
+      partner.locationSource = 'MANUAL_FALLBACK';
+      partner.gpsConfidenceLevel = 'MANUAL';
+      partner.latestGpsReading = {
+        coordinates: manualCoords,
+        accuracy: null,
+        confidence: 'MANUAL',
+        source: 'MANUAL_FALLBACK',
+        capturedAt: now,
+      };
+      await partner.save();
+      const locationState = buildPartnerLocationState(
+        partner,
+        env.deliveryGpsGracePeriodMs,
+        env.deliveryGpsAccuracyThresholdMeters
+      );
+      return sendSuccess(res, {
+        message: 'Manual fallback location saved. Enable browser GPS permission to receive live auto-dispatch requests.',
+        data: {
+          isOnline: false,
+          gpsPermissionGranted: false,
+          gpsDispatchEligible: false,
+          preferredAccuracyMeters: PREFERRED_GPS_ACCURACY_METERS,
+          accuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
+          ...locationState,
+        },
+      });
+    }
 
     if (gpsPermissionGranted === false) {
       partner.gpsPermissionGranted = false;
@@ -575,9 +648,19 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
         isOnline: false,
         transitionReason: 'browser location permission denied; rider set offline',
       }));
+      const locationState = buildPartnerLocationState(
+        partner,
+        env.deliveryGpsGracePeriodMs,
+        env.deliveryGpsAccuracyThresholdMeters
+      );
       return sendSuccess(res, {
-        message: 'GPS permission is blocked; partner set offline.',
-        data: { isOnline: false, gpsPermissionGranted: false },
+        message: 'GPS permission denied; use manual location fallback or allow location access.',
+        data: {
+          isOnline: false,
+          gpsPermissionGranted: false,
+          gpsDispatchEligible: false,
+          ...locationState,
+        },
       });
     }
 
@@ -586,6 +669,8 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
     let gpsAccuracyDispatchEligible = true;
     let hasGpsAccuracyReading = false;
     let reportedAccuracy = null;
+    let readingClassification = null;
+
     if (lat !== undefined && lng !== undefined) {
       const candidateCoords = [Number(lng), Number(lat)];
       if (!isValidCoordinates(candidateCoords)) {
@@ -599,25 +684,26 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
       if (!Number.isFinite(parsedAccuracy) || parsedAccuracy < 0 || parsedAccuracy > maxAcceptableGpsRangeMeters) {
         return sendError(res, { status: 400, message: 'GPS accuracy reading is invalid', code: 'INVALID_GPS_ACCURACY' });
       }
-      reportedAccuracy = parsedAccuracy;
-      gpsAccuracyDispatchEligible = parsedAccuracy <= accuracyThreshold;
-      hasGpsAccuracyReading = true;
       if (heading !== undefined && (!Number.isFinite(Number(heading)) || Number(heading) < 0 || Number(heading) >= 360)) {
         return sendError(res, { status: 400, message: 'Invalid GPS heading', code: 'INVALID_HEADING' });
       }
       if (speedKmh !== undefined && (!Number.isFinite(Number(speedKmh)) || Number(speedKmh) < 0 || Number(speedKmh) > 250)) {
         return sendError(res, { status: 400, message: 'Invalid GPS speed', code: 'INVALID_SPEED' });
       }
-      partner.gpsPermissionGranted = true;
-      // A weak fix is telemetry only. Keep the last good fix so one bad sample
-      // cannot erase a usable location or force an otherwise-online rider offline.
-      if (gpsAccuracyDispatchEligible) {
-        partner.currentLocation = { type: 'Point', coordinates: candidateCoords };
-        partner.locationUpdatedAt = new Date();
-        partner.lastLocationAccuracy = parsedAccuracy;
-      }
-      if (heading !== undefined) partner.heading = Number(heading);
-      if (speedKmh !== undefined) partner.speedKmh = Number(speedKmh);
+
+      reportedAccuracy = parsedAccuracy;
+      hasGpsAccuracyReading = true;
+      readingClassification = applyPartnerGpsReading({
+        partner,
+        coords: candidateCoords,
+        accuracyMeters: parsedAccuracy,
+        source: source || (isOnline !== undefined ? 'AVAILABILITY_TOGGLE' : 'BROWSER_SYNC'),
+        heading,
+        speedKmh,
+        now,
+        acceptedLimitMeters: accuracyThreshold,
+      });
+      gpsAccuracyDispatchEligible = readingClassification.isDispatchEligible;
     }
 
     if (isOnline !== undefined) {
@@ -659,10 +745,16 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
       latitude: lat === undefined ? partner.currentLocation?.coordinates?.[1] : Number(lat),
       longitude: lng === undefined ? partner.currentLocation?.coordinates?.[0] : Number(lng),
       accuracyMeters: reportedAccuracy ?? partner.lastLocationAccuracy,
+      confidence: readingClassification?.confidence || partner.gpsConfidenceLevel,
+      source: readingClassification?.source || partner.locationSource,
       gpsLastUpdatedAt: partner.locationUpdatedAt,
       heartbeatAt: partner.lastHeartbeatAt,
       isOnline: partner.isOnline,
-      transitionReason: gpsPermissionGranted === false ? 'permission denied' : !gpsAccuracyDispatchEligible ? `accuracy exceeds ${accuracyThreshold}m; retained previous good fix` : isOnline === false ? 'partner chose offline' : isOnline === true ? 'fresh verified GPS accepted' : 'heartbeat refresh',
+      transitionReason: !gpsAccuracyDispatchEligible
+        ? `weak GPS (${reportedAccuracy}m > ${accuracyThreshold}m); retained previous verified location`
+        : isOnline === false
+        ? 'partner chose offline'
+        : `${readingClassification?.confidence || 'GOOD'} GPS stored`,
     }));
 
     // Update live route, distances & ETA for every active order assigned to this rider
@@ -690,6 +782,8 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
         kycVerified: hasVerifiedDeliveryKyc(partner),
         kycTestModeBypass: Boolean(env.deliveryTestMode && partner.status === 'ACTIVE' && !hasVerifiedDeliveryKyc(partner)),
         lastLocationAccuracy: partner.lastLocationAccuracy,
+        gpsConfidenceLevel: partner.gpsConfidenceLevel,
+        locationSource: partner.locationSource,
         coordinates: partner.currentLocation?.coordinates,
         updatedAt: partner.locationUpdatedAt,
       };
@@ -700,19 +794,21 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
       }
     }
 
+    const locationState = buildPartnerLocationState(partner, env.deliveryGpsGracePeriodMs, accuracyThreshold);
     return sendSuccess(res, {
-      message: !gpsAccuracyDispatchEligible
-        ? `Improving GPS accuracy: current fix is ${reportedAccuracy} m; need ${accuracyThreshold} m or better. Previous verified location retained.`
-        : 'Partner status & GPS updated',
+      message: readingClassification?.statusMessage || 'Partner status & GPS updated',
       data: {
         isOnline: partner.isOnline,
         gpsDispatchEligible: gpsAccuracyDispatchEligible,
         reportedAccuracyMeters: reportedAccuracy,
+        preferredAccuracyMeters: PREFERRED_GPS_ACCURACY_METERS,
         accuracyThresholdMeters: accuracyThreshold,
         deliveryTestMode: env.deliveryTestMode,
         kycTestModeBypass: Boolean(env.deliveryTestMode && partner.status === 'ACTIVE' && !hasVerifiedDeliveryKyc(partner)),
         currentLocation: partner.currentLocation,
         locationUpdatedAt: partner.locationUpdatedAt,
+        lastLocationAccuracy: partner.lastLocationAccuracy,
+        ...locationState,
       },
     });
   } catch (err) {

@@ -73,7 +73,7 @@ test('nearby rider discovery applies the strict 10 km and live-verified eligibil
   assert.deepEqual(query.activeOrderIds, { $size: 0 });
   assert.equal(query.operatingZones, 'active-zone');
   assert.ok(query.locationUpdatedAt.$gte instanceof Date);
-  assert.deepEqual(query.lastLocationAccuracy, { $lte: 50 });
+  assert.deepEqual(query.lastLocationAccuracy, { $lte: 100 });
   assert.equal(query.currentLocation.$nearSphere.$maxDistance, 10000);
   assert.deepEqual(query.currentLocation.$nearSphere.$geometry.coordinates, storeCoords);
 });

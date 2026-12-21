@@ -9,6 +9,7 @@ const DeliveryAssignment = require('../models/DeliveryAssignment');
 const { ADMIN_ROLES } = require('../middleware/authorizeRole');
 const { isValidCoordinates, updateOrderTrackingTelemetry } = require('../services/trackingService');
 const { buildOfferPayload } = require('../services/dispatchService');
+const { classifyGpsAccuracy, normalizeLocationSource } = require('../services/gpsTelemetryHelper');
 
 function initSocketServer(httpServer) {
   const io = new Server(httpServer, {
@@ -154,7 +155,7 @@ function initSocketServer(httpServer) {
       }
     });
 
-    socket.on('delivery:location_ping', async ({ lat, lng, accuracy, heading, speedKmh }, acknowledge) => {
+    socket.on('delivery:location_ping', async ({ lat, lng, accuracy, heading, speedKmh, source }, acknowledge) => {
       const ack = typeof acknowledge === 'function' ? acknowledge : () => {};
       let partnerExists = Boolean(linkedPartnerId);
       if (!partnerExists && (role === 'DELIVERY_PARTNER' || ADMIN_ROLES.includes(role))) {
@@ -184,22 +185,41 @@ function initSocketServer(httpServer) {
         }
 
         const updatedAt = new Date();
-        const hasDispatchAccuracy = accuracyMeters <= env.deliveryGpsAccuracyThresholdMeters;
+        const normalizedSource = normalizeLocationSource(source, 'SOCKET_PING');
+        const gpsClass = classifyGpsAccuracy(accuracyMeters, env.deliveryGpsAccuracyThresholdMeters);
+        const hasDispatchAccuracy = gpsClass.isDispatchEligible;
+
+        const setFields = {
+          gpsPermissionGranted: true,
+          lastHeartbeatAt: updatedAt,
+          locationSource: normalizedSource,
+          gpsConfidenceLevel: gpsClass.confidence,
+          latestGpsReading: {
+            coordinates: coords,
+            accuracy: accuracyMeters,
+            confidence: gpsClass.confidence,
+            source: normalizedSource,
+            capturedAt: updatedAt,
+          },
+          ...(heading !== undefined && Number.isFinite(Number(heading)) ? { heading: Number(heading) } : {}),
+          ...(speedKmh !== undefined && Number.isFinite(Number(speedKmh)) ? { speedKmh: Number(speedKmh) } : {}),
+        };
+        if (hasDispatchAccuracy) {
+          setFields.currentLocation = { type: 'Point', coordinates: coords };
+          setFields.locationUpdatedAt = updatedAt;
+          setFields.lastLocationAccuracy = accuracyMeters;
+          setFields.lastVerifiedLocation = {
+            coordinates: coords,
+            accuracy: accuracyMeters,
+            confidence: gpsClass.confidence === 'GOOD' ? 'GOOD' : 'MODERATE',
+            source: normalizedSource,
+            verifiedAt: updatedAt,
+          };
+        }
+
         const partner = await DeliveryPartner.findOneAndUpdate(
           { user: socket.user._id, status: 'ACTIVE' },
-          {
-            $set: {
-              gpsPermissionGranted: true,
-              lastHeartbeatAt: updatedAt,
-              ...(hasDispatchAccuracy ? {
-                currentLocation: { type: 'Point', coordinates: coords },
-                locationUpdatedAt: updatedAt,
-                lastLocationAccuracy: accuracyMeters,
-              } : {}),
-              ...(heading !== undefined ? { heading: Number(heading) } : {}),
-              ...(speedKmh !== undefined ? { speedKmh: Number(speedKmh) } : {}),
-            },
-          },
+          { $set: setFields },
           { new: true }
         );
         if (!partner) {
@@ -208,10 +228,17 @@ function initSocketServer(httpServer) {
         }
 
         console.info('[Delivery GPS Socket]', JSON.stringify({
-          partnerId: String(partner._id), latitude: coords[1], longitude: coords[0],
-          accuracyMeters, gpsLastUpdatedAt: partner.locationUpdatedAt,
+          partnerId: String(partner._id),
+          latitude: coords[1],
+          longitude: coords[0],
+          accuracyMeters,
+          confidence: gpsClass.confidence,
+          source: normalizedSource,
+          gpsLastUpdatedAt: partner.locationUpdatedAt,
           isOnline: partner.isOnline,
-          transitionReason: hasDispatchAccuracy ? 'fresh accurate socket GPS stored' : `accuracy exceeds ${env.deliveryGpsAccuracyThresholdMeters}m; previous good fix retained`,
+          transitionReason: hasDispatchAccuracy
+            ? `${gpsClass.confidence} accuracy socket GPS stored`
+            : `weak GPS (${accuracyMeters}m > ${env.deliveryGpsAccuracyThresholdMeters}m); retained previous verified location`,
         }));
         if (hasDispatchAccuracy) {
           io.to('admin:ops').emit('fleet:location_update', {
@@ -220,6 +247,8 @@ function initSocketServer(httpServer) {
             status: partner.status,
             isOnline: partner.isOnline,
             lastLocationAccuracy: partner.lastLocationAccuracy,
+            gpsConfidenceLevel: partner.gpsConfidenceLevel,
+            locationSource: partner.locationSource,
             coordinates: partner.currentLocation?.coordinates,
             updatedAt: partner.locationUpdatedAt,
           });
@@ -228,7 +257,12 @@ function initSocketServer(httpServer) {
           ok: true,
           updatedAt,
           gpsDispatchEligible: hasDispatchAccuracy,
+          gpsConfidenceLevel: gpsClass.confidence,
+          gpsTierLabel: gpsClass.tierLabel,
           accuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
+          preferredAccuracyMeters: 50,
+          latestGpsReading: partner.latestGpsReading,
+          lastVerifiedLocation: partner.lastVerifiedLocation,
           locationUpdatedAt: partner.locationUpdatedAt,
         });
         if (partner.activeOrderIds?.length) {

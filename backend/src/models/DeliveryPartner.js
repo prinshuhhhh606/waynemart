@@ -57,6 +57,30 @@ const deliveryPartnerSchema = new mongoose.Schema(
     locationUpdatedAt: { type: Date, default: null },
     lastHeartbeatAt: { type: Date, default: null },
     lastLocationAccuracy: { type: Number, default: null, min: 0 },
+    locationSource: {
+      type: String,
+      enum: ['BROWSER_WATCH', 'BROWSER_SYNC', 'SOCKET_PING', 'AVAILABILITY_TOGGLE', 'REGISTRATION', 'MANUAL_FALLBACK'],
+      default: 'BROWSER_SYNC',
+    },
+    gpsConfidenceLevel: {
+      type: String,
+      enum: ['GOOD', 'MODERATE', 'WEAK', 'MANUAL', 'UNKNOWN'],
+      default: 'UNKNOWN',
+    },
+    latestGpsReading: {
+      coordinates: { type: [Number], default: undefined }, // [lng, lat]
+      accuracy: { type: Number, default: null, min: 0 },
+      confidence: { type: String, enum: ['GOOD', 'MODERATE', 'WEAK', 'MANUAL'], default: undefined },
+      source: { type: String, default: undefined },
+      capturedAt: { type: Date, default: null },
+    },
+    lastVerifiedLocation: {
+      coordinates: { type: [Number], default: undefined }, // [lng, lat]
+      accuracy: { type: Number, default: null, min: 0 },
+      confidence: { type: String, enum: ['GOOD', 'MODERATE'], default: undefined },
+      source: { type: String, default: undefined },
+      verifiedAt: { type: Date, default: null },
+    },
     heading: { type: Number, default: 0 },
     speedKmh: { type: Number, default: 0 },
 

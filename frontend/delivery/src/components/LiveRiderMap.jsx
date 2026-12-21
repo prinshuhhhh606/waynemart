@@ -11,7 +11,15 @@ function createMarkerIcon(emoji, bg) {
   });
 }
 
-export default function LiveRiderMap({ riderCoords, accuracyMeters, isOnline, activeOrder }) {
+export default function LiveRiderMap({
+  riderCoords,
+  accuracyMeters,
+  gpsConfidence,
+  isStaleLocation = false,
+  locationLabel = '',
+  isOnline,
+  activeOrder,
+}) {
   const mapHostRef = useRef(null);
   const mapRef = useRef(null);
   const layerGroupRef = useRef(null);
@@ -41,23 +49,34 @@ export default function LiveRiderMap({ riderCoords, accuracyMeters, isOnline, ac
     const lng = Number(riderCoords[0]);
     boundsPoints.push([lat, lng]);
 
+    const markerColor = isStaleLocation
+      ? '#6b7280'
+      : gpsConfidence === 'WEAK'
+      ? '#dc2626'
+      : gpsConfidence === 'MODERATE'
+      ? '#d97706'
+      : isOnline
+      ? '#15803d'
+      : '#ea580c';
+
     L.marker([lat, lng], {
-      icon: createMarkerIcon('🛵', isOnline ? '#15803d' : '#ea580c'),
+      icon: createMarkerIcon('🛵', markerColor),
     })
       .bindPopup(
-        `<strong>You (${isOnline ? 'ONLINE' : 'OFFLINE'})</strong><br/>${lat.toFixed(5)}, ${lng.toFixed(5)}<br/>Accuracy: ${
+        `<strong>${locationLabel || (isOnline ? 'Live Rider GPS' : 'Rider Position')}</strong><br/>${lat.toFixed(5)}, ${lng.toFixed(5)}<br/>Accuracy: ${
           Number.isFinite(Number(accuracyMeters)) ? `${Math.round(accuracyMeters)}m` : 'N/A'
-        }`
+        }${isStaleLocation ? '<br/><em>Stale / previous verified location</em>' : ''}`
       )
       .addTo(group);
 
     if (Number.isFinite(Number(accuracyMeters)) && Number(accuracyMeters) > 0) {
       L.circle([lat, lng], {
         radius: Math.min(Number(accuracyMeters), 5000),
-        color: isOnline ? '#16a34a' : '#f97316',
-        fillColor: isOnline ? '#22c55e' : '#fb923c',
+        color: markerColor,
+        fillColor: markerColor,
         fillOpacity: 0.14,
         weight: 1.5,
+        dashArray: gpsConfidence === 'WEAK' || isStaleLocation ? '5, 5' : undefined,
       }).addTo(group);
     }
 

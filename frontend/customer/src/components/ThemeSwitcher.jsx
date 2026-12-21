@@ -18,7 +18,9 @@ export function ThemeSwitcher() {
       <button
         type="button"
         onClick={() => setTheme('mocha')}
-        className="relative flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-all duration-200 cursor-pointer whitespace-nowrap"
+        title="Mocha theme"
+        aria-label="Mocha theme"
+        className="relative flex items-center gap-1 px-1.5 sm:px-2.5 py-1 rounded-full text-[11px] font-semibold transition-all duration-200 cursor-pointer whitespace-nowrap"
         style={{
           color: theme === 'mocha' ? '#2B1810' : 'var(--text-on-nav)',
           backgroundColor: theme === 'mocha' ? '#F3EAE0' : 'transparent',
@@ -26,13 +28,15 @@ export function ThemeSwitcher() {
         }}
       >
         <Coffee className="w-3 h-3 relative z-10" />
-        <span className="relative z-10">Mocha</span>
+        <span className="relative z-10 hidden sm:inline">Mocha</span>
       </button>
 
       <button
         type="button"
         onClick={() => setTheme('velvet')}
-        className="relative flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-all duration-200 cursor-pointer whitespace-nowrap"
+        title="Velvet theme"
+        aria-label="Velvet theme"
+        className="relative flex items-center gap-1 px-1.5 sm:px-2.5 py-1 rounded-full text-[11px] font-semibold transition-all duration-200 cursor-pointer whitespace-nowrap"
         style={{
           color: theme === 'velvet' ? '#5A1119' : 'var(--text-on-nav)',
           backgroundColor: theme === 'velvet' ? '#EAE0D0' : 'transparent',
@@ -40,7 +44,7 @@ export function ThemeSwitcher() {
         }}
       >
         <Wine className="w-3 h-3 relative z-10" />
-        <span className="relative z-10">Velvet</span>
+        <span className="relative z-10 hidden sm:inline">Velvet</span>
       </button>
     </div>
   );

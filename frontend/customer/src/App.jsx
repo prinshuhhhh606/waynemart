@@ -15,7 +15,6 @@ import {
   ArrowRight,
   Bike,
   ShieldCheck,
-  Truck,
   ShoppingCart,
   X,
   ChevronDown,
@@ -26,12 +25,35 @@ import {
   Loader2,
   SearchX,
   MapPin,
+  Navigation,
   Apple,
   Milk,
-  Coffee,
+  Wheat,
+  Flame,
+  Popcorn,
+  Cookie,
+  CupSoda,
+  UtensilsCrossed,
   Sparkles,
+  Palette,
+  Baby,
+  SprayCan,
+  CookingPot,
+  Sun,
+  BookOpen,
+  Headphones,
+  HeartPulse,
+  PawPrint,
+  Drumstick,
+  Snowflake,
+  Shirt,
+  Lightbulb,
+  Dumbbell,
+  Gamepad2,
+  Car,
   Home,
   Pill,
+  Coffee,
   MoreHorizontal,
 } from 'lucide-react';
 import { api, resolveMediaUrl } from './lib/api.js';
@@ -91,11 +113,34 @@ const AUTH_ROUTE_CONFIG = {
 const PROTECTED_TABS = ['orders', 'account', 'wishlist'];
 
 const CATEGORY_VISUAL_MAP = {
-  Groceries: { bg: '#FDE7DA', fg: '#EA580C', Icon: ShoppingBasket },
   'Fruits & Vegetables': { bg: '#FADBD8', fg: '#DC2626', Icon: Apple },
+  'Dairy, Bread & Eggs': { bg: '#FDEBD0', fg: '#D97706', Icon: Milk },
+  'Atta, Rice & Dal': { bg: '#FDE7DA', fg: '#EA580C', Icon: Wheat },
+  'Masala & Cooking Essentials': { bg: '#FEE2E2', fg: '#B91C1C', Icon: Flame },
+  'Snacks & Munchies': { bg: '#FEF3C7', fg: '#D97706', Icon: Popcorn },
+  'Biscuits, Chocolates & Sweets': { bg: '#FCE7F3', fg: '#BE185D', Icon: Cookie },
+  'Cold Drinks & Beverages': { bg: '#E0F2FE', fg: '#0284C7', Icon: CupSoda },
+  'Breakfast & Instant Food': { bg: '#FFEDD5', fg: '#C2410C', Icon: UtensilsCrossed },
+  'Personal Care': { bg: '#E8DAEF', fg: '#7C3AED', Icon: Sparkles },
+  'Beauty & Cosmetics': { bg: '#FDE8EF', fg: '#DB2777', Icon: Palette },
+  'Baby Care & Kids': { bg: '#DBEAFE', fg: '#2563EB', Icon: Baby },
+  'Cleaning & Household': { bg: '#D6EAF8', fg: '#1D4ED8', Icon: SprayCan },
+  'Home & Kitchen': { bg: '#E2E8F0', fg: '#334155', Icon: CookingPot },
+  'Pooja & Religious': { bg: '#FEF08A', fg: '#B45309', Icon: Sun },
+  'Stationery & Office': { bg: '#E0E7FF', fg: '#4338CA', Icon: BookOpen },
+  'Electronics & Accessories': { bg: '#E5E7EB', fg: '#111827', Icon: Headphones },
+  'Health & Wellness': { bg: '#DCFCE7', fg: '#15803D', Icon: HeartPulse },
+  'Pet Supplies': { bg: '#F3E8FF', fg: '#7E22CE', Icon: PawPrint },
+  'Meat, Fish & Seafood': { bg: '#FFE4E6', fg: '#BE123C', Icon: Drumstick },
+  'Frozen Foods': { bg: '#CFFAFE', fg: '#0E7490', Icon: Snowflake },
+  'Clothing & Fashion': { bg: '#FAE8FF', fg: '#A21CAF', Icon: Shirt },
+  'Home Improvement & Hardware': { bg: '#FEF9C3', fg: '#A16207', Icon: Lightbulb },
+  'Sports & Fitness': { bg: '#D1FAE5', fg: '#047857', Icon: Dumbbell },
+  'Toys & Games': { bg: '#FCE7F3', fg: '#E11D48', Icon: Gamepad2 },
+  'Automobile Essentials': { bg: '#E2E8F0', fg: '#1E293B', Icon: Car },
+  Groceries: { bg: '#FDE7DA', fg: '#EA580C', Icon: ShoppingBasket },
   'Dairy & Bakery': { bg: '#FDEBD0', fg: '#D97706', Icon: Milk },
   'Snacks & Beverages': { bg: '#FAD7DB', fg: '#E11D48', Icon: Coffee },
-  'Personal Care': { bg: '#E8DAEF', fg: '#7C3AED', Icon: Sparkles },
   'Household Essentials': { bg: '#D6EAF8', fg: '#2563EB', Icon: Home },
   Medicines: { bg: '#D4EEF9', fg: '#0284C7', Icon: Pill },
 };
@@ -288,7 +333,7 @@ const ProductCard = memo(function ProductCard({
   );
 });
 
-function CustomerExperience({ onSwitchPortal, portalBar }) {
+function CustomerExperience({ onSwitchPortal }) {
   const { theme } = useTheme();
   const [user, setUser] = useState(null);
   const [checkingSession, setCheckingSession] = useState(() =>
@@ -296,7 +341,6 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   );
   const [tab, setTab] = useState(() => getCustomerTabFromPath(window.location.pathname));
   const [authRoute, setAuthRoute] = useState(() => getAuthConfigFromPath(window.location.pathname));
-  const [scrolled, setScrolled] = useState(false);
   const [signInMenuOpen, setSignInMenuOpen] = useState(false);
   const pendingRedirectRef = useRef(null);
   const isInitialCatalogMount = useRef(true);
@@ -327,6 +371,8 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   const [unreadNotifs, setUnreadNotifs] = useState(0);
   const [notifications, setNotifications] = useState([]);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [addressMenuOpen, setAddressMenuOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
@@ -368,6 +414,8 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
 
   const navigateToAuth = useCallback((path, redirectAction = null) => {
     setMobileMenuOpen(false);
+    setAddressMenuOpen(false);
+    setAccountMenuOpen(false);
     setCategoryMenuOpen(false);
     setNotifOpen(false);
     setSignInMenuOpen(false);
@@ -380,7 +428,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     if (window.location.pathname !== targetUrl) {
       window.history.pushState({}, '', targetUrl);
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo(0, 0);
   }, []);
 
   const openAuthPage = useCallback(
@@ -395,6 +443,8 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     setTab(nextTab);
     setAuthRoute(null);
     setMobileMenuOpen(false);
+    setAddressMenuOpen(false);
+    setAccountMenuOpen(false);
     setCategoryMenuOpen(false);
     setNotifOpen(false);
     setSignInMenuOpen(false);
@@ -409,7 +459,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     if (nextPath && nextTab !== 'notfound' && window.location.pathname !== nextPath) {
       window.history.pushState({}, '', nextPath);
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo(0, 0);
   }, []);
 
   useEffect(() => {
@@ -426,6 +476,8 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   useEffect(() => {
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
+        setAddressMenuOpen(false);
+        setAccountMenuOpen(false);
         setCategoryMenuOpen(false);
         setNotifOpen(false);
         setSignInMenuOpen(false);
@@ -434,6 +486,8 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
       }
     };
     const onDocClick = () => {
+      setAddressMenuOpen(false);
+      setAccountMenuOpen(false);
       setCategoryMenuOpen(false);
       setNotifOpen(false);
       setSignInMenuOpen(false);
@@ -910,8 +964,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   useEffect(() => {
     const onScroll = () => {
       const y = window.scrollY || 0;
-      setScrolled(y > 56);
-      if (y <= 60 || mobileMenuOpen || categoryMenuOpen || notifOpen || mobileFilterOpen) {
+      if (y <= 60 || mobileMenuOpen || addressMenuOpen || accountMenuOpen || categoryMenuOpen || notifOpen || mobileFilterOpen) {
         setNavHidden(false);
       } else if (y > lastScrollYRef.current + 10 && y > 120) {
         setNavHidden(true);
@@ -922,79 +975,183 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     };
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
-  }, [mobileMenuOpen, categoryMenuOpen, notifOpen, mobileFilterOpen]);
+  }, [mobileMenuOpen, addressMenuOpen, accountMenuOpen, categoryMenuOpen, notifOpen, mobileFilterOpen]);
 
-  const featuredStore = useMemo(() => stores[0] || null, [stores]);
-  const isTransparentOverHero = tab === 'shop' && !scrolled;
+  const addressLabelTitle = selectedAddress?.label
+    ? selectedAddress.label === 'HOME'
+      ? 'Home'
+      : selectedAddress.label === 'WORK'
+      ? 'Work'
+      : 'Other'
+    : 'Home';
+
+  const addressDisplayText = selectedAddress
+    ? [selectedAddress.houseNumber, selectedAddress.street || selectedAddress.line1, selectedAddress.area || selectedAddress.line2, selectedAddress.city]
+        .filter(Boolean)
+        .join(', ')
+    : coords.label || 'Select delivery location';
+
+  const handleChooseNavbarAddress = (addr) => {
+    setSelectedAddress(addr);
+    const hasGeo = Array.isArray(addr?.location?.coordinates) && addr.location.coordinates.length === 2;
+    setCoords({
+      lat: hasGeo ? addr.location.coordinates[1] : null,
+      lng: hasGeo ? addr.location.coordinates[0] : null,
+      label: `${addr.line1 || addr.street}, ${addr.city}`,
+    });
+    setAddressMenuOpen(false);
+    showToast(`Delivering to ${addr.label || 'selected'} address`);
+  };
+
+  const renderAddressDropdown = (alignClass = 'left-0') => (
+    <div
+      role="menu"
+      className={`absolute ${alignClass} top-full mt-3 w-72 max-w-[calc(100vw-1rem)] rounded-2xl p-2.5 shadow-2xl border z-50 space-y-1.5`}
+      style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+    >
+      <div className="px-2 pt-1 text-[10px] font-extrabold uppercase tracking-wider opacity-60">
+        Delivery Location
+      </div>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          setAddressMenuOpen(false);
+          detectGpsLocation();
+        }}
+        className="w-full text-left px-3 py-2 rounded-xl hover:bg-black/5 flex items-center gap-2.5 cursor-pointer"
+      >
+        <span className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-white" style={{ backgroundColor: 'var(--bg-accent)' }}>
+          <Navigation className="w-3.5 h-3.5" />
+        </span>
+        <div className="min-w-0">
+          <div className="text-xs font-extrabold leading-tight">Use Current GPS Location</div>
+          <div className="text-[10px] opacity-70 truncate">Detect nearby stores automatically</div>
+        </div>
+      </button>
+
+      {user?.addresses?.length > 0 && (
+        <div className="pt-1.5 border-t space-y-1 max-h-48 overflow-y-auto" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="px-2 text-[10px] font-extrabold uppercase tracking-wider opacity-60">
+            Saved Addresses
+          </div>
+          {user.addresses.map((addr) => {
+            const active = selectedAddress?._id && String(selectedAddress._id) === String(addr._id);
+            const tag = addr.label === 'WORK' ? 'Work' : addr.label === 'OTHER' ? 'Other' : 'Home';
+            return (
+              <button
+                key={addr._id}
+                type="button"
+                role="menuitem"
+                onClick={() => handleChooseNavbarAddress(addr)}
+                className={`w-full text-left px-3 py-2 rounded-xl flex items-start justify-between gap-2 cursor-pointer transition-colors ${
+                  active ? 'bg-black/10' : 'hover:bg-black/5'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold flex items-center gap-1.5">
+                    <span>{tag}</span>
+                    {addr.pincode && <span className="text-[10px] font-semibold opacity-60">{addr.pincode}</span>}
+                  </div>
+                  <div className="text-[11px] opacity-75 line-clamp-2">
+                    {[addr.houseNumber, addr.street || addr.line1, addr.area || addr.line2, addr.city].filter(Boolean).join(', ')}
+                  </div>
+                </div>
+                {active && <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="pt-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setAddressMenuOpen(false);
+            if (user) navigateTab('account');
+            else openAuthPage('login', { type: 'tab', tab: 'account' });
+          }}
+          className="w-full text-left px-3 py-2 rounded-xl hover:bg-black/5 flex items-center gap-2 text-xs font-extrabold cursor-pointer"
+          style={{ color: 'var(--bg-accent)' }}
+        >
+          <MapPin className="w-3.5 h-3.5 shrink-0" />
+          <span>{user ? 'Add or Manage Addresses' : 'Sign in to Manage Saved Addresses'}</span>
+        </button>
+      </div>
+    </div>
+  );
 
   return (
     <div className="min-h-screen">
       <header
-        className={`${tab === 'shop' ? 'fixed top-0 inset-x-0 z-40' : 'sticky top-0 z-40'} transition-transform duration-300 ${
+        className={`sticky top-0 z-40 transition-transform duration-300 ${
           navHidden ? '-translate-y-full pointer-events-none' : 'translate-y-0'
         }`}
       >
-        <div
-          className="transition-colors duration-300"
-          style={{
-            backgroundColor: isTransparentOverHero ? 'rgba(10, 12, 14, 0.36)' : 'var(--bg-noir)',
-            backdropFilter: 'blur(14px)',
-          }}
-        >
-          {portalBar}
-        </div>
-        <div className="px-2.5 sm:px-6 pt-2.5">
+        <div className="px-2 sm:px-6 pt-2.5 pb-2">
           <nav
-            className="max-w-[1440px] mx-auto rounded-full px-3 sm:px-5 py-2 flex items-center justify-between gap-1.5 sm:gap-2 xl:gap-4 shadow-2xl border transition-all duration-400"
+            className="max-w-[1440px] mx-auto rounded-full px-2.5 sm:px-5 py-2 flex items-center justify-between gap-1 sm:gap-2 xl:gap-4 shadow-2xl border"
             style={{
-              backgroundColor: isTransparentOverHero
-                ? theme === 'mocha'
-                  ? 'rgba(28, 18, 13, 0.56)'
-                  : 'rgba(68, 11, 18, 0.62)'
-                : 'var(--bg-nav)',
-              borderColor: isTransparentOverHero ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.1)',
+              backgroundColor: 'var(--bg-nav)',
+              borderColor: 'rgba(255,255,255,0.1)',
               backdropFilter: 'blur(18px)',
               color: 'var(--text-on-nav)',
             }}
           >
-            <div className="flex items-center gap-2 shrink-0 min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
               <button
                 onClick={() => navigateTab('shop')}
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center font-editorial text-base sm:text-lg font-bold border border-white/30 shadow-inner cursor-pointer shrink-0"
+                className="w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center font-editorial text-sm sm:text-lg font-bold border border-white/30 shadow-inner cursor-pointer shrink-0"
                 style={{ background: 'linear-gradient(135deg, #4e2f21 0%, #24140d 100%)', color: '#f3eae0' }}
                 title="WayneMart Home"
               >
                 W
               </button>
               <button onClick={() => navigateTab('shop')} className="text-left whitespace-nowrap cursor-pointer min-w-0">
-                <div className="font-editorial text-base sm:text-xl font-bold tracking-wider leading-none truncate">WAYNEMART</div>
+                <div className="font-editorial text-sm sm:text-xl font-bold tracking-normal sm:tracking-wider leading-none truncate">WAYNEMART</div>
                 <div className="hidden sm:block text-[8px] opacity-75 tracking-[0.16em] uppercase mt-0.5">Quick Commerce Atelier</div>
               </button>
             </div>
 
-            <div className="hidden lg:flex items-center gap-3.5 xl:gap-5 shrink-0 whitespace-nowrap">
-              {[
-                { id: 'shop', title: 'Storefront', sub: `${stores.length} Nearby Hubs` },
-                { id: 'orders', title: 'Track Orders', sub: 'Live Order GPS' },
-                { id: 'account', title: 'Club & Wallet', sub: user ? `₹${user.walletBalance}` : 'Member Hub' },
-              ].map((item) => (
-                <button
-                  key={item.id}
-                  onClick={() => {
-                    if (item.id !== 'shop' && !user) openAuthPage('login', { type: 'tab', tab: item.id });
-                    else navigateTab(item.id);
-                  }}
-                  className={`text-left transition-opacity cursor-pointer ${tab === item.id ? 'opacity-100' : 'opacity-75 hover:opacity-100'}`}
-                >
-                  <div className="text-[11px] xl:text-xs font-bold leading-tight">{item.title}</div>
-                  <div className="text-[9px] xl:text-[10px] opacity-70">{item.sub}</div>
-                </button>
-              ))}
-
-              <div className="relative" onClick={(e) => e.stopPropagation()}>
+            <div className="hidden md:flex items-center gap-4 xl:gap-5 shrink min-w-0">
+              <div className="relative min-w-0" onClick={(e) => e.stopPropagation()}>
                 <button
                   type="button"
-                  onClick={() => setCategoryMenuOpen((v) => !v)}
+                  onClick={() => {
+                    setCategoryMenuOpen(false);
+                    setNotifOpen(false);
+                    setSignInMenuOpen(false);
+                    setAccountMenuOpen(false);
+                    setAddressMenuOpen((v) => !v);
+                  }}
+                  aria-expanded={addressMenuOpen}
+                  aria-haspopup="menu"
+                  className="group flex items-center gap-1.5 sm:gap-2 pb-1 border-b-2 border-white/80 hover:border-amber-300 transition-colors cursor-pointer min-w-0 text-left"
+                  title={`${addressLabelTitle}: ${addressDisplayText}`}
+                >
+                  <span className="text-xs font-extrabold tracking-tight text-white group-hover:text-amber-300 transition-colors shrink-0">
+                    {addressLabelTitle}
+                  </span>
+                  <span className="text-[11px] text-white/75 truncate max-w-[115px] lg:max-w-[170px] xl:max-w-[220px]">
+                    {addressDisplayText}
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                </button>
+                {addressMenuOpen && renderAddressDropdown('left-0')}
+              </div>
+
+              <div className="hidden lg:block relative shrink-0 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddressMenuOpen(false);
+                    setNotifOpen(false);
+                    setSignInMenuOpen(false);
+                    setAccountMenuOpen(false);
+                    setCategoryMenuOpen((v) => !v);
+                  }}
                   className="text-left opacity-80 hover:opacity-100 cursor-pointer flex items-center gap-1"
                 >
                   <div>
@@ -1067,15 +1224,17 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
               </button>
             </form>
 
-            <div className="flex items-center gap-2 xl:gap-2.5 shrink-0 whitespace-nowrap">
-              <button
-                onClick={() => (user ? navigateTab('account') : openAuthPage('login', { type: 'tab', tab: 'account' }))}
-                className="hidden lg:flex flex-col items-center justify-center opacity-90 hover:opacity-100 cursor-pointer px-1"
-                title="Account"
-              >
-                <UserIcon className="w-4 h-4" />
-                <span className="text-[9px] font-semibold mt-0.5">{user ? user.name.split(' ')[0] : 'Account'}</span>
-              </button>
+            <div className="flex items-center gap-1 sm:gap-2 xl:gap-2.5 shrink-0 whitespace-nowrap">
+              {!user && (
+                <button
+                  onClick={() => openAuthPage('login', { type: 'tab', tab: 'account' })}
+                  className="hidden lg:flex flex-col items-center justify-center opacity-90 hover:opacity-100 cursor-pointer px-1"
+                  title="Account"
+                >
+                  <UserIcon className="w-4 h-4" />
+                  <span className="text-[9px] font-semibold mt-0.5">Account</span>
+                </button>
+              )}
 
               <button
                 onClick={() => (user ? navigateTab('wishlist') : openAuthPage('login', { type: 'tab', tab: 'wishlist' }))}
@@ -1107,13 +1266,20 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                 <span className="text-[9px] font-semibold mt-0.5 hidden sm:inline">Cart</span>
               </button>
 
-              <ThemeSwitcher />
+              <div className="hidden min-[360px]:block">
+                <ThemeSwitcher />
+              </div>
 
               {user ? (
                 <div className="flex items-center gap-1.5 relative" onClick={(e) => e.stopPropagation()}>
                   <button
                     type="button"
-                    onClick={() => setNotifOpen((v) => !v)}
+                    onClick={() => {
+                      setAddressMenuOpen(false);
+                      setCategoryMenuOpen(false);
+                      setAccountMenuOpen(false);
+                      setNotifOpen((v) => !v);
+                    }}
                     className="relative w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
                     title="Notifications"
                   >
@@ -1153,21 +1319,99 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                       )}
                     </div>
                   )}
-                  <button
-                    onClick={handleLogout}
-                    className="px-2.5 sm:px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                    title="Logout"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Logout</span>
-                  </button>
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddressMenuOpen(false);
+                        setCategoryMenuOpen(false);
+                        setNotifOpen(false);
+                        setAccountMenuOpen((v) => !v);
+                      }}
+                      aria-expanded={accountMenuOpen}
+                      aria-haspopup="menu"
+                      className="px-2 sm:px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-[11px] font-bold flex items-center gap-1 sm:gap-1.5 cursor-pointer"
+                      title="Customer Account Menu"
+                    >
+                      <UserIcon className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline max-w-[84px] truncate">{user.name?.split(' ')[0] || 'Account'}</span>
+                      <ChevronDown className="w-3 h-3 opacity-80" />
+                    </button>
+
+                    {accountMenuOpen && (
+                      <div
+                        role="menu"
+                        className="absolute right-0 top-full mt-3 w-60 max-w-[calc(100vw-2rem)] rounded-2xl p-2 shadow-2xl border z-50 space-y-1"
+                        style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                      >
+                        <div className="px-3 py-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+                          <div className="text-xs font-extrabold truncate">{user.name}</div>
+                          <div className="text-[10px] opacity-65 truncate">{user.email}</div>
+                        </div>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => navigateTab('account')}
+                          className="w-full text-left px-3 py-2 rounded-xl text-xs font-bold hover:bg-black/5 flex items-center justify-between cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2">
+                            <UserIcon className="w-3.5 h-3.5 opacity-75" /> Club &amp; Wallet
+                          </span>
+                          <span className="text-[10px] font-extrabold opacity-70">₹{user.walletBalance ?? 0}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => navigateTab('orders')}
+                          className="w-full text-left px-3 py-2 rounded-xl text-xs font-bold hover:bg-black/5 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Package className="w-3.5 h-3.5 opacity-75" /> Track Orders
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => navigateTab('wishlist')}
+                          className="w-full text-left px-3 py-2 rounded-xl text-xs font-bold hover:bg-black/5 flex items-center justify-between cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2">
+                            <Heart className="w-3.5 h-3.5 opacity-75" /> Saved Wishlist
+                          </span>
+                          <span className="text-[10px] font-extrabold opacity-70">{user.wishlist?.length || 0}</span>
+                        </button>
+
+                        <div className="pt-1 mt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setAccountMenuOpen(false);
+                              handleLogout();
+                            }}
+                            className="w-full text-left px-3 py-2 rounded-xl text-xs font-extrabold text-rose-600 hover:bg-rose-500/10 flex items-center gap-2 cursor-pointer"
+                          >
+                            <LogOut className="w-3.5 h-3.5" /> Logout
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div className="relative" onClick={(e) => e.stopPropagation()}>
                   <button
                     type="button"
-                    onClick={() => setSignInMenuOpen((v) => !v)}
-                    className="px-4 py-1.5 rounded-full text-xs font-extrabold cursor-pointer bg-white text-[#1b120e] hover:bg-emerald-300 transition-colors inline-flex items-center gap-1"
+                    onClick={() => {
+                      setAddressMenuOpen(false);
+                      setCategoryMenuOpen(false);
+                      setNotifOpen(false);
+                      setAccountMenuOpen(false);
+                      setSignInMenuOpen((v) => !v);
+                    }}
+                    className="px-3 sm:px-4 py-1.5 rounded-full text-[11px] sm:text-xs font-extrabold cursor-pointer bg-white text-[#1b120e] hover:bg-emerald-300 transition-colors inline-flex items-center gap-1"
                     aria-expanded={signInMenuOpen}
                     aria-haspopup="menu"
                   >
@@ -1219,13 +1463,39 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen((v) => !v)}
-                className="lg:hidden w-10 h-10 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
+                className="lg:hidden w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white/15 flex items-center justify-center cursor-pointer shrink-0"
                 aria-label="Open menu"
               >
                 {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
               </button>
             </div>
           </nav>
+
+          <div className="md:hidden mt-1.5 flex justify-center relative" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => {
+                setCategoryMenuOpen(false);
+                setNotifOpen(false);
+                setSignInMenuOpen(false);
+                setAccountMenuOpen(false);
+                setAddressMenuOpen((v) => !v);
+              }}
+              aria-expanded={addressMenuOpen}
+              aria-haspopup="menu"
+              className="group max-w-full px-3.5 py-1.5 rounded-full border border-white/15 shadow-lg inline-flex items-center gap-2 cursor-pointer"
+              style={{ backgroundColor: 'var(--bg-nav)', color: 'var(--text-on-nav)' }}
+            >
+              <span className="text-[11px] font-extrabold border-b-2 border-white/85 pb-0.5 shrink-0">
+                {addressLabelTitle}
+              </span>
+              <span className="text-[11px] text-white/80 truncate max-w-[190px]">
+                {addressDisplayText}
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            </button>
+            {addressMenuOpen && renderAddressDropdown('left-1/2 -translate-x-1/2')}
+          </div>
 
           {mobileMenuOpen && (
             <div
@@ -1251,6 +1521,10 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                   Go
                 </button>
               </form>
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="text-[11px] font-bold opacity-70">Theme</span>
+                <ThemeSwitcher />
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 {['shop', 'orders', 'wishlist', 'account'].map((t) => (
                   <button
@@ -1300,7 +1574,17 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                   </div>
                 </div>
               )}
-              {!user && (
+              {user ? (
+                <div className="pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="w-full py-2.5 min-h-[44px] rounded-full text-xs font-extrabold text-white bg-rose-600 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" /> Logout
+                  </button>
+                </div>
+              ) : (
                 <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
                   <div className="text-[10px] font-bold uppercase opacity-60">Account &amp; Partner Sign In</div>
                   <div className="grid grid-cols-2 gap-1.5">
@@ -1356,28 +1640,11 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
         )}
       </AnimatePresence>
 
-      {tab === 'shop' && (
-        <FullscreenVideoHero
-          coordsLabel={coords.label}
-          onDetectGps={detectGpsLocation}
-          featuredStore={featuredStore}
-          stores={stores}
-          cart={cart}
-          onJumpToCatalog={() => document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' })}
-          onOpenCart={() => setCartOpen(true)}
-          onOpenAuth={(mode) => openAuthPage(mode === 'register' ? 'register' : 'login')}
-        />
-      )}
-
       <div
-        className={
-          tab === 'shop'
-            ? 'relative z-20 -mt-10 rounded-t-[2.75rem] border-t border-white/25 backdrop-blur-md pb-28'
-            : 'relative z-20 pb-28 pt-4'
-        }
+        className="relative z-20 pb-28 pt-2"
         style={{ backgroundColor: 'var(--bg-canvas-glass)' }}
       >
-        <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-8 space-y-8">
+        <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-3 sm:pt-4 space-y-6 sm:space-y-8">
           {tab === 'auth' ? (
             <Suspense fallback={<AccountHubSkeleton />}>
               <RoleAuthPage
@@ -1526,13 +1793,12 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
             </Suspense>
           ) : (
             <>
-              <ShopifyHeroSection
-                stores={stores}
-                searchQuery={searchQuery}
-                onSearchChange={setSearchQuery}
+              <FullscreenVideoHero
+                coordsLabel={coords.label}
+                onDetectGps={detectGpsLocation}
                 onJumpToCatalog={() => document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' })}
-                onSwitchPortal={(target) => onSwitchPortal(target, undefined, showToast)}
               />
+              <ShopifyHeroSection stores={stores} />
 
               <section id="live-catalog" className="scroll-mt-24">
                 <div className="themed-card rounded-[28px] p-4 sm:p-5 space-y-4">
@@ -2091,25 +2357,6 @@ function UnifiedShell() {
       ? 'https://images.unsplash.com/photo-1495474472287-4d71bcdd2085?auto=format&fit=crop&w=1800&q=80'
       : 'https://images.unsplash.com/photo-1511920170033-f8396924c348?auto=format&fit=crop&w=1800&q=80';
 
-  const portalBarNode = (
-    <div className="w-full px-4 sm:px-8 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] sm:text-[11px] border-b border-white/10 text-[#F6EDE2]">
-      <div className="flex items-center gap-4 font-semibold tracking-wide">
-        <span className="inline-flex items-center gap-1.5">
-          <Truck className="w-3.5 h-3.5 text-emerald-400" /> FREE SHIPPING ON ORDERS ABOVE ₹499
-        </span>
-        <span className="hidden md:inline opacity-35">|</span>
-        <span className="hidden md:inline-flex items-center gap-1.5">
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> CASH ON DELIVERY AVAILABLE
-        </span>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="inline-flex items-center gap-1 opacity-90 font-semibold">
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> 100% SECURE PAYMENTS
-        </span>
-      </div>
-    </div>
-  );
-
   return (
     <div className="relative min-h-screen overflow-x-hidden">
       <div
@@ -2132,7 +2379,7 @@ function UnifiedShell() {
           {notice}
         </div>
       )}
-      <CustomerExperience onSwitchPortal={switchPortal} portalBar={portalBarNode} />
+      <CustomerExperience onSwitchPortal={switchPortal} />
     </div>
   );
 }

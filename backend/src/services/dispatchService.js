@@ -15,6 +15,7 @@ const { isValidCoordinates, computeRouteStats, updateOrderTrackingTelemetry } = 
 const { runWithTransaction } = require('../config/db');
 const { zoneContainsCoordinates } = require('./storeZoneService');
 const { findCityLaunch, getStoreDeliveryCoverage } = require('./cityLaunchService');
+const { classifyGpsAccuracy } = require('./gpsTelemetryHelper');
 
 let ioInstance = null;
 let dispatchRecoveryTimer = null;
@@ -98,13 +99,15 @@ function setDispatchSocketIo(io) {
 }
 
 function scoreCandidate({ distanceKm, partner }) {
-  // Composite weighted score: lower distance (50%), lower workload (25%), higher reliability (25%)
+  // Composite weighted score: lower distance (50%), lower workload (25%), higher reliability (25%),
+  // with a subtle preference for GOOD (0-50m) over MODERATE (51-100m) accuracy.
   const distanceScore = Math.max(0, 100 - distanceKm * 10);
   const capacity = Number(partner.maxBatchCapacity) > 0 ? Number(partner.maxBatchCapacity) : 1;
   const freeCapacityRatio = Math.max(0, (capacity - Number(partner.activeOrderCount || 0)) / capacity);
   const workloadScore = Math.max(0, freeCapacityRatio * 100);
   const reliabilityScore = Number(partner.metrics?.reliabilityScore) || 0;
-  return Number((distanceScore * 0.5 + workloadScore * 0.25 + reliabilityScore * 0.25).toFixed(2));
+  const accBonus = Number.isFinite(Number(partner.lastLocationAccuracy)) && Number(partner.lastLocationAccuracy) <= 50 ? 2 : 0;
+  return Number((distanceScore * 0.5 + workloadScore * 0.25 + reliabilityScore * 0.25 + accBonus).toFixed(2));
 }
 
 async function getDispatchSettings(city = '', state = '') {
@@ -263,6 +266,8 @@ async function evaluateAllPartnersForDiagnostic({
       distanceToStoreKm,
       storeToCustomerKm: dropDistKm,
       accuracyMeters: acc,
+      gpsConfidence: acc !== null ? classifyGpsAccuracy(acc, accuracyLimit).confidence : 'UNKNOWN',
+      gpsIsStale: !gpsFresh,
       isOnline: Boolean(p.isOnline),
       partnerStatus: p.status,
       kycVerified,

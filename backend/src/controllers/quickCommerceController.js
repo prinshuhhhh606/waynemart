@@ -12,13 +12,31 @@ const { getCustomerDeliveryCoverage, getStoreDeliveryCoverage } = require('../se
 const { computeRouteStats } = require('../services/trackingService');
 
 const QUICK_CATEGORIES = [
-  { id: 'Groceries', name: 'Groceries', tagline: 'Staples, rice, oils & grains', icon: 'wheat' },
-  { id: 'Fruits & Vegetables', name: 'Fruits & Vegetables', tagline: 'Farm-fresh daily harvest', icon: 'apple' },
-  { id: 'Dairy & Bakery', name: 'Dairy & Bakery', tagline: 'Morning milk, artisan breads & cheese', icon: 'milk' },
-  { id: 'Snacks & Beverages', name: 'Snacks & Beverages', tagline: 'Cold brew, chips & refreshments', icon: 'coffee' },
-  { id: 'Personal Care', name: 'Personal Care', tagline: 'Skin, bath & wellness essentials', icon: 'sparkles' },
-  { id: 'Household Essentials', name: 'Household Essentials', tagline: 'Cleaners, paper & home care', icon: 'home' },
-  { id: 'Medicines', name: 'Medicines', tagline: 'OTC care from licensed pharmacies', icon: 'pill' },
+  { id: 'Fruits & Vegetables', name: 'Fruits & Vegetables', tagline: 'Fresh apples, bananas & daily farm harvest', icon: 'apple' },
+  { id: 'Dairy, Bread & Eggs', name: 'Dairy, Bread & Eggs', tagline: 'Morning milk, brown bread & farm eggs', icon: 'milk' },
+  { id: 'Atta, Rice & Dal', name: 'Atta, Rice & Dal', tagline: 'Whole wheat atta, aged basmati & dals', icon: 'wheat' },
+  { id: 'Masala & Cooking Essentials', name: 'Masala & Cooking Essentials', tagline: 'Spices, haldi, iodised salt & pantry basics', icon: 'flame' },
+  { id: 'Snacks & Munchies', name: 'Snacks & Munchies', tagline: 'Chips, namkeen & crunchy bites', icon: 'popcorn' },
+  { id: 'Biscuits, Chocolates & Sweets', name: 'Biscuits, Chocolates & Sweets', tagline: 'Tea biscuits, chocolates & sweet treats', icon: 'cookie' },
+  { id: 'Cold Drinks & Beverages', name: 'Cold Drinks & Beverages', tagline: 'Chilled colas, fizz & fruit juices', icon: 'cup-soda' },
+  { id: 'Breakfast & Instant Food', name: 'Breakfast & Instant Food', tagline: 'Noodles, corn flakes & rolled oats', icon: 'utensils-crossed' },
+  { id: 'Personal Care', name: 'Personal Care', tagline: 'Soap bars, hair wash & oral care', icon: 'sparkles' },
+  { id: 'Beauty & Cosmetics', name: 'Beauty & Cosmetics', tagline: 'Lipstick, kajal & daily skin care', icon: 'palette' },
+  { id: 'Baby Care & Kids', name: 'Baby Care & Kids', tagline: 'Diapers, baby lotion & gentle wipes', icon: 'baby' },
+  { id: 'Cleaning & Household', name: 'Cleaning & Household', tagline: 'Detergents, toilet & floor disinfectants', icon: 'spray-can' },
+  { id: 'Home & Kitchen', name: 'Home & Kitchen', tagline: 'Bottles, containers & cookware', icon: 'cooking-pot' },
+  { id: 'Pooja & Religious', name: 'Pooja & Religious', tagline: 'Agarbatti, camphor & prayer essentials', icon: 'sun' },
+  { id: 'Stationery & Office', name: 'Stationery & Office', tagline: 'Notebooks, pens & office supplies', icon: 'book-open' },
+  { id: 'Electronics & Accessories', name: 'Electronics & Accessories', tagline: 'Earphones, fast chargers & power banks', icon: 'headphones' },
+  { id: 'Health & Wellness', name: 'Health & Wellness', tagline: 'Thermometers, ORS & first aid kits', icon: 'heart-pulse' },
+  { id: 'Pet Supplies', name: 'Pet Supplies', tagline: 'Dog food, cat meals & pet litter', icon: 'paw-print' },
+  { id: 'Meat, Fish & Seafood', name: 'Meat, Fish & Seafood', tagline: 'Fresh curry-cut chicken, rohu & prawns', icon: 'drumstick' },
+  { id: 'Frozen Foods', name: 'Frozen Foods', tagline: 'Crispy fries, green peas & veg momos', icon: 'snowflake' },
+  { id: 'Clothing & Fashion', name: 'Clothing & Fashion', tagline: 'Cotton tees, leggings & everyday socks', icon: 'shirt' },
+  { id: 'Home Improvement & Hardware', name: 'Home Improvement & Hardware', tagline: 'LED bulbs, tools & extension boards', icon: 'lightbulb' },
+  { id: 'Sports & Fitness', name: 'Sports & Fitness', tagline: 'Yoga mats, resistance bands & jump ropes', icon: 'dumbbell' },
+  { id: 'Toys & Games', name: 'Toys & Games', tagline: 'Building blocks, RC cars & soft plush toys', icon: 'gamepad-2' },
+  { id: 'Automobile Essentials', name: 'Automobile Essentials', tagline: 'Air fresheners, cloths & bike phone mounts', icon: 'car' },
 ];
 
 const LIST_PRODUCT_PROJECTION =
@@ -26,14 +44,14 @@ const LIST_PRODUCT_PROJECTION =
 
 async function getCategories(_req, res) {
   res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
-  const cached = await cacheGet('categories:v1');
+  const cached = await cacheGet('categories:v2');
   if (cached) {
     return sendSuccess(res, { data: cached });
   }
   const cfg = await PlatformConfig.findOne({ key: 'GLOBAL' }).select('featureFlags.medicinesEnabled').lean();
   const medicinesEnabled = cfg?.featureFlags?.medicinesEnabled !== false;
   const list = medicinesEnabled ? QUICK_CATEGORIES : QUICK_CATEGORIES.filter((c) => c.id !== 'Medicines');
-  await cacheSet('categories:v1', list, 60);
+  await cacheSet('categories:v2', list, 60);
   return sendSuccess(res, { data: list });
 }
 
@@ -122,7 +140,7 @@ async function getProducts(req, res, next) {
     } = req.query;
 
     const pageNum = Math.max(1, Number(page) || 1);
-    const limitNum = Math.min(48, Math.max(1, Number(limit) || 24));
+    const limitNum = Math.min(100, Math.max(1, Number(limit) || 24));
     const condition = req.query.condition || 'ALL';
     const cacheKey = `products:${storeId || 'all'}:${category || 'ALL'}:${
       search ? encodeURIComponent(search.trim().toLowerCase()) : ''

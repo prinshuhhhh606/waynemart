@@ -1,7 +1,6 @@
 import React from 'react';
 import { motion } from 'framer-motion';
-import { Leaf, Clock, Heart, PackageCheck, ArrowUpRight, Sparkles, ShieldCheck, Bike, Store, ShoppingBag } from 'lucide-react';
-import { getPortalUrl } from '../lib/portals.js';
+import { Leaf, Clock, Heart, PackageCheck, ArrowUpRight, Sparkles, ShieldCheck } from 'lucide-react';
 
 const STEPS = [
   {
@@ -174,7 +173,7 @@ export function EditorialFooter({ onSwitchPortal, onNavigateAuth, onSelectCatego
             <div className="font-extrabold uppercase tracking-wider text-[11px]" style={{ color: 'var(--bg-accent)' }}>
               Quick Aisles
             </div>
-            {['Groceries', 'Fruits & Vegetables', 'Dairy & Bakery', 'Snacks & Beverages', 'Personal Care', 'Medicines'].map((cat) => (
+            {['Fruits & Vegetables', 'Dairy, Bread & Eggs', 'Atta, Rice & Dal', 'Snacks & Munchies', 'Personal Care', 'Health & Wellness'].map((cat) => (
               <button
                 key={cat}
                 onClick={() => {
@@ -188,27 +187,103 @@ export function EditorialFooter({ onSwitchPortal, onNavigateAuth, onSelectCatego
             ))}
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <div className="font-extrabold uppercase tracking-wider text-[11px]" style={{ color: 'var(--bg-accent)' }}>
-              Quick Links
+              Account &amp; Portals
             </div>
-            {[
-              { label: 'Express Catalog', category: 'ALL' },
-              { label: 'Groceries & Staples', category: 'Groceries' },
-              { label: 'Fresh Fruits & Veg', category: 'Fruits & Vegetables' },
-              { label: 'Bakery & Coffee', category: 'Dairy & Bakery' },
-            ].map((item) => (
-              <button
-                key={item.label}
-                onClick={() => {
-                  onSelectCategory?.(item.category);
-                  onScrollTop?.();
-                }}
-                className="flex items-center gap-1.5 opacity-80 hover:opacity-100 hover:underline cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5" /> {item.label}
-              </button>
-            ))}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold opacity-85">Customer</span>
+                <span className="inline-flex items-center gap-2">
+                  <a
+                    href="/login"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigateAuth?.('/login');
+                    }}
+                    className="font-semibold hover:underline cursor-pointer"
+                  >
+                    Login
+                  </a>
+                  <span className="opacity-35">/</span>
+                  <a
+                    href="/register"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigateAuth?.('/register');
+                    }}
+                    className="font-semibold hover:underline cursor-pointer"
+                  >
+                    Register
+                  </a>
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold opacity-85">Seller</span>
+                <span className="inline-flex items-center gap-2">
+                  <a
+                    href="/seller/login"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigateAuth?.('/seller/login');
+                    }}
+                    className="font-semibold hover:underline cursor-pointer"
+                  >
+                    Login
+                  </a>
+                  <span className="opacity-35">/</span>
+                  <a
+                    href="/seller/register"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigateAuth?.('/seller/register');
+                    }}
+                    className="font-semibold hover:underline cursor-pointer"
+                  >
+                    Register
+                  </a>
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold opacity-85">Delivery</span>
+                <span className="inline-flex items-center gap-2">
+                  <a
+                    href="/delivery/login"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigateAuth?.('/delivery/login');
+                    }}
+                    className="font-semibold hover:underline cursor-pointer"
+                  >
+                    Login
+                  </a>
+                  <span className="opacity-35">/</span>
+                  <a
+                    href="/delivery/register"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigateAuth?.('/delivery/register');
+                    }}
+                    className="font-semibold hover:underline cursor-pointer"
+                  >
+                    Register
+                  </a>
+                </span>
+              </div>
+
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => onNavigateAuth?.('/admin/login')}
+                  className="w-full px-3.5 py-2 rounded-full text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-90 transition-opacity"
+                  style={{ backgroundColor: 'var(--botanical)' }}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" /> Admin Login
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="space-y-2">
@@ -235,179 +310,6 @@ export function EditorialFooter({ onSwitchPortal, onNavigateAuth, onSelectCatego
             >
               Back to Top <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
-          </div>
-        </div>
-
-        <div className="p-5 sm:p-6 border-b space-y-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-card)' }}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="font-extrabold uppercase tracking-wider text-[11px]" style={{ color: 'var(--bg-accent)' }}>
-                Account &amp; Partner Access
-              </div>
-              <p className="text-[11px] opacity-75">
-                Independent role-based sign in and registration portals across WayneMart
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="rounded-2xl p-4 border flex flex-col justify-between gap-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-              <div className="flex items-start gap-2.5">
-                <span className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0" style={{ backgroundColor: 'var(--bg-accent)' }}>
-                  <ShoppingBag className="w-4 h-4" />
-                </span>
-                <div>
-                  <div className="font-extrabold text-xs">Customer Account</div>
-                  <div className="text-[11px] opacity-70">Shop stores, track orders &amp; wallet</div>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <a
-                  href="/login"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigateAuth?.('/login');
-                  }}
-                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold text-white flex items-center justify-center cursor-pointer whitespace-nowrap"
-                  style={{ backgroundColor: 'var(--bg-noir)' }}
-                >
-                  Customer Login
-                </a>
-                <a
-                  href="/register"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigateAuth?.('/register');
-                  }}
-                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold border flex items-center justify-center cursor-pointer whitespace-nowrap"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-card)' }}
-                >
-                  Register
-                </a>
-              </div>
-            </div>
-
-            <div className="rounded-2xl p-4 border flex flex-col justify-between gap-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0" style={{ backgroundColor: 'var(--bg-noir)' }}>
-                    <Store className="w-4 h-4" />
-                  </span>
-                  <div>
-                    <div className="font-extrabold text-xs">Seller Partner</div>
-                    <div className="text-[11px] opacity-70">Store application &amp; catalogue</div>
-                  </div>
-                </div>
-                <a
-                  href={getPortalUrl('seller')}
-                  className="text-[11px] font-bold inline-flex items-center gap-0.5 opacity-75 hover:opacity-100 shrink-0"
-                  title="Open Seller Portal"
-                >
-                  Open <ArrowUpRight className="w-3 h-3" />
-                </a>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <a
-                  href="/seller/login"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigateAuth?.('/seller/login');
-                  }}
-                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold text-white flex items-center justify-center cursor-pointer whitespace-nowrap"
-                  style={{ backgroundColor: 'var(--bg-noir)' }}
-                >
-                  Seller Login
-                </a>
-                <a
-                  href="/seller/register"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigateAuth?.('/seller/register');
-                  }}
-                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold border flex items-center justify-center cursor-pointer whitespace-nowrap"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-card)' }}
-                >
-                  Register
-                </a>
-              </div>
-            </div>
-
-            <div className="rounded-2xl p-4 border flex flex-col justify-between gap-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0" style={{ backgroundColor: 'var(--bg-accent)' }}>
-                    <Bike className="w-4 h-4" />
-                  </span>
-                  <div>
-                    <div className="font-extrabold text-xs">Delivery Partner</div>
-                    <div className="text-[11px] opacity-70">KYC onboarding &amp; 10 KM fleet</div>
-                  </div>
-                </div>
-                <a
-                  href={getPortalUrl('delivery')}
-                  className="text-[11px] font-bold inline-flex items-center gap-0.5 opacity-75 hover:opacity-100 shrink-0"
-                  title="Open Delivery Partner Portal"
-                >
-                  Open <ArrowUpRight className="w-3 h-3" />
-                </a>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <a
-                  href="/delivery/login"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigateAuth?.('/delivery/login');
-                  }}
-                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold text-white flex items-center justify-center cursor-pointer whitespace-nowrap"
-                  style={{ backgroundColor: 'var(--bg-accent)' }}
-                >
-                  Delivery Login
-                </a>
-                <a
-                  href="/delivery/register"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigateAuth?.('/delivery/register');
-                  }}
-                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold border flex items-center justify-center cursor-pointer whitespace-nowrap"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-card)' }}
-                >
-                  Register
-                </a>
-              </div>
-            </div>
-
-            <div className="rounded-2xl p-4 border flex flex-col justify-between gap-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0" style={{ backgroundColor: 'var(--botanical)' }}>
-                    <ShieldCheck className="w-4 h-4" />
-                  </span>
-                  <div>
-                    <div className="font-extrabold text-xs">Admin Access</div>
-                    <div className="text-[11px] opacity-70">Authorized Operations Portal</div>
-                  </div>
-                </div>
-                <a
-                  href={getPortalUrl('admin')}
-                  className="text-[11px] font-bold inline-flex items-center gap-0.5 opacity-75 hover:opacity-100 shrink-0"
-                  title="Open Admin Command Portal"
-                >
-                  Open <ArrowUpRight className="w-3 h-3" />
-                </a>
-              </div>
-              <a
-                href="/admin/login"
-                onClick={(e) => {
-                  e.preventDefault();
-                  onNavigateAuth?.('/admin/login');
-                }}
-                className="w-full min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold text-white flex items-center justify-center cursor-pointer whitespace-nowrap"
-                style={{ backgroundColor: 'var(--botanical)' }}
-              >
-                Admin Login
-              </a>
-            </div>
           </div>
         </div>
 

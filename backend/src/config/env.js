@@ -3,7 +3,8 @@ const dotenv = require('dotenv');
 
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
-const PRODUCTION_GPS_ACCURACY_LIMIT_METERS = 50;
+const PRODUCTION_PREFERRED_GPS_ACCURACY_METERS = 50;
+const PRODUCTION_GPS_ACCURACY_LIMIT_METERS = 100;
 
 function getRuntimeNodeEnv() {
   return process.env.NODE_ENV || 'development';
@@ -16,17 +17,19 @@ function getEffectiveDeliveryTestMode() {
 }
 
 function getEffectiveDeliveryGpsThresholdMeters() {
-  const prodThreshold = Math.min(
-    PRODUCTION_GPS_ACCURACY_LIMIT_METERS,
-    Math.max(1, Number(process.env.DELIVERY_GPS_ACCURACY_THRESHOLD_METERS) || PRODUCTION_GPS_ACCURACY_LIMIT_METERS)
-  );
-  // Production must strictly keep the <= 50m GPS accuracy threshold
-  if (getRuntimeNodeEnv() === 'production') return prodThreshold;
+  const rawProd = Number(process.env.DELIVERY_GPS_ACCURACY_THRESHOLD_METERS);
+  // Production keeps 50m as preferred target and accepts genuine live readings up to 100m
+  // (never allowing legacy =50 env overrides or >100m unverified fixes in production)
+  if (getRuntimeNodeEnv() === 'production') {
+    return Number.isFinite(rawProd) && rawProd >= PRODUCTION_GPS_ACCURACY_LIMIT_METERS
+      ? PRODUCTION_GPS_ACCURACY_LIMIT_METERS
+      : PRODUCTION_GPS_ACCURACY_LIMIT_METERS;
+  }
   const devOverride = Number(
     process.env.DELIVERY_DEV_GPS_ACCURACY_THRESHOLD_METERS || process.env.DELIVERY_GPS_ACCURACY_THRESHOLD_METERS
   );
   if (Number.isFinite(devOverride) && devOverride >= 1) {
-    return Math.min(10000, devOverride);
+    return Math.min(10000, Math.max(PRODUCTION_GPS_ACCURACY_LIMIT_METERS, devOverride));
   }
   return PRODUCTION_GPS_ACCURACY_LIMIT_METERS;
 }

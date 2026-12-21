@@ -1119,7 +1119,33 @@ function AdminCommandCenter() {
                 </select>
                 <select value={productCategoryFilter} onChange={(e) => setProductCategoryFilter(e.target.value)} className="px-3 py-1.5 rounded-full text-xs font-bold border bg-white">
                   <option value="ALL">All Categories</option>
-                  {['Groceries', 'Fruits & Vegetables', 'Dairy & Bakery', 'Snacks & Beverages', 'Personal Care', 'Household Essentials', 'Medicines', 'Mobiles', 'Laptops', 'Electronics', 'Fashion', 'Furniture'].map((c) => (
+                  {[
+                    'Fruits & Vegetables',
+                    'Dairy, Bread & Eggs',
+                    'Atta, Rice & Dal',
+                    'Masala & Cooking Essentials',
+                    'Snacks & Munchies',
+                    'Biscuits, Chocolates & Sweets',
+                    'Cold Drinks & Beverages',
+                    'Breakfast & Instant Food',
+                    'Personal Care',
+                    'Beauty & Cosmetics',
+                    'Baby Care & Kids',
+                    'Cleaning & Household',
+                    'Home & Kitchen',
+                    'Pooja & Religious',
+                    'Stationery & Office',
+                    'Electronics & Accessories',
+                    'Health & Wellness',
+                    'Pet Supplies',
+                    'Meat, Fish & Seafood',
+                    'Frozen Foods',
+                    'Clothing & Fashion',
+                    'Home Improvement & Hardware',
+                    'Sports & Fitness',
+                    'Toys & Games',
+                    'Automobile Essentials',
+                  ].map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
                 </select>
