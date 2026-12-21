@@ -63,7 +63,7 @@ async function findEligibleCandidates({
 }) {
   if (!storeZoneId || !hasValidGeoPoint({ type: 'Point', coordinates: storeCoords })) return [];
   const strictRadiusKm = Number(radiusKm || DEFAULT_DISPATCH_RADIUS_KM);
-  const freshnessCutoff = new Date(Date.now() - 2 * 60 * 1000);
+  const freshnessCutoff = new Date(Date.now() - env.deliveryGpsGracePeriodMs);
 
   const vehicleFilter =
     preferredVehicleType && preferredVehicleType !== 'ANY'
@@ -80,7 +80,7 @@ async function findEligibleCandidates({
     activeOrderIds: { $size: 0 },
     ...(storeZoneId ? { operatingZones: storeZoneId } : {}),
     locationUpdatedAt: { $gte: freshnessCutoff },
-    lastLocationAccuracy: { $lte: 50 },
+    lastLocationAccuracy: { $lte: env.deliveryGpsAccuracyThresholdMeters },
     ...vehicleFilter,
   };
 
@@ -100,7 +100,7 @@ async function findEligibleCandidates({
     .lean();
 
   return partners
-    .filter((partner) => hasValidGeoPoint(partner.currentLocation) && Number(partner.lastLocationAccuracy) <= 50)
+    .filter((partner) => hasValidGeoPoint(partner.currentLocation) && Number(partner.lastLocationAccuracy) <= env.deliveryGpsAccuracyThresholdMeters)
     .map((partner) => {
       const distanceKm = haversineDistanceKm(storeCoords, partner.currentLocation?.coordinates);
       const score = scoreCandidate({ distanceKm, partner });
@@ -488,7 +488,7 @@ async function respondToAssignment({ assignmentId, partnerId, decision, rejectio
         if (!dispatchOrder || !liveStoreCoverage || store?.status !== 'ACTIVE' || !store.addressVerified || !zoneContainsCoordinates(activeZone, store?.location?.coordinates) || !vehicleOk ||
             !zoneContainsCoordinates(activeZone, livePartner?.currentLocation?.coordinates) || livePartner?.status !== 'ACTIVE' || !livePartner.isOnline ||
             livePartner.documents?.verified !== true || livePartner.gpsPermissionGranted !== true ||
-            !gpsFresh || !Number.isFinite(gpsAccuracy) || gpsAccuracy > 50 || distanceKm > maxRadiusKm) {
+            !gpsFresh || !Number.isFinite(gpsAccuracy) || gpsAccuracy > env.deliveryGpsAccuracyThresholdMeters || distanceKm > maxRadiusKm) {
           const err = new Error('Partner no longer meets live city service-zone and delivery-radius eligibility');
           err.status = 409;
           err.code = 'PARTNER_UNAVAILABLE';
@@ -504,8 +504,8 @@ async function respondToAssignment({ assignmentId, partnerId, decision, rejectio
             gpsPermissionGranted: true,
             activeOrderCount: 0,
             activeOrderIds: { $size: 0 },
-            locationUpdatedAt: { $gte: new Date(Date.now() - 2 * 60 * 1000) },
-            lastLocationAccuracy: { $lte: 50 },
+            locationUpdatedAt: { $gte: new Date(Date.now() - env.deliveryGpsGracePeriodMs) },
+            lastLocationAccuracy: { $lte: env.deliveryGpsAccuracyThresholdMeters },
             operatingZones: zoneId,
           },
           {
@@ -731,10 +731,10 @@ async function respondToAssignment({ assignmentId, partnerId, decision, rejectio
 
 async function manualAssignPartner({ orderId, partnerId, adminUserId }) {
   const partner = await DeliveryPartner.findById(partnerId);
-  const freshCutoff = new Date(Date.now() - 2 * 60 * 1000);
+  const freshCutoff = new Date(Date.now() - env.deliveryGpsGracePeriodMs);
   if (!partner || partner.status !== 'ACTIVE' || !partner.isOnline || partner.documents?.verified !== true || partner.gpsPermissionGranted !== true ||
       !hasValidGeoPoint(partner.currentLocation) || !partner.locationUpdatedAt || partner.locationUpdatedAt < freshCutoff ||
-      !Number.isFinite(Number(partner.lastLocationAccuracy)) || Number(partner.lastLocationAccuracy) > 50) {
+      !Number.isFinite(Number(partner.lastLocationAccuracy)) || Number(partner.lastLocationAccuracy) > env.deliveryGpsAccuracyThresholdMeters) {
     const err = new Error('Selected delivery partner must be verified, active, online, and sharing fresh GPS');
     err.status = 400;
     err.code = 'PARTNER_UNAVAILABLE';
@@ -777,7 +777,7 @@ async function manualAssignPartner({ orderId, partnerId, adminUserId }) {
   const reservedPartner = alreadyAssignedToSelectedPartner ? partner : await DeliveryPartner.findOneAndUpdate({
     _id: partnerId, status: 'ACTIVE', isOnline: true, 'documents.verified': true,
     gpsPermissionGranted: true, activeOrderCount: { $lt: 1 }, activeOrderIds: { $size: 0 },
-    locationUpdatedAt: { $gte: freshCutoff }, lastLocationAccuracy: { $lte: 50 }, operatingZones: zoneId,
+    locationUpdatedAt: { $gte: freshCutoff }, lastLocationAccuracy: { $lte: env.deliveryGpsAccuracyThresholdMeters }, operatingZones: zoneId,
   }, {
     $inc: { activeOrderCount: 1 },
     $addToSet: { activeOrderIds: order._id },
@@ -879,6 +879,18 @@ async function recoverDispatchOffers() {
   dispatchRecoveryRunning = true;
   try {
     const now = new Date();
+    const staleCutoff = new Date(now.getTime() - env.deliveryGpsGracePeriodMs);
+    const staleRiders = await DeliveryPartner.updateMany(
+      { isOnline: true, $or: [{ locationUpdatedAt: null }, { locationUpdatedAt: { $lt: staleCutoff } }] },
+      { $set: { isOnline: false } }
+    );
+    if (staleRiders.modifiedCount) {
+      console.warn('[Delivery GPS] Riders set offline after GPS grace period', JSON.stringify({
+        count: staleRiders.modifiedCount,
+        gracePeriodMs: env.deliveryGpsGracePeriodMs,
+        transitionReason: 'GPS fix unavailable or stale beyond configured grace period',
+      }));
+    }
     const assignments = await DeliveryAssignment.find({
       $or: [
         { status: 'OFFERED' },
@@ -906,7 +918,7 @@ async function recoverDispatchOffers() {
         const expired = !assignment.currentOfferExpiresAt || assignment.currentOfferExpiresAt <= now;
         const partner = assignment.currentCandidate;
         const locationIsFresh =
-          partner?.locationUpdatedAt && now.getTime() - new Date(partner.locationUpdatedAt).getTime() <= 120000;
+          partner?.locationUpdatedAt && now.getTime() - new Date(partner.locationUpdatedAt).getTime() <= env.deliveryGpsGracePeriodMs;
         const unavailable =
           !partner ||
           partner.status !== 'ACTIVE' ||

@@ -47,6 +47,8 @@ const env = {
   defaultDeliveryFee: Number(process.env.DEFAULT_DELIVERY_FEE || 29),
   freeDeliveryThreshold: Number(process.env.FREE_DELIVERY_THRESHOLD || 499),
   dispatchAcceptTimeoutSeconds: Number(process.env.DISPATCH_ACCEPT_TIMEOUT_SECONDS || 25),
+  deliveryGpsAccuracyThresholdMeters: Math.max(1, Number(process.env.DELIVERY_GPS_ACCURACY_THRESHOLD_METERS) || 50),
+  deliveryGpsGracePeriodMs: Math.max(30000, Number(process.env.DELIVERY_GPS_GRACE_PERIOD_MS) || 120000),
   dispatchRecoveryIntervalMs: Math.min(
     30000,
     Math.max(1000, Number(process.env.DISPATCH_RECOVERY_INTERVAL_MS) || 5000)

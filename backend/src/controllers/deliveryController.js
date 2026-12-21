@@ -7,6 +7,7 @@ const Settlement = require('../models/Settlement');
 const User = require('../models/User');
 const { sendSuccess, sendError, presentOrderForRole } = require('../views/apiResponseView');
 const { respondToAssignment } = require('../services/dispatchService');
+const env = require('../config/env');
 const { createLedgerEntry } = require('../services/paymentService');
 const { sendNotification } = require('../services/notificationService');
 const { emitDomainEvent, recordAudit } = require('../services/auditService');
@@ -195,14 +196,25 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
       partner.gpsPermissionGranted = false;
       partner.isOnline = false;
       await partner.save();
+      console.warn('[Delivery GPS]', JSON.stringify({
+        partnerId: String(partner._id),
+        latitude: partner.currentLocation?.coordinates?.[1] ?? null,
+        longitude: partner.currentLocation?.coordinates?.[0] ?? null,
+        accuracyMeters: partner.lastLocationAccuracy,
+        gpsLastUpdatedAt: partner.locationUpdatedAt,
+        isOnline: false,
+        transitionReason: 'browser location permission denied; rider set offline',
+      }));
       return sendSuccess(res, {
         message: 'GPS permission is blocked; partner set offline.',
         data: { isOnline: false, gpsPermissionGranted: false },
       });
     }
 
+    const accuracyThreshold = env.deliveryGpsAccuracyThresholdMeters;
     let gpsAccuracyDispatchEligible = true;
     let hasGpsAccuracyReading = false;
+    let reportedAccuracy = null;
     if (lat !== undefined && lng !== undefined) {
       const candidateCoords = [Number(lng), Number(lat)];
       if (!isValidCoordinates(candidateCoords)) {
@@ -212,11 +224,12 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
           code: 'INVALID_COORDINATES',
         });
       }
-      const parsedAccuracy = Number(accuracy);
+      const parsedAccuracy = accuracy === null || accuracy === '' ? NaN : Number(accuracy);
       if (!Number.isFinite(parsedAccuracy) || parsedAccuracy < 0 || parsedAccuracy > 5000) {
         return sendError(res, { status: 400, message: 'GPS accuracy reading is invalid', code: 'INVALID_GPS_ACCURACY' });
       }
-      gpsAccuracyDispatchEligible = parsedAccuracy <= 50;
+      reportedAccuracy = parsedAccuracy;
+      gpsAccuracyDispatchEligible = parsedAccuracy <= accuracyThreshold;
       hasGpsAccuracyReading = true;
       if (heading !== undefined && (!Number.isFinite(Number(heading)) || Number(heading) < 0 || Number(heading) >= 360)) {
         return sendError(res, { status: 400, message: 'Invalid GPS heading', code: 'INVALID_HEADING' });
@@ -224,23 +237,27 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
       if (speedKmh !== undefined && (!Number.isFinite(Number(speedKmh)) || Number(speedKmh) < 0 || Number(speedKmh) > 250)) {
         return sendError(res, { status: 400, message: 'Invalid GPS speed', code: 'INVALID_SPEED' });
       }
-      partner.currentLocation = { type: 'Point', coordinates: candidateCoords };
-      partner.locationUpdatedAt = new Date();
       partner.gpsPermissionGranted = true;
-      if (accuracy !== undefined) partner.lastLocationAccuracy = Number(accuracy);
+      // A weak fix is telemetry only. Keep the last good fix so one bad sample
+      // cannot erase a usable location or force an otherwise-online rider offline.
+      if (gpsAccuracyDispatchEligible) {
+        partner.currentLocation = { type: 'Point', coordinates: candidateCoords };
+        partner.locationUpdatedAt = new Date();
+        partner.lastLocationAccuracy = parsedAccuracy;
+      }
       if (heading !== undefined) partner.heading = Number(heading);
       if (speedKmh !== undefined) partner.speedKmh = Number(speedKmh);
     }
 
     if (isOnline !== undefined) {
-      if (isOnline && partner.status !== 'ACTIVE') {
+      if (isOnline && (partner.status !== 'ACTIVE' || partner.documents?.verified !== true)) {
         return sendError(res, {
           status: 403,
-          message: `Cannot go online while status is ${partner.status}`,
-          code: 'PARTNER_NOT_ACTIVE',
+          message: partner.status !== 'ACTIVE' ? `Cannot go online while status is ${partner.status}` : 'Delivery partner verification is required before going online.',
+          code: partner.status !== 'ACTIVE' ? 'PARTNER_NOT_ACTIVE' : 'PARTNER_NOT_VERIFIED',
         });
       }
-      if (isOnline && !isValidCoordinates(partner.currentLocation?.coordinates)) {
+      if (isOnline && gpsAccuracyDispatchEligible && !isValidCoordinates(partner.currentLocation?.coordinates)) {
         return sendError(res, {
           status: 400,
           message: 'Valid GPS coordinates are required before going online',
@@ -248,12 +265,14 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
         });
       }
       if (isOnline && !hasGpsAccuracyReading) {
-        gpsAccuracyDispatchEligible = partner.lastLocationAccuracy !== null && partner.lastLocationAccuracy !== undefined &&
-          Number.isFinite(Number(partner.lastLocationAccuracy)) && Number(partner.lastLocationAccuracy) <= 50;
+        return sendError(res, {
+          status: 400,
+          message: 'A fresh GPS fix with accuracy in meters is required to go online.',
+          code: 'GPS_FIX_REQUIRED',
+        });
       }
-      partner.isOnline = Boolean(isOnline) && gpsAccuracyDispatchEligible;
-    } else if (partner.isOnline && !gpsAccuracyDispatchEligible) {
-      partner.isOnline = false;
+      if (isOnline === false) partner.isOnline = false;
+      else if (gpsAccuracyDispatchEligible) partner.isOnline = true;
     }
 
     if (shiftSchedule) {
@@ -261,9 +280,19 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
     }
 
     await partner.save();
+    console.info('[Delivery GPS]', JSON.stringify({
+      partnerId: String(partner._id),
+      latitude: lat === undefined ? partner.currentLocation?.coordinates?.[1] : Number(lat),
+      longitude: lng === undefined ? partner.currentLocation?.coordinates?.[0] : Number(lng),
+      accuracyMeters: reportedAccuracy ?? partner.lastLocationAccuracy,
+      gpsLastUpdatedAt: partner.locationUpdatedAt,
+      heartbeatAt: partner.lastHeartbeatAt,
+      isOnline: partner.isOnline,
+      transitionReason: gpsPermissionGranted === false ? 'permission denied' : !gpsAccuracyDispatchEligible ? `accuracy exceeds ${accuracyThreshold}m; retained previous good fix` : isOnline === false ? 'partner chose offline' : isOnline === true ? 'fresh verified GPS accepted' : 'heartbeat refresh',
+    }));
 
     // Update live route, distances & ETA for every active order assigned to this rider
-    if (partner.activeOrderIds?.length) {
+    if (partner.activeOrderIds?.length && isValidCoordinates(partner.currentLocation?.coordinates)) {
       const activeOrders = await QuickOrder.find({
         _id: { $in: partner.activeOrderIds },
         status: { $nin: ['DELIVERED', 'CANCELLED', 'REJECTED'] },
@@ -290,11 +319,13 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
 
     return sendSuccess(res, {
       message: !gpsAccuracyDispatchEligible
-        ? 'GPS updated, but accuracy must be 50 m or better to receive delivery offers. Partner set offline.'
+        ? `Improving GPS accuracy: current fix is ${reportedAccuracy} m; need ${accuracyThreshold} m or better. Previous verified location retained.`
         : 'Partner status & GPS updated',
       data: {
         isOnline: partner.isOnline,
         gpsDispatchEligible: gpsAccuracyDispatchEligible,
+        reportedAccuracyMeters: reportedAccuracy,
+        accuracyThresholdMeters: accuracyThreshold,
         currentLocation: partner.currentLocation,
         locationUpdatedAt: partner.locationUpdatedAt,
       },

@@ -101,6 +101,8 @@ function DeliveryPartnerApp() {
   const socketRef = useRef(null);
   const latestCoordsRef = useRef(null);
   const gpsPingInFlightRef = useRef(false);
+  const manualOfflineRef = useRef(false);
+  const gpsAccuracyThresholdRef = useRef(50);
   const handledOfferIdsRef = useRef(new Set());
   const [toast, setToast] = useState('');
 
@@ -156,6 +158,8 @@ function DeliveryPartnerApp() {
         .then((r) => {
           const u = r.data.data.user;
           if (!['DELIVERY_PARTNER', 'ADMIN', 'SUPER_ADMIN'].includes(u.role)) {
+            latestCoordsRef.current = null;
+            manualOfflineRef.current = false;
             localStorage.removeItem('waynemart_delivery_token');
             localStorage.removeItem('waynemart_delivery_refresh');
             setAuthError(`Access denied: ${u.role} accounts cannot open Delivery Partner workspace.`);
@@ -165,6 +169,8 @@ function DeliveryPartnerApp() {
           loadDashboard();
         })
         .catch(() => {
+          latestCoordsRef.current = null;
+          manualOfflineRef.current = false;
           localStorage.removeItem('waynemart_delivery_token');
           localStorage.removeItem('waynemart_delivery_refresh');
         })
@@ -296,18 +302,21 @@ function DeliveryPartnerApp() {
 
     try {
       const response = await api.post('/delivery/heartbeat', payload);
-      if (isOnlineFlag && response.data?.data?.isOnline === false) {
-        setGpsStatus({ state: 'ERROR', error: response.data.message || 'GPS accuracy is too low to receive delivery requests.' });
-        await loadDashboard();
+      if (response.data?.data?.gpsDispatchEligible === false) {
+        gpsAccuracyThresholdRef.current = response.data.data.accuracyThresholdMeters || gpsAccuracyThresholdRef.current;
+        setGpsStatus((prev) => ({ ...prev, state: 'IMPROVING', accuracyThresholdMeters: gpsAccuracyThresholdRef.current, error: response.data.message }));
         return;
       }
+      gpsAccuracyThresholdRef.current = response.data?.data?.accuracyThresholdMeters || gpsAccuracyThresholdRef.current;
       setGpsStatus({
-        state: 'ACTIVE',
+        state: response.data?.data?.isOnline ? 'ACTIVE' : 'VERIFIED',
         lat: coordsData.lat,
         lng: coordsData.lng,
         accuracy: coordsData.accuracy,
+        accuracyThresholdMeters: gpsAccuracyThresholdRef.current,
         lastSyncedAt: new Date().toLocaleTimeString(),
       });
+      if (response.data?.data?.isOnline && !partner?.isOnline) await loadDashboard();
     } catch (err) {
       setGpsStatus((prev) => ({
         ...prev,
@@ -321,7 +330,7 @@ function DeliveryPartnerApp() {
 
   useEffect(() => {
     if (!partner) return;
-    const shouldTrackGps = partner.isOnline || activeOrders.length > 0;
+    const shouldTrackGps = partner.status === 'ACTIVE' || activeOrders.length > 0;
     if (!shouldTrackGps) return;
 
     if (!navigator.geolocation) {
@@ -332,38 +341,58 @@ function DeliveryPartnerApp() {
       return;
     }
 
+    setGpsStatus((prev) => prev.state === 'DENIED' ? prev : { ...prev, state: latestCoordsRef.current ? prev.state : 'DETECTING' });
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
+        const accuracy = Number(pos.coords.accuracy);
+        if (!Number.isFinite(accuracy) || accuracy < 0) {
+          setGpsStatus((prev) => ({ ...prev, state: 'IMPROVING', error: 'Waiting for a valid GPS accuracy reading.' }));
+          return;
+        }
         const nextCoords = {
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
-          accuracy: Math.round(pos.coords.accuracy || 15),
+          accuracy,
           heading: pos.coords.heading ?? undefined,
           speedKmh: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : undefined,
+          capturedAt: Date.now(),
         };
         latestCoordsRef.current = nextCoords;
         setGpsStatus((prev) => ({
           ...prev,
-          state: 'ACTIVE',
+          state: nextCoords.accuracy <= gpsAccuracyThresholdRef.current ? 'VERIFYING' : 'IMPROVING',
           lat: nextCoords.lat,
           lng: nextCoords.lng,
           accuracy: nextCoords.accuracy,
+          error: undefined,
         }));
       },
       (err) => {
         if (err.code === err.PERMISSION_DENIED) {
+          latestCoordsRef.current = null;
           setGpsStatus({
             state: 'DENIED',
-            error: 'Location permission denied. Enable GPS access to receive nearby orders.',
+            error: 'Location permission denied. Enable browser location access to receive nearby orders.',
           });
+          api.post('/delivery/heartbeat', { isOnline: false, gpsPermissionGranted: false }).catch(() => {});
+        } else {
+          setGpsStatus((prev) => ({ ...prev, state: 'UNAVAILABLE', error: 'GPS signal unavailable. Keeping the current status during the recovery window.' }));
         }
       },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }
     );
 
     const intervalId = setInterval(() => {
-      if (latestCoordsRef.current) {
-        pushGpsUpdate(latestCoordsRef.current, partner.isOnline);
+      const coords = latestCoordsRef.current;
+      if (coords && Date.now() - coords.capturedAt <= 30000) {
+        const threshold = gpsAccuracyThresholdRef.current;
+        const canAutoOnline = !manualOfflineRef.current && partner.status === 'ACTIVE' && partner.documents?.verified === true && coords.accuracy <= threshold;
+        if (coords.accuracy > threshold) {
+          setGpsStatus((prev) => ({ ...prev, state: 'IMPROVING', error: undefined }));
+        }
+        pushGpsUpdate(coords, partner.isOnline || canAutoOnline, true);
+      } else {
+        setGpsStatus((prev) => ({ ...prev, state: 'UNAVAILABLE', error: 'GPS Signal Lost. Waiting for a fresh location.' }));
       }
     }, 7000);
 
@@ -371,7 +400,7 @@ function DeliveryPartnerApp() {
       navigator.geolocation.clearWatch(watchId);
       clearInterval(intervalId);
     };
-  }, [partner?.isOnline, partner?._id, activeOrders.length]);
+  }, [partner?.isOnline, partner?.status, partner?.documents?.verified, partner?._id, activeOrders.length]);
 
   const handleAuth = async (e) => {
     e.preventDefault();
@@ -393,6 +422,7 @@ function DeliveryPartnerApp() {
       }
       localStorage.setItem('waynemart_delivery_token', accessToken);
       localStorage.setItem('waynemart_delivery_refresh', refreshToken);
+      manualOfflineRef.current = false;
       setUser(authedUser);
       await loadDashboard();
     } catch (err) {
@@ -405,6 +435,8 @@ function DeliveryPartnerApp() {
   const handleLogout = async () => {
     const refreshToken = localStorage.getItem('waynemart_delivery_refresh');
     await api.post('/auth/logout', refreshToken ? { refreshToken } : {}).catch(() => {});
+    latestCoordsRef.current = null;
+    manualOfflineRef.current = false;
     localStorage.removeItem('waynemart_delivery_token');
     localStorage.removeItem('waynemart_delivery_refresh');
     setUser(null);
@@ -430,6 +462,7 @@ function DeliveryPartnerApp() {
     const nextOnline = !partner.isOnline;
 
     if (!nextOnline) {
+      manualOfflineRef.current = true;
       try {
         await api.post('/delivery/heartbeat', { isOnline: false });
         notify(
@@ -444,6 +477,8 @@ function DeliveryPartnerApp() {
       return;
     }
 
+    manualOfflineRef.current = false;
+
     if (!navigator.geolocation) {
       setGpsStatus({ state: 'UNAVAILABLE', error: 'Browser geolocation is required to go ONLINE.' });
       notify('GPS unavailable in browser — cannot go online without location');
@@ -456,7 +491,7 @@ function DeliveryPartnerApp() {
           const payload = {
             lat: pos.coords.latitude,
             lng: pos.coords.longitude,
-            accuracy: Math.round(pos.coords.accuracy || 15),
+            accuracy: Number(pos.coords.accuracy),
             heading: pos.coords.heading ?? undefined,
             speedKmh: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : undefined,
           };
@@ -494,7 +529,7 @@ function DeliveryPartnerApp() {
           notify('GPS signal unavailable — retry location sync');
         }
       },
-      { enableHighAccuracy: true, timeout: 9000 }
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }
     );
   };
 
@@ -505,14 +540,14 @@ function DeliveryPartnerApp() {
         const coords = {
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
-          accuracy: Math.round(pos.coords.accuracy || 15),
+          accuracy: Number(pos.coords.accuracy),
         };
         latestCoordsRef.current = coords;
         await pushGpsUpdate(coords, partner.isOnline, true);
         notify('GPS coordinates synced!');
       },
       () => notify('Could not sync GPS — check location permission'),
-      { enableHighAccuracy: true, timeout: 8000 }
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }
     );
   };
 
@@ -797,11 +832,21 @@ function DeliveryPartnerApp() {
             <div className="pt-2 border-t border-white/15 flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <span className="flex items-center gap-1.5">
                 <Wifi className={`w-3.5 h-3.5 ${gpsStatus.state === 'ACTIVE' ? 'text-emerald-300' : 'text-amber-300'}`} />
-                {gpsStatus.state === 'ACTIVE' && gpsStatus.lat
-                  ? `GPS Active (±${gpsStatus.accuracy || 15}m) • Synced ${gpsStatus.lastSyncedAt || 'just now'}`
+                {gpsStatus.state === 'ACTIVE'
+                  ? `You're Online - Receiving Delivery Offers. GPS Accuracy: ${Math.round(gpsStatus.accuracy)} meters.`
+                  : gpsStatus.state === 'VERIFYING'
+                  ? `Location Verified. GPS Accuracy: ${Math.round(gpsStatus.accuracy)} meters. Confirming online status...`
+                  : gpsStatus.state === 'VERIFIED'
+                  ? `Location Verified. GPS Accuracy: ${Math.round(gpsStatus.accuracy)} meters.`
+                  : gpsStatus.state === 'IMPROVING'
+                  ? `Improving GPS Accuracy... ${Number.isFinite(gpsStatus.accuracy) ? `Current: ${Math.round(gpsStatus.accuracy)} meters.` : ''}`
                   : gpsStatus.state === 'DENIED'
-                  ? 'GPS Permission Denied'
-                  : 'GPS Sync Ready (auto-updates every 7s when Online)'}
+                  ? 'Location Permission Required.'
+                  : gpsStatus.state === 'UNAVAILABLE'
+                  ? (gpsStatus.error || 'GPS Signal Lost.')
+                  : gpsStatus.state === 'DETECTING'
+                  ? 'Detecting GPS...'
+                  : 'GPS ready. Location will be checked automatically.'}
               </span>
               <button
                 type="button"

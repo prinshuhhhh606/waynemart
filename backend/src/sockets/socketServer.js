@@ -126,15 +126,25 @@ function initSocketServer(httpServer) {
           return;
         }
 
+        const accuracyMeters = Number(accuracy);
+        if (!Number.isFinite(accuracyMeters) || accuracyMeters < 0 || accuracyMeters > 5000) {
+          ack({ ok: false, code: 'INVALID_GPS_ACCURACY' });
+          return;
+        }
+
         const updatedAt = new Date();
+        const hasDispatchAccuracy = accuracyMeters <= env.deliveryGpsAccuracyThresholdMeters;
         const partner = await DeliveryPartner.findOneAndUpdate(
           { user: socket.user._id, status: 'ACTIVE' },
           {
             $set: {
-              currentLocation: { type: 'Point', coordinates: coords },
-              locationUpdatedAt: updatedAt,
               gpsPermissionGranted: true,
-              ...(accuracy !== undefined ? { lastLocationAccuracy: Number(accuracy) } : {}),
+              lastHeartbeatAt: updatedAt,
+              ...(hasDispatchAccuracy ? {
+                currentLocation: { type: 'Point', coordinates: coords },
+                locationUpdatedAt: updatedAt,
+                lastLocationAccuracy: accuracyMeters,
+              } : {}),
               ...(heading !== undefined ? { heading: Number(heading) } : {}),
               ...(speedKmh !== undefined ? { speedKmh: Number(speedKmh) } : {}),
             },
@@ -146,7 +156,13 @@ function initSocketServer(httpServer) {
           return;
         }
 
-        ack({ ok: true, updatedAt });
+        console.info('[Delivery GPS Socket]', JSON.stringify({
+          partnerId: String(partner._id), latitude: coords[1], longitude: coords[0],
+          accuracyMeters, gpsLastUpdatedAt: partner.locationUpdatedAt,
+          isOnline: partner.isOnline,
+          transitionReason: hasDispatchAccuracy ? 'fresh accurate socket GPS stored' : `accuracy exceeds ${env.deliveryGpsAccuracyThresholdMeters}m; previous good fix retained`,
+        }));
+        ack({ ok: true, updatedAt, gpsDispatchEligible: hasDispatchAccuracy });
         if (partner.activeOrderIds?.length) {
           const activeOrders = await QuickOrder.find({
             _id: { $in: partner.activeOrderIds },
