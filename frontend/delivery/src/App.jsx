@@ -1112,6 +1112,7 @@ function DeliveryPartnerApp() {
       const offerKey = getOfferIdentityKey(activeOffer) || String(assignmentId);
       await api.post(`/delivery/assignments/${assignmentId}/respond`, { decision, rejectionReason });
       handledOfferKeysRef.current.add(offerKey);
+      setOffers((prev) => prev.filter((o) => String(o._id) !== String(assignmentId)));
       setRejectOfferTarget(null);
       setIncomingOffer(null);
       notify(decision === 'ACCEPT' ? 'Accepted! Navigate to pickup store.' : 'Offer declined; searching next eligible partner.');
@@ -1720,15 +1721,11 @@ function DeliveryPartnerApp() {
 
           {['dashboard', 'requests', 'active'].includes(tab) && (
             <div className="space-y-4">
-              <AnimatePresence>
-                {displayOffers.map((offer) => {
-                    const attempt = offer.attempts?.[offer.attempts.length - 1];
+              {displayOffers.map((offer) => {
+                  const attempt = offer.attempts?.[offer.attempts.length - 1];
                   return (
-                    <motion.div
+                    <div
                       key={offer._id}
-                      initial={{ scale: 0.96, opacity: 0 }}
-                      animate={{ scale: 1, opacity: 1 }}
-                      exit={{ scale: 0.95, opacity: 0 }}
                       className="rounded-[26px] p-5 border-2 border-amber-500 shadow-xl space-y-3"
                       style={{ backgroundColor: 'var(--bg-card)' }}
                     >
@@ -1768,6 +1765,7 @@ function DeliveryPartnerApp() {
                       <div className="grid grid-cols-2 gap-2.5 pt-1">
                         <button
                           onClick={() => {
+                            setIncomingOffer(null);
                             setRejectOfferTarget(offer);
                             setRejectOfferReason('Distance too far');
                           }}
@@ -1783,10 +1781,9 @@ function DeliveryPartnerApp() {
                           Accept Delivery
                         </button>
                       </div>
-                    </motion.div>
+                    </div>
                   );
                 })}
-              </AnimatePresence>
 
               {displayActiveOrders.length === 0 && displayOffers.length === 0 ? (
                 <div className="themed-card rounded-[26px] p-8 text-center text-xs opacity-75">
@@ -2076,24 +2073,17 @@ function DeliveryPartnerApp() {
         </div>
       )}
 
-      <AnimatePresence>
-        {incomingOffer && !rejectOfferTarget && (
-          <motion.div
-            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-4"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            role="presentation"
+      {incomingOffer && !rejectOfferTarget && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-4"
+          role="presentation"
+        >
+          <section
+            className="themed-card w-full max-w-lg rounded-[28px] p-5 sm:p-6 space-y-4 shadow-2xl"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="incoming-delivery-title"
           >
-            <motion.section
-              className="themed-card w-full max-w-lg rounded-[28px] p-5 sm:p-6 space-y-4 shadow-2xl"
-              initial={{ y: 18, scale: 0.97 }}
-              animate={{ y: 0, scale: 1 }}
-              exit={{ y: 12, scale: 0.98 }}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="incoming-delivery-title"
-            >
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -2180,13 +2170,11 @@ function DeliveryPartnerApp() {
                   Accept Request
                 </button>
               </div>
-            </motion.section>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            </section>
+          </div>
+      )}
 
-      <AnimatePresence>
-        {rejectOfferTarget && (
+      {rejectOfferTarget && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4" onClick={() => setRejectOfferTarget(null)}>
             <div className="themed-card rounded-[28px] p-6 max-w-sm w-full space-y-4" onClick={(e) => e.stopPropagation()}>
               <div className="flex justify-between items-center">
@@ -2227,7 +2215,6 @@ function DeliveryPartnerApp() {
             </div>
           </div>
         )}
-      </AnimatePresence>
 
       <AnimatePresence>
         {issueOrderTarget && (
