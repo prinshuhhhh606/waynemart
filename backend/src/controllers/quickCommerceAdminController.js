@@ -1,4 +1,6 @@
 const DeliveryPartner = require('../models/DeliveryPartner');
+const path = require('path');
+const { privateDeliveryUploadsDir } = require('../middleware/upload');
 const QuickOrder = require('../models/QuickOrder');
 const Store = require('../models/Store');
 const GlobalProduct = require('../models/GlobalProduct');
@@ -287,7 +289,7 @@ async function listDeliveryPartners(req, res, next) {
 
 async function updateDeliveryPartnerStatus(req, res, next) {
   try {
-    const { status, verified, operatingZones } = req.body;
+    const { status, verified, operatingZones, rejectionReason = '' } = req.body;
     const allowedStatuses = ['PENDING_VERIFICATION', 'ACTIVE', 'INACTIVE', 'SUSPENDED'];
     if (!allowedStatuses.includes(status)) {
       return sendError(res, { status: 400, message: 'Select a valid delivery partner status', code: 'INVALID_PARTNER_STATUS' });
@@ -306,10 +308,21 @@ async function updateDeliveryPartnerStatus(req, res, next) {
     if (status === 'ACTIVE' && activeZones.length === 0) {
       return sendError(res, { status: 400, message: 'Assign at least one active service zone before activating this rider', code: 'OPERATING_ZONES_REQUIRED' });
     }
+    if (status === 'ACTIVE' && verified === true) {
+      const requiredDocs = ['governmentIdUrl', 'drivingLicenceUrl', 'vehicleRegistrationUrl', 'vehicleInsuranceUrl'];
+      const missingDocs = requiredDocs.filter((field) => !partner.documents?.[field]);
+      if (missingDocs.length) {
+        return sendError(res, { status: 409, message: 'Upload Government ID, Driving Licence, Vehicle RC and Insurance before verifying this rider.', code: 'KYC_DOCUMENTS_REQUIRED', data: { missingDocs } });
+      }
+    }
 
     partner.status = status;
     partner.operatingZones = activeZones.map((zone) => zone._id);
-    if (verified !== undefined) partner.documents.verified = Boolean(verified);
+    if (verified !== undefined) {
+      partner.documents.verified = Boolean(verified);
+      partner.documents.verificationStatus = verified ? 'VERIFIED' : rejectionReason ? 'REJECTED' : 'PENDING';
+      partner.documents.rejectionReason = rejectionReason;
+    }
     if (status !== 'ACTIVE') partner.isOnline = false;
     await partner.save();
 
@@ -329,6 +342,25 @@ async function updateDeliveryPartnerStatus(req, res, next) {
     }).catch(() => {});
 
     return sendSuccess(res, { message: `Partner status set to ${status}`, data: partner });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function getDeliveryPartnerDocument(req, res, next) {
+  try {
+    const fields = {
+      governmentId: 'governmentIdUrl',
+      drivingLicence: 'drivingLicenceUrl',
+      vehicleRegistration: 'vehicleRegistrationUrl',
+      vehicleInsurance: 'vehicleInsuranceUrl',
+    };
+    const field = fields[req.params.documentType];
+    if (!field) return sendError(res, { status: 400, message: 'Unknown delivery document type.', code: 'INVALID_DOCUMENT_TYPE' });
+    const partner = await DeliveryPartner.findById(req.params.partnerId).select(`documents.${field}`).lean();
+    const filename = partner?.documents?.[field];
+    if (!filename || path.basename(filename) !== filename) return sendError(res, { status: 404, message: 'Delivery document not found.', code: 'DOCUMENT_NOT_FOUND' });
+    return res.sendFile(path.join(privateDeliveryUploadsDir, filename), (err) => { if (err && !res.headersSent) next(err); });
   } catch (err) {
     return next(err);
   }
@@ -986,6 +1018,7 @@ module.exports = {
   getSellerApplicationDocument,
   getStoreInventoryForAdmin,
   listDeliveryPartners,
+  getDeliveryPartnerDocument,
   updateDeliveryPartnerStatus,
   listAllOrders,
   manageCities,

@@ -23,6 +23,7 @@ router.patch('/sellers/:storeId/review', authorizePermission('APPROVE_SELLERS'),
 router.patch('/sellers/:storeId/service-zone', adminController.assignStoreServiceZone);
 router.get('/sellers/:storeId/inventory', adminController.getStoreInventoryForAdmin);
 router.get('/delivery-partners', adminController.listDeliveryPartners);
+router.get('/delivery-partners/:partnerId/documents/:documentType', authorizePermission('APPROVE_DELIVERY'), adminController.getDeliveryPartnerDocument);
 router.get('/locations', adminController.getLocationMonitoring);
 router.patch('/delivery-partners/:partnerId/status', adminController.updateDeliveryPartnerStatus);
 router.get('/orders', adminController.listAllOrders);

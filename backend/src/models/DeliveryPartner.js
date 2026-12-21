@@ -14,6 +14,13 @@ const deliveryPartnerSchema = new mongoose.Schema(
       governmentIdUrl: { type: String, default: '' },
       drivingLicenceNumber: { type: String, default: '' },
       drivingLicenceUrl: { type: String, default: '' },
+      vehicleRegistrationUrl: { type: String, default: '' },
+      vehicleInsuranceUrl: { type: String, default: '' },
+      licenceExpiryDate: { type: Date, default: null },
+      vehicleRegistrationExpiryDate: { type: Date, default: null },
+      vehicleInsuranceExpiryDate: { type: Date, default: null },
+      verificationStatus: { type: String, enum: ['NOT_SUBMITTED', 'PENDING', 'VERIFIED', 'REJECTED'], default: 'NOT_SUBMITTED' },
+      rejectionReason: { type: String, default: '' },
       verified: { type: Boolean, default: false },
     },
 

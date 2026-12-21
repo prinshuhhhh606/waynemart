@@ -4,10 +4,12 @@ const multer = require('multer');
 
 const uploadsDir = path.resolve(__dirname, '../../uploads');
 const privateSellerUploadsDir = path.resolve(__dirname, '../../private_uploads/seller-documents');
+const privateDeliveryUploadsDir = path.resolve(__dirname, '../../private_uploads/delivery-documents');
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
 if (!fs.existsSync(privateSellerUploadsDir)) fs.mkdirSync(privateSellerUploadsDir, { recursive: true });
+if (!fs.existsSync(privateDeliveryUploadsDir)) fs.mkdirSync(privateDeliveryUploadsDir, { recursive: true });
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, uploadsDir),
@@ -45,4 +47,19 @@ const sellerDocumentUpload = multer({
   }),
 });
 
-module.exports = { upload, sellerDocumentUpload, uploadsDir, privateSellerUploadsDir };
+const deliveryDocumentUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, privateDeliveryUploadsDir),
+    filename: (_req, file, cb) => {
+      const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+      cb(null, `${Date.now()}-${Math.round(Math.random() * 1e6)}-${safeName}`);
+    },
+  }),
+  limits: { fileSize: 5 * 1024 * 1024, files: 4 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+    cb(allowed.includes(file.mimetype) ? null : new Error('Upload a JPG, PNG, WebP or PDF document'), allowed.includes(file.mimetype));
+  },
+});
+
+module.exports = { upload, sellerDocumentUpload, deliveryDocumentUpload, uploadsDir, privateSellerUploadsDir, privateDeliveryUploadsDir };

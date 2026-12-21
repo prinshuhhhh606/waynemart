@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const path = require('path');
 const DeliveryPartner = require('../models/DeliveryPartner');
 const DeliveryAssignment = require('../models/DeliveryAssignment');
 const QuickOrder = require('../models/QuickOrder');
@@ -8,6 +9,7 @@ const User = require('../models/User');
 const { sendSuccess, sendError, presentOrderForRole } = require('../views/apiResponseView');
 const { respondToAssignment } = require('../services/dispatchService');
 const env = require('../config/env');
+const { privateDeliveryUploadsDir } = require('../middleware/upload');
 const { createLedgerEntry } = require('../services/paymentService');
 const { sendNotification } = require('../services/notificationService');
 const { emitDomainEvent, recordAudit } = require('../services/auditService');
@@ -22,6 +24,82 @@ function sha256(val) {
 let ioInstance = null;
 function setDeliverySocketIo(io) {
   ioInstance = io;
+}
+
+const DELIVERY_DOCUMENT_FIELDS = {
+  governmentId: 'governmentIdUrl',
+  drivingLicence: 'drivingLicenceUrl',
+  vehicleRegistration: 'vehicleRegistrationUrl',
+  vehicleInsurance: 'vehicleInsuranceUrl',
+};
+
+async function submitDeliveryDocuments(req, res, next) {
+  try {
+    const partner = req.deliveryPartner;
+    const files = req.files || {};
+    const uploaded = Object.entries(DELIVERY_DOCUMENT_FIELDS).filter(([field]) => files[field]?.[0]);
+    if (!uploaded.length) return sendError(res, { status: 400, message: 'Choose at least one KYC or vehicle document to upload.', code: 'DOCUMENT_REQUIRED' });
+    for (const [field, schemaField] of uploaded) {
+      partner.documents[schemaField] = files[field][0].filename;
+      const expiryField = `${field}ExpiryDate`;
+      if (req.body[expiryField]) partner.documents[expiryField] = new Date(req.body[expiryField]);
+    }
+    partner.documents.verified = false;
+    partner.documents.verificationStatus = 'PENDING';
+    partner.documents.rejectionReason = '';
+    partner.status = 'PENDING_VERIFICATION';
+    partner.isOnline = false;
+    await partner.save();
+    return sendSuccess(res, { message: 'Documents uploaded securely and sent to Admin for verification.', data: { verificationStatus: partner.documents.verificationStatus, status: partner.status } });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function getDeliveryDocument(req, res, next) {
+  try {
+    const schemaField = DELIVERY_DOCUMENT_FIELDS[req.params.documentType];
+    if (!schemaField) return sendError(res, { status: 400, message: 'Unknown delivery document type.', code: 'INVALID_DOCUMENT_TYPE' });
+    const partner = req.deliveryPartner;
+    const storedFilename = partner.documents?.[schemaField];
+    if (!storedFilename || path.basename(storedFilename) !== storedFilename) return sendError(res, { status: 404, message: 'Document not found.', code: 'DOCUMENT_NOT_FOUND' });
+    const filename = storedFilename;
+    return res.sendFile(path.join(privateDeliveryUploadsDir, filename), (err) => { if (err && !res.headersSent) next(err); });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function getDeliveryHistory(req, res, next) {
+  try {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(50, Math.max(1, Number.parseInt(req.query.limit, 10) || 20));
+    const filter = { deliveryPartner: req.deliveryPartner._id };
+    const status = String(req.query.status || 'ALL').toUpperCase();
+    if (status !== 'ALL') {
+      if (!['DELIVERED', 'CANCELLED'].includes(status)) return sendError(res, { status: 400, message: 'History status must be DELIVERED, CANCELLED or ALL.', code: 'INVALID_HISTORY_STATUS' });
+      filter.status = status;
+    } else filter.status = { $in: ['DELIVERED', 'CANCELLED'] };
+    if (req.query.search) filter.orderNumber = { $regex: String(req.query.search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+    if (req.query.from || req.query.to) {
+      filter.createdAt = {};
+      if (req.query.from) filter.createdAt.$gte = new Date(req.query.from);
+      if (req.query.to) filter.createdAt.$lte = new Date(req.query.to);
+    }
+    const [total, orders] = await Promise.all([
+      QuickOrder.countDocuments(filter),
+      QuickOrder.find(filter)
+        .select('orderNumber status store deliveryAddress.line1 deliveryAddress.city deliveryAddress.location priceSnapshot.deliveryFeeEarning deliveredAt updatedAt createdAt timeline')
+        .populate('store', 'name address')
+        .sort({ deliveredAt: -1, createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+    ]);
+    return sendSuccess(res, { data: { items: orders.map((order) => presentOrderForRole(order, 'DELIVERY_PARTNER')), page, limit, total, totalPages: Math.ceil(total / limit) } });
+  } catch (err) {
+    return next(err);
+  }
 }
 
 async function registerDeliveryPartner(req, res, next) {
@@ -127,7 +205,7 @@ async function getDeliveryDashboard(req, res, next) {
         currentOfferExpiresAt: { $gt: new Date() },
       })
         .select({ order: 1, store: 1, currentOfferExpiresAt: 1, attempts: { $slice: -1 } })
-        .populate({ path: 'order', select: 'orderNumber priceSnapshot.deliveryFeeEarning deliveryAddress.city createdAt' })
+        .populate({ path: 'order', select: 'orderNumber priceSnapshot.deliveryFeeEarning deliveryAddress createdAt preferredVehicleType estimatedMinutes' })
         .populate('store', 'name address location')
         .lean(),
       QuickOrder.find({
@@ -152,15 +230,17 @@ async function getDeliveryDashboard(req, res, next) {
         .limit(40)
         .lean(),
       Settlement.find({ deliveryPartner: partner._id }).sort({ createdAt: -1 }).limit(10).lean(),
+      QuickOrder.aggregate([
+        { $match: { deliveryPartner: partner._id, status: 'DELIVERED', deliveredAt: { $gte: todayStart } } },
+        { $group: { _id: null, count: { $sum: 1 }, earnings: { $sum: '$priceSnapshot.deliveryFeeEarning' } } },
+      ]),
+      QuickOrder.aggregate([
+        { $match: { deliveryPartner: partner._id, status: 'DELIVERED', deliveredAt: { $gte: weekStart } } },
+        { $group: { _id: null, count: { $sum: 1 }, earnings: { $sum: '$priceSnapshot.deliveryFeeEarning' } } },
+      ]),
     ]);
-
-    const todayEarnings = historyOrders
-      .filter((o) => o.status === 'DELIVERED' && new Date(o.deliveredAt || o.updatedAt) >= todayStart)
-      .reduce((acc, o) => acc + (o.priceSnapshot?.deliveryFeeEarning || 35), 0);
-
-    const weeklyEarnings = historyOrders
-      .filter((o) => o.status === 'DELIVERED' && new Date(o.deliveredAt || o.updatedAt) >= weekStart)
-      .reduce((acc, o) => acc + (o.priceSnapshot?.deliveryFeeEarning || 35), 0);
+    const todayTotals = todaySummary[0] || { count: 0, earnings: 0 };
+    const weekTotals = weekSummary[0] || { count: 0, earnings: 0 };
 
     return sendSuccess(res, {
       data: {
@@ -169,9 +249,16 @@ async function getDeliveryDashboard(req, res, next) {
           isOnline: partner.isOnline,
           availableRequests: offeredAssignments.length,
           activeDeliveries: activeOrders.length,
+          todayDeliveries: todayTotals.count,
+          cancelledDeliveries: partner.metrics.cancelledCount || 0,
+          averageDeliveryMinutes: partner.metrics.avgDeliveryMinutes || 0,
+          customerRating: partner.metrics.ratingAverage || 0,
+          customerRatingCount: partner.metrics.ratingCount || 0,
           completedDeliveries: partner.metrics.completedDeliveries,
-          todayEarnings: Number(todayEarnings.toFixed(2)),
-          weeklyEarnings: Number(weeklyEarnings.toFixed(2)),
+          todayEarnings: Number(Number(todayTotals.earnings).toFixed(2)),
+          weeklyEarnings: Number(Number(weekTotals.earnings).toFixed(2)),
+          weeklyDeliveries: weekTotals.count,
+          totalEarnings: partner.totalEarnings || 0,
           walletBalance: partner.walletBalance,
           codCollectedPending: partner.codCollectedPending,
         },
@@ -729,7 +816,10 @@ async function reportDeliveryIssue(req, res, next) {
 module.exports = {
   setDeliverySocketIo,
   registerDeliveryPartner,
+  submitDeliveryDocuments,
+  getDeliveryDocument,
   getDeliveryDashboard,
+  getDeliveryHistory,
   toggleOnlineAndHeartbeat,
   respondAssignment,
   markArrivedAtStore,
