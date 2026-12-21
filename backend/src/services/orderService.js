@@ -12,8 +12,10 @@ const { reserveStockAtomic, restoreStockAtomic } = require('./inventoryService')
 const { createGatewayOrder, captureOrderPayment, processOrderRefund, createLedgerEntry } = require('./paymentService');
 const { sendNotification } = require('./notificationService');
 const { emitDomainEvent } = require('./auditService');
-const { isProductPubliclyVisible } = require('./productVisibilityService');
+const { isProductPubliclyVisible, isProductOrderable } = require('./productVisibilityService');
 const { invalidateAdminCaches } = require('../config/redis');
+const { getCustomerDeliveryCoverage, getStoreDeliveryCoverage } = require('./cityLaunchService');
+const { computeRouteStats } = require('./trackingService');
 const {
   buildStructuredAddress,
   parseOptionalCoordinates,
@@ -117,6 +119,19 @@ async function checkoutMultiStoreCart({
     : null;
   const deliveryCoords =
     (hasValidGeoPoint(deliveryAddress.location) ? deliveryAddress.location.coordinates : null) || orderTimeGpsCoords;
+  if (!deliveryCoords) {
+    const err = new Error('Choose your delivery location on the map or allow GPS before checkout.');
+    err.status = 400;
+    err.code = 'CUSTOMER_GPS_REQUIRED';
+    throw err;
+  }
+  const customerCoverage = await getCustomerDeliveryCoverage({
+    coordinates: deliveryCoords,
+    city: deliveryAddress.city,
+    state: deliveryAddress.state || '',
+  });
+  deliveryAddress.city = customerCoverage.launch.city;
+  deliveryAddress.state = customerCoverage.launch.state;
 
   // Group cart items by store
   const storeGroups = new Map();
@@ -126,6 +141,16 @@ async function checkoutMultiStoreCart({
     storeGroups.get(key).push(item);
   }
 
+  // Road distance/ETA comes from a routing provider. If routing is unavailable,
+  // preserve null and let live tracking supply an ETA when a rider is assigned.
+  const roadRoutes = new Map();
+  await Promise.all(Array.from(storeGroups.keys()).map(async (storeId) => {
+    const routeStore = await Store.findById(storeId).select('location').lean();
+    if (!hasValidGeoPoint(routeStore?.location)) return;
+    const route = await computeRouteStats(routeStore.location.coordinates, deliveryCoords).catch(() => null);
+    roadRoutes.set(String(storeId), route);
+  }));
+
   const checkoutGroupId = `GRP-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const createdOrders = [];
   const storeInfoMap = new Map();
@@ -134,7 +159,7 @@ async function checkoutMultiStoreCart({
 
   await runWithTransaction(async (session) => {
     for (const [storeId, groupItems] of storeGroups.entries()) {
-      const store = await Store.findById(storeId).session(session);
+      const store = await Store.findById(storeId).populate('owner', 'sellerApprovalStatus isActive').session(session);
       if (!store || store.status !== 'ACTIVE') {
         const err = new Error(`Store ${store?.name || storeId} is currently unavailable`);
         err.status = 400;
@@ -149,26 +174,31 @@ async function checkoutMultiStoreCart({
         throw err;
       }
 
+      const storeCoverage = await getStoreDeliveryCoverage(store);
+      if (String(storeCoverage.launch._id) !== String(customerCoverage.launch._id)) {
+        const err = new Error('The selected store and delivery address are not in the same active Quick Commerce city.');
+        err.status = 400;
+        err.code = 'CROSS_CITY_DELIVERY_BLOCKED';
+        throw err;
+      }
+
       const hasStoreCoords = hasValidGeoPoint(store.location);
-      let distanceKm = 0;
-      if (hasStoreCoords && deliveryCoords) {
-        distanceKm = haversineDistanceKm(store.location.coordinates, deliveryCoords);
-        if (distanceKm > store.serviceRadiusKm + 2) {
-          const err = new Error(`${store.name} does not deliver to your selected address (${distanceKm} km away)`);
-          err.status = 400;
-          err.code = 'NON_SERVICEABLE_ADDRESS';
-          throw err;
-        }
-      } else {
-        const storeCity = String(store.address?.city || '').trim().toLowerCase();
-        const custCity = String(deliveryAddress.city || '').trim().toLowerCase();
-        if (storeCity && custCity && storeCity !== custCity) {
-          const err = new Error(`${store.name} only delivers within ${store.address.city}. Your selected address is in ${deliveryAddress.city}.`);
-          err.status = 400;
-          err.code = 'NON_SERVICEABLE_ADDRESS';
-          throw err;
-        }
-        distanceKm = 2;
+      if (!hasStoreCoords) {
+        const err = new Error(`${store.name} has no verified GPS pin and cannot accept Quick Commerce orders.`);
+        err.status = 400;
+        err.code = 'STORE_GPS_REQUIRED';
+        throw err;
+      }
+      const distanceKm = haversineDistanceKm(store.location.coordinates, deliveryCoords);
+      const maxDistanceKm = Math.min(
+        Number(customerCoverage.launch.maxDeliveryRadiusKm || 10),
+        Number(store.serviceRadiusKm || customerCoverage.launch.maxDeliveryRadiusKm || 10)
+      );
+      if (distanceKm > maxDistanceKm) {
+        const err = new Error(`${store.name} is ${distanceKm} km away; the maximum Quick Commerce distance for this city is ${maxDistanceKm} km.`);
+        err.status = 400;
+        err.code = 'MAX_DELIVERY_RADIUS_EXCEEDED';
+        throw err;
       }
 
       const itemsWithProducts = [];
@@ -178,6 +208,12 @@ async function checkoutMultiStoreCart({
           const err = new Error(`Product ${product?.name || ci.product} is unavailable or pending approval`);
           err.status = 409;
           err.code = 'PRODUCT_UNAVAILABLE';
+          throw err;
+        }
+        if (!isProductOrderable(product, store)) {
+          const err = new Error(`${store.name} or ${product.name} is currently unavailable to accept orders`);
+          err.status = 400;
+          err.code = 'STORE_UNAVAILABLE';
           throw err;
         }
         if ((product.availableStock ?? 0) < ci.quantity) {
@@ -191,6 +227,7 @@ async function checkoutMultiStoreCart({
 
       const pricing = await calculateStoreOrderPricing({
         store,
+        cityLaunch: customerCoverage.launch,
         itemsWithProducts,
         deliveryCoords,
         deliveryType,
@@ -199,8 +236,9 @@ async function checkoutMultiStoreCart({
         walletToUse: remainingWallet,
       });
 
-      if (pricing.priceSnapshot.itemSubtotal < store.minOrderValue) {
-        const err = new Error(`${store.name} requires a minimum order of ₹${store.minOrderValue}`);
+      const minOrderValue = Math.max(Number(store.minOrderValue || 0), Number(customerCoverage.launch.minOrderValue || 0));
+      if (pricing.priceSnapshot.itemSubtotal < minOrderValue) {
+        const err = new Error(`${store.name} requires a minimum order of ₹${minOrderValue}`);
         err.status = 400;
         err.code = 'MIN_ORDER_NOT_MET';
         throw err;
@@ -210,13 +248,21 @@ async function checkoutMultiStoreCart({
 
       const pickupOtpCode = generateOtp();
       const deliveryOtpCode = generateOtp();
-      const estimatedMinutes = deliveryType === 'SCHEDULED' ? 60 : store.prepTimeMinutes + Math.max(6, Math.round(distanceKm * 2.5));
+      const route = roadRoutes.get(String(store._id));
+      const estimatedMinutes = deliveryType === 'SCHEDULED'
+        ? 60
+        : route?.etaMinutes != null ? store.prepTimeMinutes + route.etaMinutes : null;
       const orderPayload = {
         orderNumber: generateOrderNumber(),
         checkoutGroupId,
         idempotencyKey: effectiveKey,
         customer: user._id,
         store: store._id,
+        cityLaunch: customerCoverage.launch._id,
+        serviceZone: customerCoverage.zone._id,
+        city: customerCoverage.launch.city,
+        straightLineDistanceKm: distanceKm,
+        roadDistanceKm: route?.distanceKm ?? null,
         items: pricing.pricedItems,
         deliveryAddress: {
           recipientName: deliveryAddress.recipientName || user.name,
@@ -246,10 +292,10 @@ async function checkoutMultiStoreCart({
         preferredVehicleType: preferredVehicleType || 'ANY',
         scheduledSlot,
         estimatedMinutes,
-        estimatedDeliveryAt: new Date(Date.now() + estimatedMinutes * 60 * 1000),
+        estimatedDeliveryAt: estimatedMinutes !== null ? new Date(Date.now() + estimatedMinutes * 60 * 1000) : null,
         trackingMeta: {
           trackingPhase: 'ORDER_PLACED',
-          expectedArrivalAt: new Date(Date.now() + estimatedMinutes * 60 * 1000),
+          expectedArrivalAt: estimatedMinutes !== null ? new Date(Date.now() + estimatedMinutes * 60 * 1000) : null,
         },
         priceSnapshot: pricing.priceSnapshot,
         paymentMethod,

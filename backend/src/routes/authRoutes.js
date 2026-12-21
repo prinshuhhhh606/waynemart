@@ -4,6 +4,8 @@ const authController = require('../controllers/authController');
 const { authenticate } = require('../middleware/authenticate');
 const { validateRequest } = require('../middleware/validateRequest');
 const { authLimiter } = require('../middleware/rateLimiter');
+const { sellerDocumentUpload } = require('../middleware/upload');
+const { parseSellerRegistrationForm } = require('../middleware/parseSellerRegistrationForm');
 
 const router = express.Router();
 
@@ -26,7 +28,7 @@ const registerSellerSchema = z.object({
   email: z.string().email(),
   phone: z.string().min(8),
   password: z.string().min(6),
-  storeName: z.string().min(2).optional(),
+  storeName: z.string().min(2),
   storeCategory: z.string().optional(),
   address: z
     .object({
@@ -37,13 +39,13 @@ const registerSellerSchema = z.object({
       landmark: z.string().optional(),
       line1: z.string().min(2).optional(),
       line2: z.string().optional(),
-      city: z.string().min(2).optional(),
+      city: z.string().min(2),
       state: z.string().optional(),
-      pincode: z.string().min(4).optional(),
+      pincode: z.string().regex(/^\d{6}$/),
     })
-    .optional(),
-  lat: z.number().nullable().optional(),
-  lng: z.number().nullable().optional(),
+    .refine((address) => Boolean(address.line1 || address.street || address.shopNumber), 'Store street address is required'),
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
   documents: z.record(z.any()).optional(),
   bankDetails: z.record(z.any()).optional(),
 });
@@ -71,7 +73,7 @@ const loginSchema = z.object({
 });
 
 router.post('/register', authLimiter, validateRequest(registerSchema), authController.register);
-router.post('/register-seller', authLimiter, validateRequest(registerSellerSchema), authController.registerSeller);
+router.post('/register-seller', authLimiter, sellerDocumentUpload.fields([{ name: 'identityDocument', maxCount: 1 }, { name: 'businessDocument', maxCount: 1 }]), parseSellerRegistrationForm, validateRequest(registerSellerSchema), authController.registerSeller);
 router.post('/register-delivery', authLimiter, validateRequest(registerDeliverySchema), authController.registerDelivery);
 router.post('/login', authLimiter, validateRequest(loginSchema), authController.login);
 router.post('/refresh', authController.refresh);

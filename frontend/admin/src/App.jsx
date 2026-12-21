@@ -27,6 +27,7 @@ import {
 import { api, SOCKET_URL, CUSTOMER_PORTAL_URL, resolveMediaUrl } from './lib/api.js';
 import { ThemeProvider, ThemeSwitcher } from './context/ThemeContext.jsx';
 import { AdminDashboardSkeleton, ApiErrorBanner, useDelayedLoading } from './components/Skeleton.jsx';
+import AdminLocationMap from './components/AdminLocationMap.jsx';
 
 function consumeSsoHash(tokenKey, refreshKey) {
   try {
@@ -76,7 +77,9 @@ function AdminCommandCenter() {
   const [userSearch, setUserSearch] = useState('');
 
   const [sellers, setSellers] = useState([]);
+  const [storeZoneSelections, setStoreZoneSelections] = useState({});
   const [sellerStatusFilter, setSellerStatusFilter] = useState('ALL');
+  const [sellerReviewReasons, setSellerReviewReasons] = useState({});
 
   const [productsList, setProductsList] = useState([]);
   const [productCounts, setProductCounts] = useState({ pending: 0, approved: 0, rejected: 0, published: 0, total: 0 });
@@ -90,6 +93,8 @@ function AdminCommandCenter() {
   const [rejectProductReason, setRejectProductReason] = useState('');
 
   const [partners, setPartners] = useState([]);
+  const [locationData, setLocationData] = useState([]);
+  const [locationFilters, setLocationFilters] = useState({ CUSTOMER: true, STORE: true, RIDER: true });
   const [partnerZones, setPartnerZones] = useState({});
   const [orders, setOrders] = useState([]);
   const [orderSearch, setOrderSearch] = useState('');
@@ -97,12 +102,14 @@ function AdminCommandCenter() {
   const [settlements, setSettlements] = useState([]);
   const [ledger, setLedger] = useState([]);
   const [zones, setZones] = useState([]);
+  const [cityLaunches, setCityLaunches] = useState([]);
   const [coupons, setCoupons] = useState([]);
   const [config, setConfig] = useState(null);
   const [auditData, setAuditData] = useState(null);
   const [tickets, setTickets] = useState([]);
   const [manualAssignPartner, setManualAssignPartner] = useState({});
-  const [newZone, setNewZone] = useState({ city: 'Mumbai', state: 'Maharashtra', zoneName: 'Bandra West', zoneCode: 'MUM-BAN', pincodes: '400050', lat: 19.0596, lng: 72.8295 });
+  const [newZone, setNewZone] = useState({ city: '', state: '', zoneName: '', zoneCode: '', pincodes: '', lat: '', lng: '', radiusKm: 10, geofenceJson: '' });
+  const [newCity, setNewCity] = useState({ city: '', state: '', maxDeliveryRadiusKm: 10, minOrderValue: 99, baseDeliveryFee: 29, perKmFee: 5, freeDeliveryMinOrder: 499, isQuickCommerceActive: false, boundaryJson: '' });
   const [newCoupon, setNewCoupon] = useState({ code: '', title: '', discountType: 'PERCENTAGE', discountValue: 15, minOrderValue: 199, validUntil: '2027-12-31' });
 
   const notify = (m) => {
@@ -170,6 +177,7 @@ function AdminCommandCenter() {
         api.get('/admin/config'),
         api.get('/support/tickets'),
         api.get('/admin/products/history'),
+        api.get('/admin/cities'),
       ]);
       const fulfilledCount = results.filter((r) => r.status === 'fulfilled').length;
       if (fulfilledCount === 0) {
@@ -179,7 +187,9 @@ function AdminCommandCenter() {
       const val = (idx, fallback) => (results[idx].status === 'fulfilled' ? results[idx].value.data.data : fallback);
       setOverview(val(0, null));
       setUsersList(val(1, []));
-      setSellers(val(2, []));
+      const stores = val(2, []);
+      setSellers(stores);
+      setStoreZoneSelections(Object.fromEntries(stores.map((store) => [store._id, store.cityZone?._id || ''])));
       setProductsList(val(3, []));
       if (results[3].status === 'fulfilled' && results[3].value.data.meta?.counts) {
         setProductCounts(results[3].value.data.meta.counts);
@@ -199,6 +209,7 @@ function AdminCommandCenter() {
       setSettlements(val(7, []));
       setLedger(val(8, []));
       setZones(val(9, []));
+      setCityLaunches(val(14, []));
       setCoupons(val(10, []));
       setConfig(val(11, null));
       setTickets(val(12, []));
@@ -262,8 +273,11 @@ function AdminCommandCenter() {
 
   useEffect(() => {
     if (!user) return;
+    const refreshLocations = () => api.get('/admin/locations').then(r => setLocationData(r.data?.data?.locations || [])).catch(() => {});
+    refreshLocations();
+    const timer = setInterval(refreshLocations, 15000);
     const token = localStorage.getItem('waynemart_admin_token');
-    if (!token) return;
+    if (!token) { clearInterval(timer); return; }
     const socket = io(SOCKET_URL, {
       auth: { token },
       transports: ['websocket', 'polling'],
@@ -281,8 +295,9 @@ function AdminCommandCenter() {
       notify(`Dispatch alert: Order #${d.orderNumber} needs manual assignment`);
       loadAll();
     });
-    socket.on('fleet:location_update', () => loadAll());
+    socket.on('fleet:location_update', refreshLocations);
     return () => {
+      clearInterval(timer);
       socket.disconnect();
     };
   }, [user?.id]);
@@ -342,9 +357,41 @@ function AdminCommandCenter() {
   };
 
   const updateSellerStatus = async (storeId, status) => {
-    await api.patch(`/admin/sellers/${storeId}/status`, { status });
-    notify(`Store status set to ${status}`);
-    await loadAll();
+    try {
+      await api.patch(`/admin/sellers/${storeId}/status`, { status });
+      notify(`Store status set to ${status}`);
+      await loadAll();
+    } catch (err) { notify(err?.response?.data?.message || 'Store status update failed'); }
+  };
+
+  const assignStoreZone = async (storeId, verifyGps) => {
+    try {
+      const res = await api.patch(`/admin/sellers/${storeId}/service-zone`, { zoneId: storeZoneSelections[storeId], verifyGps });
+      notify(res.data?.message || (verifyGps === false ? 'Store GPS verification rejected' : 'Matching service zone saved'));
+      await loadAll();
+    } catch (err) { notify(err?.response?.data?.message || 'Zone assignment failed'); }
+  };
+
+  const reviewSellerApplication = async (storeId, action) => {
+    const reason = sellerReviewReasons[storeId] || '';
+    if (action !== 'APPROVE' && reason.trim().length < 5) { notify('Rejection/correction ke liye kam se kam 5 characters ka reason likhein.'); return; }
+    try {
+      const res = await api.patch(`/admin/sellers/${storeId}/review`, { action, reason });
+      notify(res.data?.message || (action === 'APPROVE' ? 'Seller application approved' : action === 'REJECT' ? 'Seller application rejected' : 'Correction requested'));
+      await loadAll();
+    } catch (err) {
+      const data = err?.response?.data;
+      notify(`${data?.message || 'Seller review failed'}${data?.code ? ` (${data.code})` : ''}`);
+    }
+  };
+
+  const openSellerDocument = async (storeId, doc) => {
+    try {
+      const response = await api.get(doc.url, { responseType: 'blob' });
+      const url = URL.createObjectURL(response.data);
+      window.open(url, '_blank', 'noopener,noreferrer');
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err) { notify(err?.response?.data?.message || 'Document could not be opened'); }
   };
 
   const openProductReview = async (prod) => {
@@ -379,10 +426,12 @@ function AdminCommandCenter() {
 
   const updatePartnerStatus = async (partnerId, status, operatingZones = partnerZones[partnerId] || []) => {
     try {
+      const activeZoneIds = new Set(zones.filter((zone) => zone.isActive).map((zone) => String(zone._id)));
+      const validOperatingZones = operatingZones.filter((zoneId) => activeZoneIds.has(String(zoneId)));
       await api.patch(`/admin/delivery-partners/${partnerId}/status`, {
         status,
         verified: status === 'ACTIVE',
-        operatingZones,
+        operatingZones: validOperatingZones,
       });
       notify(`Delivery partner updated to ${status}`);
       await loadAll();
@@ -432,6 +481,13 @@ function AdminCommandCenter() {
 
   const handleAddZone = async (e) => {
     e.preventDefault();
+    if (!Number.isFinite(Number(newZone.lat)) || !Number.isFinite(Number(newZone.lng)) || Number(newZone.lat) === 0 && Number(newZone.lng) === 0) {
+      notify('Enter the real zone center GPS coordinates.');
+      return;
+    }
+    let geofencePolygon;
+    try { geofencePolygon = newZone.geofenceJson.trim() ? JSON.parse(newZone.geofenceJson) : undefined; }
+    catch { notify('Zone boundary must be valid GeoJSON Polygon or MultiPolygon'); return; }
     await api.post('/admin/zones', {
       city: newZone.city,
       state: newZone.state,
@@ -439,9 +495,84 @@ function AdminCommandCenter() {
       zoneCode: newZone.zoneCode,
       pincodes: newZone.pincodes.split(',').map((p) => p.trim()),
       center: { type: 'Point', coordinates: [Number(newZone.lng), Number(newZone.lat)] },
+      radiusKm: Number(newZone.radiusKm),
+      ...(geofencePolygon ? { geofencePolygon } : {}),
+      isActive: true,
     });
     notify('City zone saved');
     await loadAll();
+  };
+
+  const handleCreateCity = async (e) => {
+    e.preventDefault();
+    try {
+      const boundary = newCity.boundaryJson.trim() ? JSON.parse(newCity.boundaryJson) : undefined;
+      await api.post('/admin/cities', {
+        city: newCity.city,
+        state: newCity.state,
+        isQuickCommerceActive: newCity.isQuickCommerceActive,
+        maxDeliveryRadiusKm: Number(newCity.maxDeliveryRadiusKm),
+        minOrderValue: Number(newCity.minOrderValue),
+        pricingRules: {
+          baseDeliveryFee: Number(newCity.baseDeliveryFee),
+          perKmFee: Number(newCity.perKmFee),
+          freeDeliveryMinOrder: Number(newCity.freeDeliveryMinOrder),
+        },
+        ...(boundary ? { boundary } : {}),
+      });
+      setNewCity({ city: '', state: '', maxDeliveryRadiusKm: 10, minOrderValue: 99, baseDeliveryFee: 29, perKmFee: 5, freeDeliveryMinOrder: 499, isQuickCommerceActive: false, boundaryJson: '' });
+      notify('City launch configuration saved');
+      await loadAll();
+    } catch (err) {
+      notify(err?.response?.data?.message || 'City config or GeoJSON boundary is invalid');
+    }
+  };
+
+  const saveCityLaunch = async (city) => {
+    try {
+      const boundary = typeof city.boundaryEditor === 'string'
+        ? (city.boundaryEditor.trim() ? JSON.parse(city.boundaryEditor) : null)
+        : city.boundary;
+      const res = await api.patch(`/admin/cities/${city._id}`, {
+        city: city.city,
+        state: city.state,
+        isQuickCommerceActive: city.isQuickCommerceActive,
+        maxDeliveryRadiusKm: Number(city.maxDeliveryRadiusKm),
+        minOrderValue: Number(city.minOrderValue),
+        pricingRules: {
+          ...(city.pricingRules || {}),
+          baseDeliveryFee: Number(city.pricingRules?.baseDeliveryFee ?? 29),
+          perKmFee: Number(city.pricingRules?.perKmFee ?? 5),
+          freeDeliveryMinOrder: Number(city.pricingRules?.freeDeliveryMinOrder ?? 499),
+        },
+        boundary,
+      });
+      notify(res.data?.message || 'City settings saved');
+      await loadAll();
+    } catch (err) { notify(err?.response?.data?.message || 'Could not save city settings'); }
+  };
+
+  const toggleCityLaunch = async (city) => {
+    try {
+      await api.patch(`/admin/cities/${city._id}`, {
+        city: city.city,
+        state: city.state,
+        isQuickCommerceActive: !city.isQuickCommerceActive,
+        maxDeliveryRadiusKm: city.maxDeliveryRadiusKm,
+        minOrderValue: city.minOrderValue,
+        pricingRules: city.pricingRules,
+      });
+      notify(`${city.city} Quick Commerce ${city.isQuickCommerceActive ? 'paused' : 'launched'}`);
+      await loadAll();
+    } catch (err) { notify(err?.response?.data?.message || 'Could not change city launch status'); }
+  };
+
+  const toggleZone = async (zone) => {
+    try {
+      await api.patch(`/admin/zones/${zone._id}`, { isActive: !zone.isActive });
+      notify(`${zone.zoneName} ${zone.isActive ? 'deactivated' : 'activated'}`);
+      await loadAll();
+    } catch (err) { notify(err?.response?.data?.message || 'Could not update service zone'); }
   };
 
   const handleAddCoupon = async (e) => {
@@ -536,6 +667,7 @@ function AdminCommandCenter() {
     { id: 'orders', label: 'Orders Control', icon: ClipboardList },
     { id: 'dispatch', label: '10KM Dispatch', icon: Radio, badge: dispatchData?.unassignedOrders?.length || undefined },
     { id: 'delivery', label: 'Delivery Fleet', icon: Bike },
+    { id: 'locations', label: 'Location Monitor', icon: MapPin },
     { id: 'finance', label: 'Finance & Payouts', icon: Wallet },
     { id: 'platform', label: 'Zones & Config', icon: Settings },
     ...(user.role === 'SUPER_ADMIN' ? [{ id: 'governance', label: 'Support & Audit', icon: AlertOctagon }] : [{ id: 'governance', label: 'Support Queue', icon: AlertOctagon }]),
@@ -823,6 +955,7 @@ function AdminCommandCenter() {
                   <option value="REJECTED">Rejected</option>
                 </select>
               </div>
+              {filteredSellers.some((store) => store.location?.coordinates?.length === 2) && <AdminLocationMap locations={filteredSellers.filter((store) => store.location?.coordinates?.length === 2).map((store) => ({ id: store._id, type: 'STORE', name: store.name, address: store.address, coordinates: store.location.coordinates, status: `${store.status} · ${store.addressVerified ? 'GPS VERIFIED' : 'GPS PENDING'}` }))} />}
               {filteredSellers.map((s) => (
                 <div key={s._id} className="themed-card rounded-[26px] p-5 flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -848,11 +981,23 @@ function AdminCommandCenter() {
                         ? `GPS Pin [lng, lat]: [${s.location.coordinates[0].toFixed(4)}, ${s.location.coordinates[1].toFixed(4)}] • Radius: ${s.serviceRadiusKm} km`
                         : 'GPS Pin: Manual address (no map coordinates saved)'}
                     </p>
+                    <p className="text-[11px] font-bold mt-1" style={{ color: ['READY'].includes(s.locationConfigStatus) ? 'var(--botanical)' : '#b45309' }}>
+                      Location config: {s.locationConfigStatus || 'CHECK_REQUIRED'} · Zone: {s.cityZone?.zoneName || 'Not assigned'}
+                    </p>
+                    {!s.requiredDocumentsPresent && <p className="text-[11px] font-bold mt-1 text-red-700">Approval blocked: secure identity and business documents are missing or unreadable.</p>}
+                    <div className="mt-2 flex flex-wrap gap-2">{(s.documents?.documentUrls || []).map((doc, index) => <button key={`${doc.url}-${index}`} type="button" onClick={() => openSellerDocument(s._id, doc)} className="text-[11px] underline font-semibold">View {doc.name || 'Business document'}</button>)}</div>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    <button onClick={() => updateSellerStatus(s._id, 'ACTIVE')} className="px-3.5 py-1.5 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--botanical)' }}>
-                      Approve / Activate
-                    </button>
+                    <select aria-label={`Service zone for ${s.name}`} value={storeZoneSelections[s._id] || ''} onChange={(e) => setStoreZoneSelections(v => ({ ...v, [s._id]: e.target.value }))} className="px-3 py-2 rounded-full text-xs border bg-white">
+                      <option value="">Select matching active zone</option>
+                      {zones.filter((zone) => zone.isActive).map((zone) => <option key={zone._id} value={zone._id}>{zone.zoneName} · {zone.city}</option>)}
+                    </select>
+                    <button onClick={() => assignStoreZone(s._id, true)} className="px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer">Assign Zone &amp; Verify GPS</button>
+                    {s.addressVerified && <button onClick={() => assignStoreZone(s._id, false)} className="px-3.5 py-1.5 rounded-full text-xs font-bold border text-red-800 cursor-pointer">Reject GPS</button>}
+                    <input value={sellerReviewReasons[s._id] || ''} onChange={(e) => setSellerReviewReasons(v => ({...v,[s._id]:e.target.value}))} placeholder="Reject/correction reason" className="w-48 px-3 py-1.5 rounded-full text-xs border" />
+                    <button onClick={() => reviewSellerApplication(s._id, 'APPROVE')} className="px-3.5 py-1.5 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--botanical)' }}>Approve application</button>
+                    <button onClick={() => reviewSellerApplication(s._id, 'REQUEST_CORRECTION')} className="px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer">Request correction</button>
+                    <button onClick={() => reviewSellerApplication(s._id, 'REJECT')} className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-red-100 text-red-800 cursor-pointer">Reject application</button>
                     <button onClick={() => updateSellerStatus(s._id, 'SUSPENDED')} className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-amber-100 text-amber-900 cursor-pointer">
                       Suspend
                     </button>
@@ -1059,6 +1204,17 @@ function AdminCommandCenter() {
             </div>
           )}
 
+          {tab === 'locations' && (
+            <section className="space-y-4">
+              <h2 className="font-editorial text-3xl font-bold">Location Monitoring</h2>
+              <div className="flex flex-wrap gap-3">{[['CUSTOMER','Customers'],['STORE','Stores'],['RIDER','Delivery Boys']].map(([key,label]) => <label key={key} className="flex items-center gap-2 rounded-full border px-3 py-2 text-sm"><input type="checkbox" checked={locationFilters[key]} onChange={e => setLocationFilters(v => ({...v,[key]:e.target.checked}))}/>{label}</label>)}</div>
+              <div className="flex flex-wrap gap-4 text-xs"><span className="text-blue-700">● Customer</span><span className="text-green-700">● Seller / Store</span><span className="text-orange-600">● Online rider</span><span className="text-gray-500">● Offline / stale last known</span></div>
+              <AdminLocationMap locations={locationData.filter(x=>locationFilters[x.type])} />
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{locationData.filter(x=>locationFilters[x.type]).map(x=>{const c=x.coordinates || x.lastKnownCoordinates; const colors={CUSTOMER:'#2563eb',STORE:'#16a34a',RIDER:'#f97316'}; return <article key={`${x.type}-${x.id}`} className="themed-card rounded-2xl p-4 border-l-4" style={{borderLeftColor:colors[x.type]}}><div className="font-bold">{x.name} <span className="text-xs opacity-70">{x.type}</span></div><p className="text-sm">{x.address?.line1 || x.address?.street || x.address?.city || ''}</p><p className="text-xs opacity-75">{c ? `${c[1].toFixed(5)}, ${c[0].toFixed(5)}` : 'Coordinates unavailable'} · {x.status}{x.gpsFresh === false ? ' · Stale GPS (not live)' : ''}</p>{x.type==='RIDER' && <p className="text-xs opacity-70">Accuracy: {x.accuracyMeters ?? 'unknown'} m · Updated: {x.updatedAt ? new Date(x.updatedAt).toLocaleString() : 'never'}</p>}{x.orderNumber && <p className="text-xs">Order #{x.orderNumber}</p>}</article>})}</div>
+              <p className="text-xs opacity-70">Data refreshes every 15 seconds and on rider location events. Stale rider coordinates are labeled offline and are never presented as live.</p>
+            </section>
+          )}
+
           {tab === 'orders' && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1174,7 +1330,7 @@ function AdminCommandCenter() {
           )}
 
           {tab === 'platform' && (
-            <div className="grid lg:grid-cols-3 gap-5">
+            <div className="grid lg:grid-cols-2 2xl:grid-cols-4 gap-5">
               {config && (
                 <form onSubmit={handleSaveConfig} className="themed-card rounded-[26px] p-5 space-y-2.5">
                   <h3 className="font-editorial text-2xl font-bold">Commissions & 10KM Dispatch</h3>
@@ -1207,19 +1363,53 @@ function AdminCommandCenter() {
                 </form>
               )}
 
+              <form onSubmit={handleCreateCity} className="themed-card rounded-[26px] p-5 space-y-2.5">
+                <h3 className="font-editorial text-2xl font-bold">City Launch Management</h3>
+                <input required minLength={2} placeholder="City" value={newCity.city} onChange={(e) => setNewCity({ ...newCity, city: e.target.value })} className="w-full px-3 py-2 rounded-xl text-xs border" />
+                <input required minLength={2} placeholder="State" value={newCity.state} onChange={(e) => setNewCity({ ...newCity, state: e.target.value })} className="w-full px-3 py-2 rounded-xl text-xs border" />
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="text-[11px] font-semibold">Max delivery radius (km)<input required type="number" min="1" max="50" value={newCity.maxDeliveryRadiusKm} onChange={(e) => setNewCity({ ...newCity, maxDeliveryRadiusKm: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-xl text-xs border" /></label>
+                  <label className="text-[11px] font-semibold">Minimum order ₹<input required type="number" min="0" value={newCity.minOrderValue} onChange={(e) => setNewCity({ ...newCity, minOrderValue: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-xl text-xs border" /></label>
+                  <label className="text-[11px] font-semibold">Base delivery ₹<input required type="number" min="0" value={newCity.baseDeliveryFee} onChange={(e) => setNewCity({ ...newCity, baseDeliveryFee: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-xl text-xs border" /></label>
+                  <label className="text-[11px] font-semibold">Per km ₹<input required type="number" min="0" value={newCity.perKmFee} onChange={(e) => setNewCity({ ...newCity, perKmFee: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-xl text-xs border" /></label>
+                </div>
+                <label className="flex items-center gap-2 text-xs font-bold"><input type="checkbox" checked={newCity.isQuickCommerceActive} onChange={(e) => setNewCity({ ...newCity, isQuickCommerceActive: e.target.checked })} />Launch Quick Commerce now</label>
+                <textarea rows={3} placeholder="Optional city GeoJSON Polygon/MultiPolygon boundary" value={newCity.boundaryJson} onChange={(e) => setNewCity({ ...newCity, boundaryJson: e.target.value })} className="w-full px-3 py-2 rounded-xl text-xs border font-mono" />
+                <button type="submit" className="w-full py-2.5 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>Add City Configuration</button>
+                <div className="space-y-2 pt-2 max-h-96 overflow-auto">
+                  {cityLaunches.map((city) => (
+                    <div key={city._id} className="p-3 rounded-xl space-y-2" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      <div className="flex justify-between items-center gap-2"><strong className="text-sm">{city.city}, {city.state}</strong><span className={`text-[10px] font-bold ${city.isQuickCommerceActive ? 'text-emerald-700' : 'text-amber-800'}`}>{city.isQuickCommerceActive ? 'LIVE' : 'PAUSED'}</span></div>
+                      <div className="grid grid-cols-2 gap-1.5 text-[10px] opacity-75"><span>Zones: {city.metrics?.activeZones || 0}</span><span>Stores active/pending: {city.metrics?.activeStores || 0}/{city.metrics?.pendingStores || 0}</span><span>Online riders: {city.metrics?.onlinePartners || 0}</span><span>Orders today: {city.metrics?.todayOrders || 0}</span><span>Failed dispatch: {city.metrics?.failedAttempts || 0}</span><span>GPS errors: {city.metrics?.gpsValidationErrors || 0}</span><span>Zone coverage issues: {city.metrics?.zoneCoverageIssues || 0}</span></div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <label className="text-[10px]">Radius km<input type="number" min="1" max="50" value={city.maxDeliveryRadiusKm} onChange={(e) => setCityLaunches((items) => items.map((item) => item._id === city._id ? { ...item, maxDeliveryRadiusKm: Number(e.target.value) } : item))} className="w-full px-2 py-1 rounded-lg border" /></label>
+                        <label className="text-[10px]">Min order ₹<input type="number" min="0" value={city.minOrderValue} onChange={(e) => setCityLaunches((items) => items.map((item) => item._id === city._id ? { ...item, minOrderValue: Number(e.target.value) } : item))} className="w-full px-2 py-1 rounded-lg border" /></label>
+                        <label className="text-[10px]">Base delivery ₹<input type="number" min="0" value={city.pricingRules?.baseDeliveryFee ?? 29} onChange={(e) => setCityLaunches((items) => items.map((item) => item._id === city._id ? { ...item, pricingRules: { ...item.pricingRules, baseDeliveryFee: Number(e.target.value) } } : item))} className="w-full px-2 py-1 rounded-lg border" /></label>
+                        <label className="text-[10px]">Per km ₹<input type="number" min="0" value={city.pricingRules?.perKmFee ?? 5} onChange={(e) => setCityLaunches((items) => items.map((item) => item._id === city._id ? { ...item, pricingRules: { ...item.pricingRules, perKmFee: Number(e.target.value) } } : item))} className="w-full px-2 py-1 rounded-lg border" /></label>
+                      </div>
+                      <textarea rows={2} value={city.boundaryEditor ?? JSON.stringify(city.boundary || {})} onChange={(e) => setCityLaunches((items) => items.map((item) => item._id === city._id ? { ...item, boundaryEditor: e.target.value } : item))} placeholder="City GeoJSON Polygon/MultiPolygon boundary" className="w-full px-2 py-1 rounded-lg border text-[10px] font-mono" />
+                      <div className="flex gap-2"><button type="button" onClick={() => saveCityLaunch(city)} className="flex-1 py-1.5 rounded-full border text-[10px] font-bold">Save limits</button><button type="button" onClick={() => toggleCityLaunch(city)} className="flex-1 py-1.5 rounded-full text-[10px] font-bold text-white" style={{ backgroundColor: city.isQuickCommerceActive ? '#a32127' : 'var(--botanical)' }}>{city.isQuickCommerceActive ? 'Pause City' : 'Launch City'}</button></div>
+                    </div>
+                  ))}
+                </div>
+              </form>
+
               <form onSubmit={handleAddZone} className="themed-card rounded-[26px] p-5 space-y-2.5">
                 <h3 className="font-editorial text-2xl font-bold">City & Zone Geofences ({zones.length})</h3>
-                <input required placeholder="City" value={newZone.city} onChange={(e) => setNewZone({ ...newZone, city: e.target.value })} className="w-full px-3 py-2 rounded-xl text-xs border" />
+                <div className="grid grid-cols-2 gap-2"><input required placeholder="City" value={newZone.city} onChange={(e) => setNewZone({ ...newZone, city: e.target.value })} className="w-full px-3 py-2 rounded-xl text-xs border" /><input required placeholder="State" value={newZone.state} onChange={(e) => setNewZone({ ...newZone, state: e.target.value })} className="w-full px-3 py-2 rounded-xl text-xs border" /></div>
                 <input required placeholder="Zone Name" value={newZone.zoneName} onChange={(e) => setNewZone({ ...newZone, zoneName: e.target.value })} className="w-full px-3 py-2 rounded-xl text-xs border" />
                 <input required placeholder="Zone Code (e.g. BLR-IND)" value={newZone.zoneCode} onChange={(e) => setNewZone({ ...newZone, zoneCode: e.target.value })} className="w-full px-3 py-2 rounded-xl text-xs border" />
                 <input required placeholder="Pincodes comma-separated" value={newZone.pincodes} onChange={(e) => setNewZone({ ...newZone, pincodes: e.target.value })} className="w-full px-3 py-2 rounded-xl text-xs border" />
+                <div className="grid grid-cols-3 gap-2"><input required type="number" step="any" placeholder="Center lat" value={newZone.lat} onChange={(e) => setNewZone({ ...newZone, lat: e.target.value })} className="px-2 py-2 rounded-xl text-xs border" /><input required type="number" step="any" placeholder="Center lng" value={newZone.lng} onChange={(e) => setNewZone({ ...newZone, lng: e.target.value })} className="px-2 py-2 rounded-xl text-xs border" /><input required type="number" min="1" max="50" placeholder="Radius km" value={newZone.radiusKm} onChange={(e) => setNewZone({ ...newZone, radiusKm: e.target.value })} className="px-2 py-2 rounded-xl text-xs border" /></div>
+                <textarea rows={2} placeholder="Optional zone GeoJSON Polygon/MultiPolygon" value={newZone.geofenceJson} onChange={(e) => setNewZone({ ...newZone, geofenceJson: e.target.value })} className="w-full px-3 py-2 rounded-xl text-xs border font-mono" />
                 <button type="submit" className="w-full py-2.5 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-accent)' }}>
                   Save Serviceable Zone
                 </button>
                 <div className="space-y-1 pt-2 max-h-32 overflow-y-auto text-xs">
                   {zones.map((z) => (
                     <div key={z._id} className="p-2 rounded-xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                      <strong>{z.zoneCode}</strong> • {z.zoneName}, {z.city}
+                      <div className="flex items-center justify-between gap-2"><span><strong>{z.zoneCode}</strong> • {z.zoneName}, {z.city}</span><button type="button" onClick={() => toggleZone(z)} className="underline font-semibold">{z.isActive ? 'Deactivate' : 'Activate'}</button></div>
+                      <label className="flex items-center gap-2">Radius (km)<input type="number" min="1" max="50" value={z.radiusKm} onChange={(e) => setZones((items) => items.map((item) => item._id === z._id ? { ...item, radiusKm: Number(e.target.value) } : item))} className="w-20 px-2 py-1 rounded border" /><button type="button" onClick={async () => { try { await api.patch(`/admin/zones/${z._id}`, { radiusKm: z.radiusKm }); notify('Zone radius saved'); await loadAll(); } catch (err) { notify(err?.response?.data?.message || 'Could not save zone radius'); } }} className="underline font-semibold">Save</button></label>
                     </div>
                   ))}
                 </div>

@@ -25,6 +25,8 @@ function presentUser(userDoc) {
     phone: u.phone || '',
     avatar: u.avatar || '',
     role: u.role,
+    sellerApprovalStatus: u.sellerApprovalStatus,
+    sellerApprovalReason: u.sellerApprovalReason || '',
     customPermissions: u.customPermissions || [],
     isActive: u.isActive,
     walletBalance: u.walletBalance || 0,

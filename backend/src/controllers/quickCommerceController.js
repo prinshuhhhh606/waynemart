@@ -6,8 +6,10 @@ const PlatformConfig = require('../models/PlatformConfig');
 const { sendSuccess, sendError } = require('../views/apiResponseView');
 const { parseOptionalCoordinates } = require('../services/addressValidationService');
 const { haversineDistanceKm } = require('../services/pricingService');
-const { PUBLIC_PRODUCT_FILTER, isProductPubliclyVisible, getActiveStoreIds } = require('../services/productVisibilityService');
+const { PUBLIC_PRODUCT_FILTER, isProductPubliclyVisible, addProductAvailability, getPublicStoreIds } = require('../services/productVisibilityService');
 const { cacheGet, cacheSet } = require('../config/redis');
+const { getCustomerDeliveryCoverage, getStoreDeliveryCoverage } = require('../services/cityLaunchService');
+const { computeRouteStats } = require('../services/trackingService');
 
 const QUICK_CATEGORIES = [
   { id: 'Groceries', name: 'Groceries', tagline: 'Staples, rice, oils & grains', icon: 'wheat' },
@@ -20,7 +22,7 @@ const QUICK_CATEGORIES = [
 ];
 
 const LIST_PRODUCT_PROJECTION =
-  'name brand sku slug category subCategory condition unitLabel images sellingPrice mrp discountPercent gstPercent availableStock minStockAlert isAvailable isOutOfStock isFeatured store ratingAverage ratingCount totalSold viewsCount variants expiryDate';
+  'name brand sku slug category subCategory condition unitLabel images sellingPrice mrp discountPercent gstPercent availableStock minStockAlert isAvailable isOutOfStock isFeatured store ratingAverage ratingCount totalSold viewsCount variants expiryDate approvalStatus publicationStatus isPublished isDeleted';
 
 async function getCategories(_req, res) {
   res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
@@ -39,13 +41,13 @@ async function getNearbyStores(req, res, next) {
   try {
     res.set('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
     const validCoords = parseOptionalCoordinates(req.query.lat, req.query.lng);
-    const radiusKm = Number(req.query.radiusKm ?? 15);
+    if (!validCoords) return sendError(res, { status: 400, message: 'Choose your delivery location on the map or enable GPS to find deliverable stores.', code: 'CUSTOMER_GPS_REQUIRED' });
     const category = req.query.category || '';
     const city = req.query.city || '';
+    const { launch, zone: customerZone } = await getCustomerDeliveryCoverage({ coordinates: validCoords, city, state: req.query.state || '' });
 
-    const cacheKey = validCoords
-      ? `nearby:${validCoords[1].toFixed(3)}:${validCoords[0].toFixed(3)}:${radiusKm}:${category}:${city}`
-      : `nearby:browse:${category}:${city}`;
+    const radiusKm = Number(launch.maxDeliveryRadiusKm || 10);
+    const cacheKey = `nearby:${validCoords[1].toFixed(3)}:${validCoords[0].toFixed(3)}:${radiusKm}:${category}:${launch._id}:${customerZone._id}`;
     const cached = await cacheGet(cacheKey);
     if (cached) {
       return sendSuccess(res, { data: cached });
@@ -53,47 +55,50 @@ async function getNearbyStores(req, res, next) {
 
     const query = {
       status: 'ACTIVE',
-    };
-    if (validCoords) {
-      query.location = {
+      isPaused: false,
+      cityZone: { $exists: true },
+      'address.city': new RegExp(`^${String(launch.city).trim().replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}$`, 'i'),
+      location: {
         $nearSphere: {
           $geometry: { type: 'Point', coordinates: validCoords },
           $maxDistance: radiusKm * 1000,
         },
-      };
-    }
+      },
+    };
     if (category && category !== 'ALL') {
       query.$or = [{ storeCategory: category }, { storeCategory: 'Multi-Category' }];
     }
-    if (city) {
-      query['address.city'] = new RegExp(city, 'i');
-    }
-
     const stores = await Store.find(query)
+      .populate('owner', 'sellerApprovalStatus isActive')
       .select('-bankDetails -documents.panNumber')
-      .limit(20)
+      .limit(40)
       .lean();
 
-    const enriched = stores.map((store) => {
-      const hasStoreCoords = Array.isArray(store.location?.coordinates) && store.location.coordinates.length === 2;
-      if (!validCoords || !hasStoreCoords) {
-        return {
-          ...store,
-          distanceKm: null,
-          etaMinutes: store.deliveryTimeMinutes || store.prepTimeMinutes || 15,
-          isServiceable: null,
-        };
-      }
-      const distanceKm = haversineDistanceKm(validCoords, store.location.coordinates);
-      const etaMinutes = Math.max(8, (store.prepTimeMinutes || 8) + Math.round(distanceKm * 2.5));
-      const isServiceable = distanceKm <= (store.serviceRadiusKm || 8) + 2;
+    const eligibleStores = [];
+    for (const store of stores) {
+      if (store.owner?.isActive === false || (store.owner?.sellerApprovalStatus && store.owner.sellerApprovalStatus !== 'APPROVED')) continue;
+      try {
+        const storeCoverage = await getStoreDeliveryCoverage(store);
+        if (String(storeCoverage.launch._id) !== String(launch._id)) continue;
+        const distanceKm = haversineDistanceKm(validCoords, store.location.coordinates);
+        const storeRadiusKm = Math.min(radiusKm, Number(store.serviceRadiusKm || radiusKm));
+        if (distanceKm > storeRadiusKm) continue;
+        eligibleStores.push({ store, distanceKm, storeRadiusKm });
+      } catch { /* Inactive city/zone or invalid store GPS is not deliverable. */ }
+    }
+    const enriched = await Promise.all(eligibleStores.slice(0, 20).map(async ({ store, distanceKm, storeRadiusKm }) => {
+      const route = await computeRouteStats(store.location.coordinates, validCoords).catch(() => null);
       return {
         ...store,
         distanceKm,
-        etaMinutes,
-        isServiceable,
+        roadDistanceKm: route?.distanceKm ?? null,
+        etaMinutes: route?.etaMinutes ?? null,
+        routeProvider: route?.provider || null,
+        maxDeliveryDistanceKm: storeRadiusKm,
+        city: launch.city,
+        isServiceable: true,
       };
-    });
+    }));
 
     await cacheSet(cacheKey, enriched, 30);
     return sendSuccess(res, { data: enriched });
@@ -131,8 +136,8 @@ async function getProducts(req, res, next) {
 
     const filter = { ...PUBLIC_PRODUCT_FILTER };
     if (storeId) {
-      const storeActive = await Store.exists({ _id: storeId, status: 'ACTIVE', isPaused: false });
-      if (!storeActive) {
+      const publicStoreIds = await getPublicStoreIds({ _id: storeId });
+      if (!publicStoreIds.length) {
         const emptyPayload = {
           data: [],
           meta: { total: 0, page: pageNum, limit: limitNum, totalPages: 0 },
@@ -140,10 +145,10 @@ async function getProducts(req, res, next) {
         await cacheSet(cacheKey, emptyPayload, 15);
         return sendSuccess(res, emptyPayload);
       }
-      filter.store = storeId;
+      filter.store = { $in: publicStoreIds };
     } else {
-      const activeStoreIds = await getActiveStoreIds();
-      filter.store = { $in: activeStoreIds };
+      const publicStoreIds = await getPublicStoreIds();
+      filter.store = { $in: publicStoreIds };
     }
     if (category && category !== 'ALL') filter.category = category;
     if (inStockOnly === 'true') filter.availableStock = { $gt: 0 };
@@ -191,7 +196,7 @@ async function getProducts(req, res, next) {
     const skip = (pageNum - 1) * limitNum;
     const products = await Product.find(filter)
       .select(LIST_PRODUCT_PROJECTION)
-      .populate('store', 'name slug deliveryTimeMinutes storeCategory address isPaused ratingAverage')
+      .populate({ path: 'store', select: 'name slug deliveryTimeMinutes storeCategory address isPaused status ratingAverage owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } })
       .sort(sortMap[sort] || sortMap.popular)
       .skip(skip)
       .limit(limitNum)
@@ -199,7 +204,7 @@ async function getProducts(req, res, next) {
     const total = skip === 0 && products.length < limitNum ? products.length : await Product.countDocuments(filter);
 
     const payload = {
-      data: products,
+      data: products.map((product) => addProductAvailability(product, product.store)),
       meta: { total, page: pageNum, limit: limitNum, totalPages: Math.ceil(total / limitNum) },
     };
     await cacheSet(cacheKey, payload, 20);
@@ -220,8 +225,8 @@ async function getProductDetails(req, res, next) {
     }
 
     const product = await Product.findById(req.params.id)
-      .populate('store', 'name slug address deliveryTimeMinutes prepTimeMinutes ratingAverage isPaused status minOrderValue')
-      .populate('frequentlyBoughtWith', 'name images sellingPrice mrp unitLabel availableStock store approvalStatus publicationStatus isPublished isAvailable')
+      .populate({ path: 'store', select: 'name slug address deliveryTimeMinutes prepTimeMinutes ratingAverage isPaused status minOrderValue owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } })
+      .populate({ path: 'frequentlyBoughtWith', select: 'name images sellingPrice mrp unitLabel availableStock store approvalStatus publicationStatus isPublished isAvailable', populate: { path: 'store', select: 'name status isPaused owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } } })
       .lean();
 
     if (!isProductPubliclyVisible(product, product?.store)) {
@@ -231,43 +236,43 @@ async function getProductDetails(req, res, next) {
     Product.updateOne({ _id: product._id }, { $inc: { viewsCount: 1 } }).catch(() => {});
     product.viewsCount = (product.viewsCount || 0) + 1;
 
-    const activeStoreIds = await getActiveStoreIds();
     const publicFrequentlyBought = (product.frequentlyBoughtWith || []).filter((item) =>
-      isProductPubliclyVisible(item)
-    );
+      isProductPubliclyVisible(item, item.store)
+    ).map((item) => addProductAvailability(item, item.store));
     product.frequentlyBoughtWith = publicFrequentlyBought;
+
+    const publicStoreIds = await getPublicStoreIds();
 
     const [reviews, recommendations, sameProductOtherSellers] = await Promise.all([
       Review.find({ product: product._id }).populate('customer', 'name').sort({ createdAt: -1 }).limit(10).lean(),
       Product.find({
         category: product.category,
         _id: { $ne: product._id },
-        store: { $in: activeStoreIds },
+        store: { $in: publicStoreIds },
         ...PUBLIC_PRODUCT_FILTER,
-        availableStock: { $gt: 0 },
       })
         .select(LIST_PRODUCT_PROJECTION)
-        .populate('store', 'name deliveryTimeMinutes')
+        .populate({ path: 'store', select: 'name deliveryTimeMinutes status isPaused owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } })
         .limit(6)
         .lean(),
       product.globalProduct
         ? Product.find({
             globalProduct: product.globalProduct,
             _id: { $ne: product._id },
-            store: { $in: activeStoreIds },
+            store: { $in: publicStoreIds },
             ...PUBLIC_PRODUCT_FILTER,
           })
             .select(LIST_PRODUCT_PROJECTION)
-            .populate('store', 'name deliveryTimeMinutes')
+            .populate({ path: 'store', select: 'name deliveryTimeMinutes status isPaused owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } })
             .lean()
         : [],
     ]);
 
     const detailData = {
-      product,
+      product: addProductAvailability(product, product.store),
       reviews,
-      outOfStockOrSimilarRecommendations: recommendations,
-      otherSellerListings: sameProductOtherSellers,
+      outOfStockOrSimilarRecommendations: recommendations.map((item) => addProductAvailability(item, item.store)),
+      otherSellerListings: sameProductOtherSellers.map((item) => addProductAvailability(item, item.store)),
     };
     await cacheSet(detailCacheKey, detailData, 20);
     return sendSuccess(res, { data: detailData });

@@ -230,9 +230,13 @@ const ProductCard = memo(function ProductCard({
         </div>
         <span
           className="absolute left-2.5 bottom-2.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white"
-          style={{ backgroundColor: product.availableStock > 0 ? 'var(--botanical)' : '#b91c1c' }}
+        style={{ backgroundColor: product.canPurchase === false || product.availableStock <= 0 ? '#b91c1c' : 'var(--botanical)' }}
         >
-          {product.availableStock > 0
+          {product.canPurchase === false && product.availabilityStatus === 'SELLER_OFFLINE'
+            ? 'Seller Offline'
+            : product.availabilityStatus === 'UNAVAILABLE'
+              ? 'Unavailable'
+            : product.availableStock > 0
             ? product.availableStock <= product.minStockAlert
               ? `Only ${product.availableStock} left`
               : 'In Stock'
@@ -255,7 +259,7 @@ const ProductCard = memo(function ProductCard({
 
           <button
             type="button"
-            disabled={product.availableStock <= 0 || cartPending}
+            disabled={product.canPurchase === false || product.availableStock <= 0 || cartPending}
             onClick={() => onAddToCart(product._id, '', product)}
             className="w-full sm:w-auto px-3 sm:px-3.5 py-2 rounded-full text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5 shadow-md cursor-pointer disabled:opacity-40 whitespace-nowrap active:scale-95 transition-transform"
             style={{ backgroundColor: added ? 'var(--botanical)' : 'var(--bg-noir)' }}
@@ -274,7 +278,7 @@ const ProductCard = memo(function ProductCard({
             ) : (
               <>
                 <ShoppingCart className="w-3.5 h-3.5" />
-                <span>{product.availableStock <= 0 ? 'Out' : 'Add to Cart'}</span>
+                <span>{product.availabilityStatus === 'SELLER_OFFLINE' ? 'Seller Offline' : product.availabilityStatus === 'UNAVAILABLE' ? 'Unavailable' : product.availableStock <= 0 ? 'Out' : 'Add to Cart'}</span>
               </>
             )}
           </button>
@@ -341,7 +345,6 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
   const [favoriteStoreIds, setFavoriteStoreIds] = useState([]);
   const [viewAllStores, setViewAllStores] = useState(false);
   const storeRailRef = useRef(null);
-  const loadMoreSentinelRef = useRef(null);
   const [toast, setToast] = useState('');
   const [loadingDiscovery, setLoadingDiscovery] = useState(() => !(initialDiscoveryCache?.stores?.length && initialDiscoveryCache?.categories?.length));
   const [discoveryError, setDiscoveryError] = useState('');
@@ -559,7 +562,10 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     }
     try {
       const payload = await dedupedFetch(discoveryKey, async () => {
-        const [catRes, storeRes] = await Promise.all([api.get('/quick-commerce/categories'), api.get(nearbyUrl)]);
+        const [catRes, storeRes] = await Promise.all([
+          api.get('/quick-commerce/categories'),
+          hasCoords ? api.get(nearbyUrl) : Promise.resolve({ data: { data: [] } }),
+        ]);
         return {
           categories: catRes.data.data || [],
           stores: storeRes.data.data || [],
@@ -594,18 +600,8 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     const queryStr = params.toString();
     const cacheKey = `catalog:${queryStr}`;
     const entry = !forceRefresh ? getCacheEntry(cacheKey, DEFAULT_STALE_MS) : null;
-    const isNextPage = page > 1;
-
     const mergePageItems = (incomingItems) => {
-      if (!isNextPage) {
-        setProducts(incomingItems || []);
-        return;
-      }
-      setProducts((prev) => {
-        const seen = new Set(prev.map((p) => p._id));
-        const nextItems = (incomingItems || []).filter((p) => !seen.has(p._id));
-        return [...prev, ...nextItems];
-      });
+      setProducts(incomingItems || []);
     };
 
     if (entry?.data) {
@@ -617,7 +613,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
       setLoadingMoreProducts(false);
       if (entry.isFresh) return;
       setIsRefreshingProducts(true);
-    } else if (isNextPage) {
+    } else if (products.length > 0) {
       setLoadingMoreProducts(true);
       setProductsError('');
     } else {
@@ -643,7 +639,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
       setTotalCatalogCount(payload.total);
       setProductsError('');
     } catch (err) {
-      if (!entry?.data && !isNextPage && products.length === 0) {
+      if (!entry?.data && products.length === 0) {
         setProductsError(err?.response?.data?.message || 'Unable to load products. Please check your connection and retry.');
       }
     } finally {
@@ -684,21 +680,6 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     const timer = setTimeout(fetchProducts, debounceMs);
     return () => clearTimeout(timer);
   }, [selectedStoreId, activeCategory, searchQuery, sortBy, inStockOnly, minPrice, maxPrice, conditionFilter, page]);
-
-  useEffect(() => {
-    const el = loadMoreSentinelRef.current;
-    if (!el || tab !== 'shop' || page >= totalPages || loadingProducts || loadingMoreProducts) return undefined;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          setPage((p) => (p < totalPages ? p + 1 : p));
-        }
-      },
-      { rootMargin: '420px 0px' }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [tab, page, totalPages, loadingProducts, loadingMoreProducts]);
 
   useEffect(() => {
     if (!checkingSession && !user && PROTECTED_TABS.includes(tab)) {
@@ -1495,13 +1476,13 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                           <div className="text-sm font-extrabold mt-1">₹{product.sellingPrice}</div>
                         </div>
                         <button
-                          disabled={product.availableStock <= 0 || pendingActionMap[`cart:${product._id}`]}
+                          disabled={product.canPurchase === false || product.availableStock <= 0 || pendingActionMap[`cart:${product._id}`]}
                           onClick={() => handleAddToCart(product._id, '', product)}
                           className="w-full py-2 min-h-[40px] rounded-full text-xs font-bold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
                           style={{ backgroundColor: 'var(--bg-noir)' }}
                         >
                           <ShoppingCart className="w-3.5 h-3.5" />
-                          <span>{product.availableStock <= 0 ? 'Out of Stock' : 'Add to Cart'}</span>
+                          <span>{product.availabilityStatus === 'SELLER_OFFLINE' ? 'Seller Offline' : product.availabilityStatus === 'UNAVAILABLE' ? 'Unavailable' : product.availableStock <= 0 ? 'Out of Stock' : 'Add to Cart'}</span>
                         </button>
                       </div>
                     </div>
@@ -1817,28 +1798,26 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
                   </div>
                 )}
 
-                <div ref={loadMoreSentinelRef} className="h-2" aria-hidden="true" />
-
-                {page < totalPages && (
-                  <div className="flex flex-col items-center justify-center gap-2 pt-2">
-                    <button
-                      type="button"
-                      disabled={loadingMoreProducts}
-                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                      className="px-6 py-2.5 rounded-full text-xs font-bold border inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                      style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)' }}
-                    >
-                      {loadingMoreProducts ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading more items...
-                        </>
-                      ) : (
-                        <>
-                          Load More ({products.length} of {totalCatalogCount}) <ChevronRight className="w-3.5 h-3.5" />
-                        </>
-                      )}
+                {totalPages > 1 && (
+                  <nav aria-label="Product pages" className="flex flex-wrap items-center justify-center gap-2 pt-5">
+                    <button type="button" disabled={page <= 1 || loadingMoreProducts}
+                      onClick={() => { setPage(p => Math.max(1, p - 1)); document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' }); }}
+                      className="px-4 py-2 rounded-full text-xs font-bold border inline-flex items-center gap-1 disabled:opacity-40">
+                      <ChevronLeft className="w-3.5 h-3.5" /> Previous
                     </button>
-                  </div>
+                    {Array.from({ length: totalPages }, (_, index) => index + 1)
+                      .filter(n => n === 1 || n === totalPages || Math.abs(n - page) <= 1)
+                      .map(n => <button key={n} type="button" disabled={loadingMoreProducts} aria-current={n === page ? 'page' : undefined}
+                        onClick={() => { setPage(n); document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' }); }}
+                        className="w-9 h-9 rounded-full text-xs font-bold border disabled:opacity-50"
+                        style={n === page ? { backgroundColor: 'var(--bg-noir)', color: 'white' } : { backgroundColor: 'var(--bg-card)' }}>{n}</button>)}
+                    <button type="button" disabled={page >= totalPages || loadingMoreProducts}
+                      onClick={() => { setPage(p => Math.min(totalPages, p + 1)); document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' }); }}
+                      className="px-4 py-2 rounded-full text-xs font-bold border inline-flex items-center gap-1 disabled:opacity-40">
+                      Next <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="w-full text-center text-[11px] opacity-65">Page {page} of {totalPages} · {totalCatalogCount} products</span>
+                  </nav>
                 )}
               </section>
 
@@ -2071,7 +2050,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
             onRefreshCart={fetchCart}
             onCheckoutComplete={() => {
               navigateTab('orders');
-              showToast('Order placed & confirmed! Switching to live tracking.');
+              showToast('Order placed successfully! Switching to live tracking.');
             }}
             onRequireAuth={() => openAuthPage('login', { type: 'cart' })}
           />

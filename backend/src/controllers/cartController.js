@@ -4,7 +4,18 @@ const Store = require('../models/Store');
 const { sendSuccess, sendError } = require('../views/apiResponseView');
 const { calculateStoreOrderPricing, haversineDistanceKm } = require('../services/pricingService');
 const { isProductPubliclyVisible } = require('../services/productVisibilityService');
+const { getCustomerDeliveryCoverage, getStoreDeliveryCoverage } = require('../services/cityLaunchService');
 const { parseOptionalCoordinates, hasValidGeoPoint } = require('../services/addressValidationService');
+
+function resolveDeliveryCoordinates({ queryCoordinates, selectedCity, defaultAddress }) {
+  if (queryCoordinates) return queryCoordinates;
+
+  // When the customer selected a specific address, never borrow GPS from the
+  // default address. The two addresses may be in different cities.
+  if (String(selectedCity || '').trim()) return null;
+
+  return hasValidGeoPoint(defaultAddress?.location) ? defaultAddress.location.coordinates : null;
+}
 
 async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
   let cart = await Cart.findOne({ user: user._id });
@@ -14,8 +25,14 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
 
   const queryCoords = parseOptionalCoordinates(lat, lng);
   const defaultAddr = user.addresses?.find((a) => a.isDefault) || null;
-  const deliveryCoords = queryCoords || (hasValidGeoPoint(defaultAddr?.location) ? defaultAddr.location.coordinates : null);
-  const deliveryCity = String(selectedCity || defaultAddr?.city || '').trim().toLowerCase();
+  const deliveryCoords = resolveDeliveryCoordinates({ queryCoordinates: queryCoords, selectedCity, defaultAddress: defaultAddr });
+  let customerCoverage = null;
+  let customerCoverageError = null;
+  if (deliveryCoords) {
+    try {
+      customerCoverage = await getCustomerDeliveryCoverage({ coordinates: deliveryCoords, city: selectedCity || defaultAddr?.city || '', state: defaultAddr?.state || '' });
+    } catch (err) { customerCoverageError = err; }
+  }
 
   // Group items by store
   const storeGroupsMap = new Map();
@@ -32,10 +49,10 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
   const [storeDocs, productDocs] =
     storeIdSet.size > 0
       ? await Promise.all([
-          Store.find({ _id: { $in: Array.from(storeIdSet) } }).lean(),
+          Store.find({ _id: { $in: Array.from(storeIdSet) } }).populate('owner', 'sellerApprovalStatus isActive').lean(),
           Product.find({ _id: { $in: Array.from(productIdSet) } })
             .select(
-              'name brand sku slug category unitLabel images sellingPrice mrp discountPercent gstPercent availableStock minStockAlert isAvailable isOutOfStock store variants approvalStatus publicationStatus isPublished'
+              'name brand sku slug category unitLabel images sellingPrice mrp discountPercent gstPercent availableStock minStockAlert isAvailable isOutOfStock store variants approvalStatus publicationStatus isPublished isDeleted deletedAt'
             )
             .lean(),
         ])
@@ -51,7 +68,18 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
 
   for (const [storeId, items] of storeGroupsMap.entries()) {
     const store = storeMap.get(storeId);
-    if (!store || store.status !== 'ACTIVE' || store.isPaused) continue;
+    if (!store || !isProductPubliclyVisible({ approvalStatus: 'APPROVED', publicationStatus: 'PUBLISHED', isPublished: true }, store)) continue;
+    let storeCoverage = null;
+    if (customerCoverage) {
+      try { storeCoverage = await getStoreDeliveryCoverage(store); } catch { storeCoverage = null; }
+    }
+    const sameCity = Boolean(customerCoverage && storeCoverage && String(customerCoverage.launch._id) === String(storeCoverage.launch._id));
+    const maxDistanceKm = sameCity ? Math.min(Number(customerCoverage.launch.maxDeliveryRadiusKm || 10), Number(store.serviceRadiusKm || 10)) : 0;
+    const distanceKm = deliveryCoords && Array.isArray(store.location?.coordinates) && store.location.coordinates.length === 2
+      ? Number(haversineDistanceKm(store.location.coordinates, deliveryCoords).toFixed(2))
+      : null;
+    const withinRadius = Number.isFinite(distanceKm) && distanceKm <= maxDistanceKm;
+    const effectiveMinOrderValue = Math.max(Number(store.minOrderValue || 0), Number(customerCoverage?.launch?.minOrderValue || 0));
 
     const validItems = [];
     for (const ci of items) {
@@ -74,6 +102,8 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
       couponCode: cart.couponCode,
       user,
       walletToUse: remainingWallet,
+      cityLaunch: customerCoverage?.launch,
+      allowMissingDeliveryCoords: !deliveryCoords,
     });
 
     remainingWallet = Math.max(0, remainingWallet - pricing.priceSnapshot.walletUsed);
@@ -85,8 +115,9 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
         _id: store._id,
         name: store.name,
         slug: store.slug,
+        status: store.status,
         address: store.address,
-        minOrderValue: store.minOrderValue,
+        minOrderValue: effectiveMinOrderValue,
         deliveryTimeMinutes: store.deliveryTimeMinutes,
         isPaused: store.isPaused,
       },
@@ -97,30 +128,28 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
         variantLabel: v.variantLabel,
         allowSubstitution: v.cartItem.allowSubstitution,
         priced: pricing.pricedItems[idx],
-        inStock: v.product.availableStock >= v.quantity && v.product.isAvailable,
+        inStock: v.product.availableStock >= v.quantity,
+        productAvailable: v.product.isAvailable === true,
+        canPurchase: sameCity && withinRadius && store.status === 'ACTIVE' && !store.isPaused && v.product.availableStock >= v.quantity && v.product.isAvailable === true,
       })),
-      meetsMinOrder: pricing.priceSnapshot.itemSubtotal >= (store.minOrderValue || 0),
+      meetsMinOrder: pricing.priceSnapshot.itemSubtotal >= effectiveMinOrderValue,
       ...(() => {
-        const hasCoords = deliveryCoords && hasValidGeoPoint(store.location);
-        const distanceKm = hasCoords
-          ? Number(haversineDistanceKm(store.location.coordinates, deliveryCoords).toFixed(2))
-          : null;
-        const maxRadiusKm = (store.serviceRadiusKm || 8) + 2;
-        const storeCity = String(store.address?.city || '').trim().toLowerCase();
-        let isServiceable = true;
+        const isServiceable = sameCity && withinRadius;
         let serviceabilityReason = '';
-        if (hasCoords && distanceKm > maxRadiusKm) {
-          isServiceable = false;
-          serviceabilityReason = `${store.name} delivers within ${maxRadiusKm} km (${distanceKm} km away).`;
-        } else if (!hasCoords && storeCity && deliveryCity && storeCity !== deliveryCity) {
-          isServiceable = false;
-          serviceabilityReason = `${store.name} delivers only within ${store.address.city} (selected address: ${selectedCity || defaultAddr?.city}).`;
-        }
+        if (!deliveryCoords) serviceabilityReason = 'Choose a delivery location with GPS to check Quick Commerce coverage.';
+        else if (customerCoverageError) serviceabilityReason = customerCoverageError.message;
+        else if (!sameCity) serviceabilityReason = 'Store and delivery location are not in the same launched Quick Commerce city.';
+        else if (!withinRadius) serviceabilityReason = `${store.name} is ${distanceKm} km away; city limit is ${maxDistanceKm} km.`;
         return {
           distanceKm,
           isServiceable,
           serviceabilityReason,
-          allItemsInStock: validItems.every((v) => (v.product.availableStock ?? 0) >= v.quantity && v.product.isAvailable),
+          // Seller online state is independent of whether this address is
+          // serviceable. A different city should show a coverage blocker,
+          // not incorrectly label an active seller as offline.
+          sellerAcceptingOrders: store.status === 'ACTIVE' && store.isPaused !== true,
+          allItemsInStock: validItems.every((v) => (v.product.availableStock ?? 0) >= v.quantity),
+          allProductsAvailable: validItems.every((v) => v.product.isAvailable === true),
         };
       })(),
       freeDeliveryEligible: pricing.freeDeliveryEligible,
@@ -131,7 +160,18 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
   }
 
   const checkoutBlockers = [];
+  if (!customerCoverage && storeBuckets.length) {
+    checkoutBlockers.push({ type: customerCoverageError?.code || 'CUSTOMER_GPS_REQUIRED', message: customerCoverageError?.message || 'Choose a delivery location with GPS to check Quick Commerce coverage.' });
+  }
   for (const bucket of storeBuckets) {
+    if (!bucket.sellerAcceptingOrders) {
+      checkoutBlockers.push({
+        type: 'STORE_UNAVAILABLE',
+        storeId: bucket.store._id,
+        storeName: bucket.store.name,
+        message: `${bucket.store.name} is currently offline and cannot accept orders.`,
+      });
+    }
     if (!bucket.meetsMinOrder) {
       const shortBy = Math.max(0, (bucket.store.minOrderValue || 0) - (bucket.priceSnapshot?.itemSubtotal || 0));
       checkoutBlockers.push({
@@ -143,7 +183,7 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
     }
     if (bucket.isServiceable === false) {
       checkoutBlockers.push({
-        type: 'OUT_OF_SERVICE_AREA',
+        type: bucket.serviceabilityReason?.includes('currently offline') ? 'STORE_UNAVAILABLE' : 'OUT_OF_SERVICE_AREA',
         storeId: bucket.store._id,
         storeName: bucket.store.name,
         message: bucket.serviceabilityReason,
@@ -155,6 +195,14 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
         storeId: bucket.store._id,
         storeName: bucket.store.name,
         message: `Some items in ${bucket.store.name} exceed currently available stock.`,
+      });
+    }
+    if (bucket.allProductsAvailable === false) {
+      checkoutBlockers.push({
+        type: 'PRODUCT_UNAVAILABLE',
+        storeId: bucket.store._id,
+        storeName: bucket.store.name,
+        message: `Some products from ${bucket.store.name} are currently unavailable.`,
       });
     }
   }
@@ -169,6 +217,7 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
     contactlessDelivery: cart.contactlessDelivery,
     deliveryInstructions: cart.deliveryInstructions,
     useWalletBalance: cart.useWalletBalance,
+    priceEstimateOnly: !deliveryCoords,
     combinedGrandTotal: Number(combinedGrandTotal.toFixed(2)),
     combinedSavings: Number(combinedSavings.toFixed(2)),
     allStoresMeetMinOrder: storeBuckets.every((b) => b.meetsMinOrder),
@@ -192,7 +241,7 @@ async function getCart(req, res, next) {
 async function addToCart(req, res, next) {
   try {
     const { productId, quantity = 1, variantLabel = '', allowSubstitution = true } = req.body;
-    const product = await Product.findById(productId).populate('store', 'status isPaused');
+    const product = await Product.findById(productId).populate({ path: 'store', select: 'status isPaused owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } });
     if (!isProductPubliclyVisible(product, product?.store)) {
       return sendError(res, { status: 404, message: 'Product not available', code: 'PRODUCT_UNAVAILABLE' });
     }
@@ -202,6 +251,9 @@ async function addToCart(req, res, next) {
         message: `Only ${product.availableStock} unit(s) available in stock`,
         code: 'INSUFFICIENT_STOCK',
       });
+    }
+    if (product.isAvailable !== true) {
+      return sendError(res, { status: 409, message: 'This product is currently unavailable', code: 'PRODUCT_UNAVAILABLE' });
     }
 
     let cart = await Cart.findOne({ user: req.user._id });
@@ -258,8 +310,8 @@ async function updateCartItemQuantity(req, res, next) {
     if (Number(quantity) <= 0) {
       cart.items.splice(idx, 1);
     } else {
-      const product = await Product.findById(productId).populate('store', 'status isPaused');
-      if (!isProductPubliclyVisible(product, product?.store) || product.availableStock < Number(quantity)) {
+      const product = await Product.findById(productId).populate({ path: 'store', select: 'status isPaused owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } });
+      if (!isProductPubliclyVisible(product, product?.store) || product.isAvailable !== true || product.availableStock < Number(quantity)) {
         return sendError(res, {
           status: 409,
           message: `Only ${product?.availableStock || 0} available in stock`,
@@ -314,4 +366,5 @@ module.exports = {
   updateCartItemQuantity,
   updateCartPreferences,
   clearCart,
+  resolveDeliveryCoordinates,
 };

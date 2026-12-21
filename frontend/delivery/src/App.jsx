@@ -866,13 +866,15 @@ function DeliveryPartnerApp() {
                         Pickup: {offer.store?.address?.line1}
                       </div>
                       <div className="text-xs opacity-75">
-                        {Number.isFinite(attempt?.distanceKm) ? `${attempt.distanceKm.toFixed(1)} km from you` : 'Distance unavailable'}
+                        {Number.isFinite(attempt?.distanceKm) ? `${attempt.distanceKm.toFixed(1)} km straight-line from you` : 'Distance unavailable'}
                         {' • '}
                         {Number.isFinite(attempt?.deliveryDistanceKm)
-                          ? `${attempt.deliveryDistanceKm.toFixed(1)} km to customer`
+                          ? `${attempt.deliveryDistanceKm.toFixed(1)} km straight-line to customer`
                           : 'Customer GPS unavailable'}
                         {' • '}
-                        ETA {attempt?.estimatedPickupMin || 2} min
+                        {Number.isFinite(attempt?.roadDistanceKm) ? `${attempt.roadDistanceKm.toFixed(1)} km road route to pickup` : 'Road distance unavailable'}
+                        {' · '}
+                        {Number.isFinite(attempt?.estimatedPickupMin) ? `ETA ${attempt.estimatedPickupMin} min` : 'Road ETA unavailable'}
                       </div>
                       <div className="text-xs opacity-75">
                         Estimated Payout:{' '}

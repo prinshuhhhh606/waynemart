@@ -174,11 +174,17 @@ async function registerSeller(req, res, next) {
       address,
       lat,
       lng,
-      documents,
+      documents = {},
       bankDetails,
     } = req.body;
 
     const cleanPhone = String(phone || '').trim();
+    if (!storeName || !address || lat === undefined || lng === undefined) {
+      return sendError(res, { status: 400, message: 'Store name, complete address, and actual store GPS pin are required for seller registration.', code: 'SELLER_STORE_DETAILS_REQUIRED' });
+    }
+    if (!(req.files?.identityDocument || []).length || !(req.files?.businessDocument || []).length) {
+      return sendError(res, { status: 400, message: 'Upload both identity and business registration documents.', code: 'SELLER_DOCUMENTS_REQUIRED' });
+    }
     const existing = await User.findOne({
       $or: [{ email: email.toLowerCase().trim() }, ...(cleanPhone ? [{ phone: cleanPhone }] : [])],
     });
@@ -206,6 +212,8 @@ async function registerSeller(req, res, next) {
       phone: cleanPhone,
       password,
       role: 'SELLER',
+      sellerApprovalStatus: 'PENDING_APPROVAL',
+      sellerApprovalReason: '',
       lastLoginAt: new Date(),
     });
 
@@ -233,7 +241,15 @@ async function registerSeller(req, res, next) {
         address: validatedAddress,
         addressVerified: false,
         ...(validCoords ? { location: { type: 'Point', coordinates: validCoords } } : {}),
-        documents: documents || {},
+        documents: {
+          // Keep applicant supplied document metadata, but never accept externally
+          // supplied document URLs as proof. Only private uploaded files are reviewable.
+          ...documents,
+          documentUrls: [
+            ...(req.files?.identityDocument || []).map((file) => ({ name: 'Identity Document', url: file.filename })),
+            ...(req.files?.businessDocument || []).map((file) => ({ name: 'Business Registration Document', url: file.filename })),
+          ],
+        },
         bankDetails: {
           accountHolder: bankDetails?.accountHolder || user.name,
           accountNumberMasked: acct.length > 4 ? `XXXX${acct.slice(-4)}` : 'XXXX0000',
@@ -243,6 +259,12 @@ async function registerSeller(req, res, next) {
         },
         status: 'PENDING_APPROVAL',
       });
+      store.documents.documentUrls = store.documents.documentUrls.map((doc) => ({
+        name: doc.name,
+        verified: doc.verified,
+        url: `/admin/sellers/${store._id}/documents/${doc.url}`,
+      }));
+      await store.save();
     }
 
     const tokens = await issueAuthTokens(user, req);
@@ -266,6 +288,7 @@ async function registerSeller(req, res, next) {
       data: { user: presentUser(user), store, ...tokens },
     });
   } catch (err) {
+    if (err.code === 11000) return sendError(res, { status: 409, message: 'Email, mobile, or seller registration is already in use.', code: 'ACCOUNT_EXISTS' });
     return next(err);
   }
 }

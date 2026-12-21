@@ -5,12 +5,13 @@ const Membership = require('../models/Membership');
 const QuickOrder = require('../models/QuickOrder');
 const { sendSuccess, sendError, presentUser } = require('../views/apiResponseView');
 const { createLedgerEntry } = require('../services/paymentService');
-const { PUBLIC_PRODUCT_FILTER, isProductPubliclyVisible, getActiveStoreIds } = require('../services/productVisibilityService');
+const { PUBLIC_PRODUCT_FILTER, isProductPubliclyVisible, addProductAvailability, getPublicStoreIds } = require('../services/productVisibilityService');
 const {
   buildStructuredAddress,
   normalizePhoneNumber,
   parseOptionalCoordinates,
 } = require('../services/addressValidationService');
+const { findCityForCoordinates } = require('../services/cityLaunchService');
 
 async function addAddress(req, res, next) {
   try {
@@ -35,6 +36,13 @@ async function addAddress(req, res, next) {
     }
     const resolvedPhone = normalizePhoneNumber(phone || user.phone, { required: true });
     const validCoords = parseOptionalCoordinates(lat, lng);
+    if (validCoords) {
+      const detectedCity = await findCityForCoordinates(validCoords);
+      if (detectedCity) {
+        structured.city = detectedCity.city;
+        structured.state = detectedCity.state;
+      }
+    }
 
     const markDefault = Boolean(isDefault);
     if (markDefault) {
@@ -113,6 +121,13 @@ async function editAddress(req, res, next) {
     } else if (lat !== undefined || lng !== undefined) {
       const validCoords = parseOptionalCoordinates(lat, lng);
       addr.location = validCoords ? { type: 'Point', coordinates: validCoords } : undefined;
+      if (validCoords) {
+        const detectedCity = await findCityForCoordinates(validCoords);
+        if (detectedCity) {
+          addr.city = detectedCity.city;
+          addr.state = detectedCity.state;
+        }
+      }
     }
 
     if (isDefault === true) {
@@ -170,22 +185,22 @@ async function toggleWishlist(req, res, next) {
     if (exists) {
       user.wishlist = user.wishlist.filter((id) => String(id) !== productId);
     } else {
-      const targetProd = await Product.findById(productId).populate('store', 'status isPaused');
+      const targetProd = await Product.findById(productId).populate({ path: 'store', select: 'status isPaused owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } });
       if (!isProductPubliclyVisible(targetProd, targetProd?.store)) {
         return sendError(res, { status: 404, message: 'Product not available for wishlist', code: 'PRODUCT_UNAVAILABLE' });
       }
       user.wishlist.push(productId);
     }
     await user.save();
-    const activeStoreIds = await getActiveStoreIds();
+    const publicStoreIds = await getPublicStoreIds();
     const populated = await Product.find({
       _id: { $in: user.wishlist },
-      store: { $in: activeStoreIds },
+      store: { $in: publicStoreIds },
       ...PUBLIC_PRODUCT_FILTER,
-    }).populate('store', 'name slug');
+    }).populate({ path: 'store', select: 'name slug status isPaused owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } });
     return sendSuccess(res, {
       message: exists ? 'Removed from wishlist' : 'Added to wishlist',
-      data: { wishlistIds: user.wishlist, products: populated },
+      data: { wishlistIds: user.wishlist, products: populated.map((product) => addProductAvailability(product, product.store)) },
     });
   } catch (err) {
     return next(err);
@@ -198,10 +213,12 @@ async function getWishlist(req, res, next) {
       .select('wishlist')
       .populate({
         path: 'wishlist',
-        populate: { path: 'store', select: 'name deliveryTimeMinutes status isPaused' },
+        populate: { path: 'store', select: 'name deliveryTimeMinutes status isPaused owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } },
       })
       .lean();
-    const visibleWishlist = (user?.wishlist || []).filter((p) => isProductPubliclyVisible(p, p?.store));
+    const visibleWishlist = (user?.wishlist || [])
+      .filter((p) => isProductPubliclyVisible(p, p?.store))
+      .map((product) => addProductAvailability(product, product.store));
     return sendSuccess(res, { data: visibleWishlist });
   } catch (err) {
     return next(err);
@@ -320,7 +337,7 @@ async function subscribeMembership(req, res, next) {
 async function getRecommendations(req, res, next) {
   try {
     const [activeStoreIds, pastOrders] = await Promise.all([
-      getActiveStoreIds(),
+      getPublicStoreIds(),
       QuickOrder.find({ customer: req.user._id }).select('items.product').sort({ createdAt: -1 }).limit(10).lean(),
     ]);
     const purchasedIds = pastOrders.flatMap((o) => o.items.map((i) => i.product));
@@ -332,27 +349,26 @@ async function getRecommendations(req, res, next) {
             store: { $in: activeStoreIds },
             ...PUBLIC_PRODUCT_FILTER,
           })
-            .select('name brand sku category unitLabel images sellingPrice mrp discountPercent availableStock store ratingAverage ratingCount')
-            .populate('store', 'name deliveryTimeMinutes')
+            .select('name brand sku category unitLabel images sellingPrice mrp discountPercent availableStock isAvailable approvalStatus publicationStatus isPublished store ratingAverage ratingCount')
+            .populate({ path: 'store', select: 'name deliveryTimeMinutes status isPaused owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } })
             .limit(8)
             .lean()
         : [],
       Product.find({
         store: { $in: activeStoreIds },
         ...PUBLIC_PRODUCT_FILTER,
-        isOutOfStock: false,
       })
-        .select('name brand sku category unitLabel images sellingPrice mrp discountPercent availableStock store ratingAverage ratingCount')
+        .select('name brand sku category unitLabel images sellingPrice mrp discountPercent availableStock isAvailable approvalStatus publicationStatus isPublished store ratingAverage ratingCount')
         .sort({ totalSold: -1, ratingAverage: -1 })
-        .populate('store', 'name deliveryTimeMinutes')
+        .populate({ path: 'store', select: 'name deliveryTimeMinutes status isPaused owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } })
         .limit(12)
         .lean(),
     ]);
 
     return sendSuccess(res, {
       data: {
-        frequentlyPurchased,
-        trending,
+        frequentlyPurchased: frequentlyPurchased.map((product) => addProductAvailability(product, product.store)),
+        trending: trending.map((product) => addProductAvailability(product, product.store)),
       },
     });
   } catch (err) {

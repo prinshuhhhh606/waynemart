@@ -114,7 +114,7 @@ async function reorder(req, res, next) {
 
     const cart = existingCart || new Cart({ user: req.user._id, items: [] });
     const productIds = order.items.map((item) => item.product);
-    const productDocs = await Product.find({ _id: { $in: productIds } }).populate('store', 'status isPaused').lean();
+    const productDocs = await Product.find({ _id: { $in: productIds } }).populate({ path: 'store', select: 'status isPaused owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } }).lean();
     const productMap = new Map(productDocs.map((p) => [String(p._id), p]));
 
     let addedCount = 0;
@@ -122,7 +122,7 @@ async function reorder(req, res, next) {
 
     for (const item of order.items) {
       const product = productMap.get(String(item.product));
-      if (!isProductPubliclyVisible(product, product?.store) || product.availableStock < 1) {
+      if (!isProductPubliclyVisible(product, product?.store) || product.isAvailable !== true || product.availableStock < 1) {
         skipped.push(item.name);
         continue;
       }

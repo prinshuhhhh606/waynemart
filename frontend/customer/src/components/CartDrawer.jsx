@@ -24,6 +24,22 @@ const EMPTY_ADDR_FORM = {
   isDefault: false,
 };
 
+function isDifferentLaunchedCity(bucket) {
+  return String(bucket?.serviceabilityReason || '')
+    .toLowerCase()
+    .includes('not in the same launched quick commerce city');
+}
+
+function needsDeliveryGps(bucket) {
+  return String(bucket?.serviceabilityReason || '')
+    .toLowerCase()
+    .includes('choose a delivery location with gps');
+}
+
+function isAddressCoverageUnavailable(bucket) {
+  return isDifferentLaunchedCity(bucket) || needsDeliveryGps(bucket);
+}
+
 export function CartDrawer({
   open,
   onClose,
@@ -58,8 +74,13 @@ export function CartDrawer({
   const minOrderBlockerBucket = cart?.storeBuckets?.find((b) => !b.meetsMinOrder);
   const unserviceableBucket = cart?.storeBuckets?.find((b) => b.isServiceable === false);
   const stockBlockerBucket = cart?.storeBuckets?.find((b) => b.allItemsInStock === false);
+  const checkoutBlockers = (cart?.checkoutBlockers || []).filter((blocker) => {
+    if (blocker.type !== 'STORE_UNAVAILABLE') return true;
+    const bucket = cart?.storeBuckets?.find((item) => String(item.store._id) === String(blocker.storeId));
+    return !bucket || !isAddressCoverageUnavailable(bucket);
+  });
   const primaryBlockerMsg =
-    cart?.checkoutBlockers?.[0]?.message ||
+    checkoutBlockers[0]?.message ||
     (minOrderBlockerBucket
       ? `${minOrderBlockerBucket.store.name} requires a minimum order of ₹${minOrderBlockerBucket.store.minOrderValue} (add ₹${Math.max(
           0,
@@ -621,6 +642,11 @@ export function CartDrawer({
                         </span>
                       </div>
 
+                      {bucket.sellerAcceptingOrders === false && !isAddressCoverageUnavailable(bucket) && (
+                        <div className="text-xs px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 font-semibold">
+                          Seller is offline. Products remain visible, but checkout is unavailable right now.
+                        </div>
+                      )}
                       {!bucket.meetsMinOrder && (
                         <div className="text-xs px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 font-semibold">
                           Add ₹{Math.max(0, bucket.store.minOrderValue - bucket.priceSnapshot.itemSubtotal)} more to meet store minimum (₹{bucket.store.minOrderValue}).
@@ -634,6 +660,11 @@ export function CartDrawer({
                       {bucket.allItemsInStock === false && (
                         <div className="text-xs px-3 py-1.5 rounded-xl bg-red-100 text-red-900 font-semibold">
                           Quantity for one or more items exceeds currently available stock.
+                        </div>
+                      )}
+                      {bucket.allProductsAvailable === false && (
+                        <div className="text-xs px-3 py-1.5 rounded-xl bg-red-100 text-red-900 font-semibold">
+                          One or more products are currently unavailable.
                         </div>
                       )}
 
@@ -686,6 +717,11 @@ export function CartDrawer({
                       </div>
 
                       <div className="pt-2.5 border-t text-xs space-y-1" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                        {cart.priceEstimateOnly && (
+                          <p className="text-amber-800 font-semibold">
+                            Delivery fee is an estimate. Pin your delivery location to check exact coverage and charges.
+                          </p>
+                        )}
                         <div className="flex flex-wrap justify-between gap-1">
                           <span>Items Subtotal (incl. ₹{bucket.priceSnapshot.gstTotal} GST)</span>
                           <span>₹{bucket.priceSnapshot.itemSubtotal}</span>
@@ -914,7 +950,11 @@ export function CartDrawer({
                           (minOrderBlockerBucket.priceSnapshot?.itemSubtotal || 0)
                       )} More for Store Minimum`
                     : unserviceableBucket
-                    ? 'Outside Store Delivery Radius'
+                    ? needsDeliveryGps(unserviceableBucket)
+                      ? 'Pin your delivery location'
+                      : isDifferentLaunchedCity(unserviceableBucket)
+                        ? 'Store does not deliver to this city'
+                        : 'Outside Store Delivery Radius'
                     : stockBlockerBucket
                     ? 'Adjust Out-of-Stock Items'
                     : `Pay ₹${cart.combinedGrandTotal} • Place ${cart.storeCount} Order(s)`}

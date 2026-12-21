@@ -48,7 +48,8 @@ const deliveryPartnerSchema = new mongoose.Schema(
       coordinates: { type: [Number], default: undefined }, // [lng, lat]
     },
     locationUpdatedAt: { type: Date, default: null },
-    lastLocationAccuracy: { type: Number, default: 12 },
+    lastHeartbeatAt: { type: Date, default: null },
+    lastLocationAccuracy: { type: Number, default: null, min: 0 },
     heading: { type: Number, default: 0 },
     speedKmh: { type: Number, default: 0 },
 
@@ -70,9 +71,9 @@ const deliveryPartnerSchema = new mongoose.Schema(
       cancelledCount: { type: Number, default: 0 },
       avgPickupMinutes: { type: Number, default: 6 },
       avgDeliveryMinutes: { type: Number, default: 14 },
-      ratingAverage: { type: Number, default: 4.8, min: 0, max: 5 },
+      ratingAverage: { type: Number, default: 0, min: 0, max: 5 },
       ratingCount: { type: Number, default: 0 },
-      reliabilityScore: { type: Number, default: 96, min: 0, max: 100 },
+      reliabilityScore: { type: Number, default: 0, min: 0, max: 100 },
     },
 
     walletBalance: { type: Number, default: 0 },

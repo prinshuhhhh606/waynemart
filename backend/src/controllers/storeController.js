@@ -7,6 +7,9 @@ const CityZone = require('../models/CityZone');
 const { sendSuccess, sendError, presentOrderForRole } = require('../views/apiResponseView');
 const { restoreStockAtomic } = require('../services/inventoryService');
 const { initiateAutoDispatch } = require('../services/dispatchService');
+const { findMatchingActiveZone } = require('../services/storeZoneService');
+const { zoneContainsCoordinates } = require('../services/storeZoneService');
+const { findCityForCoordinates } = require('../services/cityLaunchService');
 const { getOrderTrackingSnapshot } = require('../services/trackingService');
 const { sendNotification } = require('../services/notificationService');
 const { invalidateCatalogCaches } = require('../config/redis');
@@ -24,12 +27,17 @@ function setStoreSocketIo(io) {
   ioInstance = io;
 }
 
-async function findActiveZoneForPincode(pincode) {
-  return CityZone.findOne({ pincodes: pincode, isActive: true }).select('_id').lean();
-}
-
 async function registerStore(req, res, next) {
   try {
+    // New seller accounts must go through /auth/register-seller, which requires
+    // identity/business documents and a pinned store GPS location.
+    if (req.user.role === 'CUSTOMER') {
+      return sendError(res, { status: 403, message: 'Use Seller Registration to submit your business documents and store GPS for Admin approval.', code: 'SELLER_REGISTRATION_REQUIRED' });
+    }
+    if (req.user.role === 'SELLER' && req.user.sellerApprovalStatus !== 'APPROVED') {
+      const existingApplication = await Store.exists({ owner: req.user._id });
+      if (existingApplication) return sendError(res, { status: 403, message: 'Your seller application is already submitted. Use store address correction to update it while awaiting Admin review.', code: 'SELLER_APPROVAL_REQUIRED' });
+    }
     const {
       name,
       description,
@@ -41,7 +49,7 @@ async function registerStore(req, res, next) {
       address,
       lat,
       lng,
-      serviceRadiusKm = 6,
+      serviceRadiusKm = 10,
       prepTimeMinutes = 8,
       minOrderValue = 99,
       documents,
@@ -56,13 +64,23 @@ async function registerStore(req, res, next) {
     }
 
     const validatedAddress = buildStructuredAddress(address, { isStore: true });
-    const activeZone = await findActiveZoneForPincode(validatedAddress.pincode);
     const ownerName = String(ownerDetails?.fullName || req.user.name || '').trim();
     if (!ownerName || ownerName.length < 2) {
       return sendError(res, { status: 400, message: 'Store owner full name is required', code: 'INVALID_OWNER_NAME' });
     }
     const validatedPhone = normalizePhoneNumber(ownerDetails?.phone || storePhone || req.user.phone, { required: true });
     const validCoords = parseOptionalCoordinates(lat, lng);
+    if (!validCoords) {
+      return sendError(res, { status: 400, message: 'Pin the actual store GPS location before submitting the store.', code: 'STORE_GPS_REQUIRED' });
+    }
+    const detectedCity = await findCityForCoordinates(validCoords);
+    if (detectedCity) {
+      validatedAddress.city = detectedCity.city;
+      validatedAddress.state = detectedCity.state;
+    }
+    const activeZone = validCoords
+      ? await findMatchingActiveZone({ coordinates: validCoords, pincode: validatedAddress.pincode, city: validatedAddress.city })
+      : null;
 
     const cleanName = String(name).trim();
     const slugBase = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
@@ -109,7 +127,7 @@ async function registerStore(req, res, next) {
     });
 
     if (req.user.role === 'CUSTOMER') {
-      await User.findByIdAndUpdate(req.user._id, { role: 'SELLER' });
+      await User.findByIdAndUpdate(req.user._id, { $set: { role: 'SELLER', sellerApprovalStatus: 'PENDING_APPROVAL' } });
     }
 
     await recordAudit({
@@ -188,14 +206,23 @@ async function applyStoreLocationMutation(store, body, actorReq) {
   }
   if (nextAddress) {
     store.address = nextAddress;
-    const activeZone = await findActiveZoneForPincode(nextAddress.pincode);
-    store.cityZone = activeZone?._id;
   }
   if (nextCoords === null) {
     store.location = undefined;
   } else if (Array.isArray(nextCoords)) {
     store.location = { type: 'Point', coordinates: nextCoords };
   }
+
+  const locationCoordinates = store.location?.coordinates;
+  const detectedCity = hasValidGeoPoint(store.location) ? await findCityForCoordinates(locationCoordinates) : null;
+  if (detectedCity) {
+    store.address.city = detectedCity.city;
+    store.address.state = detectedCity.state;
+  }
+  const matchingZone = hasValidGeoPoint(store.location)
+    ? await findMatchingActiveZone({ coordinates: locationCoordinates, pincode: store.address.pincode, city: store.address.city })
+    : null;
+  if (locationChanged || !store.cityZone) store.cityZone = matchingZone?._id;
 
   let reverificationTriggered = false;
   if (locationChanged && prevStatus === 'ACTIVE') {
@@ -210,6 +237,15 @@ async function applyStoreLocationMutation(store, body, actorReq) {
   }
 
   await store.save();
+
+  const owner = await User.findById(store.owner);
+  if (owner && ['CORRECTION_REQUESTED', 'REJECTED'].includes(owner.sellerApprovalStatus)) {
+    owner.sellerApprovalStatus = 'PENDING_APPROVAL';
+    owner.sellerApprovalReason = '';
+    owner.sellerReviewedAt = null;
+    owner.sellerReviewedBy = null;
+    await owner.save();
+  }
 
   if (reverificationTriggered) {
     await recordAudit({
@@ -291,6 +327,32 @@ async function updateStoreAddress(req, res, next) {
   } catch (err) {
     return next(err);
   }
+}
+
+async function updateSellerApplicationDocuments(req, res, next) {
+  try {
+    if (req.user.role !== 'SELLER' || req.user.sellerApprovalStatus !== 'CORRECTION_REQUESTED') {
+      return sendError(res, { status: 403, message: 'Document updates are available only while Admin has requested application corrections.', code: 'SELLER_CORRECTION_REQUIRED' });
+    }
+    const identity = req.files?.identityDocument?.[0];
+    const business = req.files?.businessDocument?.[0];
+    if (!identity && !business) {
+      return sendError(res, { status: 400, message: 'Choose an identity document or business registration document to upload.', code: 'SELLER_DOCUMENTS_REQUIRED' });
+    }
+    if (!req.store.documents) req.store.documents = {};
+    const current = req.store.documents.documentUrls || [];
+    const replacements = [];
+    if (identity) replacements.push({ name: 'Identity Document', url: `/admin/sellers/${req.store._id}/documents/${identity.filename}`, verified: false });
+    if (business) replacements.push({ name: 'Business Registration Document', url: `/admin/sellers/${req.store._id}/documents/${business.filename}`, verified: false });
+    const replacesIdentity = Boolean(identity);
+    const replacesBusiness = Boolean(business);
+    req.store.documents.documentUrls = [
+      ...current.filter((doc) => !((replacesIdentity && /identity/i.test(doc.name || '')) || (replacesBusiness && /business/i.test(doc.name || '')))),
+      ...replacements,
+    ];
+    await req.store.save();
+    return sendSuccess(res, { message: 'Application documents uploaded securely. Submit your corrected store details for Admin review.', data: { documentCount: req.store.documents.documentUrls.length } });
+  } catch (err) { return next(err); }
 }
 
 async function addStoreStaff(req, res, next) {
@@ -412,13 +474,15 @@ async function updateSellerOrderStatus(req, res, next) {
     if (status === 'READY_FOR_PICKUP') {
       const store = await Store.findById(order.store).select('status addressVerified location cityZone').lean();
       const activeZone = store?.cityZone
-        ? await CityZone.exists({ _id: store.cityZone, isActive: true })
+        ? await CityZone.findOne({ _id: store.cityZone, isActive: true }).lean()
         : null;
-      if (store?.status !== 'ACTIVE' || !store.addressVerified || !hasValidGeoPoint(store.location) || !activeZone) {
+      const gpsValid = hasValidGeoPoint(store?.location);
+      const zoneMatches = gpsValid && zoneContainsCoordinates(activeZone, store.location.coordinates);
+      if (store?.status !== 'ACTIVE' || !store.addressVerified || !gpsValid || !zoneMatches) {
         return sendError(res, {
           status: 409,
-          message: 'A verified active store GPS location and active delivery service zone are required before dispatch can start',
-          code: activeZone ? 'STORE_GPS_NOT_VERIFIED' : 'STORE_SERVICE_ZONE_NOT_CONFIGURED',
+          message: !gpsValid ? 'Store GPS is missing or invalid.' : !activeZone ? 'Store has no assigned active delivery service zone.' : !zoneMatches ? 'Assigned service zone does not contain the store GPS.' : 'Store must be active and Admin GPS verified.',
+          code: !gpsValid ? 'STORE_GPS_NOT_VERIFIED' : !activeZone ? 'STORE_SERVICE_ZONE_NOT_CONFIGURED' : !zoneMatches ? 'STORE_OUTSIDE_SERVICE_ZONE' : 'STORE_GPS_NOT_VERIFIED',
         });
       }
     }
@@ -703,6 +767,7 @@ module.exports = {
   getMyStores,
   updateStoreSettings,
   updateStoreAddress,
+  updateSellerApplicationDocuments,
   addStoreStaff,
   getSellerDashboard,
   getSellerOrders,

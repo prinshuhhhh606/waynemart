@@ -278,9 +278,15 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
                       </div>
                       <span
                         className="px-3 py-1 rounded-full text-xs font-bold text-white"
-                        style={{ backgroundColor: product.availableStock > 0 ? 'var(--botanical)' : '#b91c1c' }}
+                        style={{ backgroundColor: product.canPurchase === false || product.availableStock <= 0 ? '#b91c1c' : 'var(--botanical)' }}
                       >
-                        {product.availableStock > 0 ? `${product.availableStock} In Stock` : 'Out of Stock'}
+                        {product.availabilityStatus === 'SELLER_OFFLINE'
+                          ? 'Seller Offline'
+                          : product.availabilityStatus === 'UNAVAILABLE'
+                            ? 'Unavailable'
+                          : product.availableStock > 0
+                            ? `${product.availableStock} In Stock`
+                            : 'Out of Stock'}
                       </span>
                     </div>
 
@@ -334,18 +340,18 @@ export function ProductDetailModal({ productId, onClose, onAddToCart, onBuyNow, 
                   <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <motion.button
                       whileTap={{ scale: 0.97 }}
-                      disabled={product.availableStock <= 0}
+                      disabled={product.canPurchase === false || product.availableStock <= 0}
                       onClick={handleAdd}
                       className="w-full py-3.5 rounded-full text-sm font-bold flex items-center justify-center gap-2 text-white cursor-pointer disabled:opacity-40"
                       style={{ backgroundColor: 'var(--bg-noir)' }}
                     >
                       {justAdded ? <Check className="w-4 h-4 text-emerald-400" /> : <ShoppingBag className="w-4 h-4" />}
-                      {product.availableStock <= 0 ? 'Out of Stock' : justAdded ? 'Added!' : `Add to Cart • ₹${product.sellingPrice}`}
+                      {product.availabilityStatus === 'SELLER_OFFLINE' ? 'Seller Offline' : product.availabilityStatus === 'UNAVAILABLE' ? 'Unavailable' : product.availableStock <= 0 ? 'Out of Stock' : justAdded ? 'Added!' : `Add to Cart • ₹${product.sellingPrice}`}
                     </motion.button>
                     {onBuyNow && (
                       <motion.button
                         whileTap={{ scale: 0.97 }}
-                        disabled={product.availableStock <= 0}
+                        disabled={product.canPurchase === false || product.availableStock <= 0}
                         onClick={() => onBuyNow(product, selectedVariant)}
                         className="w-full py-3.5 rounded-full text-sm font-bold flex items-center justify-center gap-2 text-white cursor-pointer disabled:opacity-40"
                         style={{ backgroundColor: 'var(--bg-accent)' }}

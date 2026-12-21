@@ -5,7 +5,7 @@ const { sendError } = require('../views/apiResponseView');
  * Ensures authenticated seller/staff owns or is assigned to the target store
  * and validates ACTIVE status when required.
  */
-function validateStore({ requireActive = false } = {}) {
+function validateStore({ requireActive = false, allowedStatuses = null } = {}) {
   return async (req, res, next) => {
     try {
       const storeId = req.params.storeId || req.body.storeId || req.query.storeId;
@@ -40,10 +40,15 @@ function validateStore({ requireActive = false } = {}) {
         });
       }
 
-      if (requireActive && store.status !== 'ACTIVE') {
+      const statusAllowed = allowedStatuses
+        ? allowedStatuses.includes(store.status)
+        : !requireActive || store.status === 'ACTIVE';
+      if (!statusAllowed) {
         return sendError(res, {
           status: 403,
-          message: `Store must be ACTIVE to perform this operation (current: ${store.status})`,
+          message: allowedStatuses
+            ? `Store must be in an allowed status (${allowedStatuses.join(', ')}) to perform this operation (current: ${store.status})`
+            : `Store must be ACTIVE to perform this operation (current: ${store.status})`,
           code: 'STORE_NOT_ACTIVE',
         });
       }

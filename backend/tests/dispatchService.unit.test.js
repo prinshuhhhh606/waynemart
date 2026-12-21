@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const DeliveryPartner = require('../src/models/DeliveryPartner');
 const { ensureDispatchGeoIndex, findEligibleCandidates } = require('../src/services/dispatchService');
+const { haversineDistanceKm } = require('../src/services/pricingService');
 const { computeRouteStats, getOrderTrackingSnapshot } = require('../src/services/trackingService');
 
 test('nearby rider discovery applies the strict 10 km and live-verified eligibility filters', async (t) => {
@@ -14,6 +15,7 @@ test('nearby rider discovery applies the strict 10 km and live-verified eligibil
       currentLocation: { type: 'Point', coordinates: [77.641, 12.9784] },
       maxBatchCapacity: 2,
       activeOrderCount: 0,
+      lastLocationAccuracy: 10,
       metrics: {},
     },
     {
@@ -21,6 +23,7 @@ test('nearby rider discovery applies the strict 10 km and live-verified eligibil
       currentLocation: { type: 'Point', coordinates: [77.8, 12.9784] },
       maxBatchCapacity: 2,
       activeOrderCount: 0,
+      lastLocationAccuracy: 10,
       metrics: {},
     },
     {
@@ -28,6 +31,7 @@ test('nearby rider discovery applies the strict 10 km and live-verified eligibil
       currentLocation: { type: 'Point', coordinates: [0, 0] },
       maxBatchCapacity: 2,
       activeOrderCount: 0,
+      lastLocationAccuracy: 10,
       metrics: {},
     },
   ];
@@ -60,8 +64,22 @@ test('nearby rider discovery applies the strict 10 km and live-verified eligibil
   assert.deepEqual(query.activeOrderIds, { $size: 0 });
   assert.equal(query.operatingZones, 'active-zone');
   assert.ok(query.locationUpdatedAt.$gte instanceof Date);
+  assert.deepEqual(query.lastLocationAccuracy, { $lte: 50 });
   assert.equal(query.currentLocation.$nearSphere.$maxDistance, 10000);
   assert.deepEqual(query.currentLocation.$nearSphere.$geometry.coordinates, storeCoords);
+});
+
+test('Haversine boundary admits exactly 10 km and excludes 10.1 km', () => {
+  const origin = [77.6, 12.9];
+  const pointAtKm = (km) => {
+    const lat = origin[1] * Math.PI / 180;
+    const deltaLng = km / (6371 * Math.cos(lat)) * 180 / Math.PI;
+    return [origin[0] + deltaLng, origin[1]];
+  };
+  assert.ok(Math.abs(haversineDistanceKm(origin, pointAtKm(2)) - 2) < 0.001);
+  assert.ok(Math.abs(haversineDistanceKm(origin, pointAtKm(5)) - 5) < 0.001);
+  assert.ok(Math.abs(haversineDistanceKm(origin, pointAtKm(10)) - 10) < 0.001);
+  assert.ok(haversineDistanceKm(origin, pointAtKm(10.1)) > 10);
 });
 
 test('tracking snapshots do not invent store or customer GPS coordinates', async () => {

@@ -189,6 +189,7 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
   try {
     const partner = req.deliveryPartner;
     const { isOnline, lat, lng, accuracy, heading, speedKmh, shiftSchedule, gpsPermissionGranted } = req.body;
+    partner.lastHeartbeatAt = new Date();
 
     if (gpsPermissionGranted === false) {
       partner.gpsPermissionGranted = false;
@@ -210,14 +211,22 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
           code: 'INVALID_COORDINATES',
         });
       }
+      const parsedAccuracy = Number(accuracy);
+      if (!Number.isFinite(parsedAccuracy) || parsedAccuracy < 0 || parsedAccuracy > 100) {
+        return sendError(res, { status: 400, message: 'GPS accuracy must be between 0 and 100 meters', code: 'INVALID_GPS_ACCURACY' });
+      }
+      if (heading !== undefined && (!Number.isFinite(Number(heading)) || Number(heading) < 0 || Number(heading) >= 360)) {
+        return sendError(res, { status: 400, message: 'Invalid GPS heading', code: 'INVALID_HEADING' });
+      }
+      if (speedKmh !== undefined && (!Number.isFinite(Number(speedKmh)) || Number(speedKmh) < 0 || Number(speedKmh) > 250)) {
+        return sendError(res, { status: 400, message: 'Invalid GPS speed', code: 'INVALID_SPEED' });
+      }
       partner.currentLocation = { type: 'Point', coordinates: candidateCoords };
       partner.locationUpdatedAt = new Date();
       partner.gpsPermissionGranted = true;
       if (accuracy !== undefined) partner.lastLocationAccuracy = Number(accuracy);
       if (heading !== undefined) partner.heading = Number(heading);
       if (speedKmh !== undefined) partner.speedKmh = Number(speedKmh);
-    } else {
-      partner.locationUpdatedAt = new Date();
     }
 
     if (isOnline !== undefined) {

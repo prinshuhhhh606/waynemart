@@ -140,6 +140,8 @@ function SellerConsole() {
     pincode: '',
     lat: null,
     lng: null,
+    identityDocument: null,
+    businessDocument: null,
   });
 
   const [stores, setStores] = useState([]);
@@ -213,6 +215,7 @@ function SellerConsole() {
     lat: null,
     lng: null,
   });
+  const [correctionDocuments, setCorrectionDocuments] = useState({ identityDocument: null, businessDocument: null });
   const [storeSettingsForm, setStoreSettingsForm] = useState({
     prepTimeMinutes: 8,
     serviceRadiusKm: 10,
@@ -255,7 +258,7 @@ function SellerConsole() {
     }
   };
 
-  const loadSellerData = async (storeIdOverride) => {
+  const loadSellerData = async (storeIdOverride, activeUser = user) => {
     setLoadingDashboard(true);
     setLoadError('');
     try {
@@ -289,6 +292,11 @@ function SellerConsole() {
         lat: chosenStore.location?.coordinates?.length === 2 ? chosenStore.location.coordinates[1] : null,
         lng: chosenStore.location?.coordinates?.length === 2 ? chosenStore.location.coordinates[0] : null,
       });
+
+      const sellerOwner = activeUser?.role === 'SELLER';
+      const legacyApproved = !activeUser?.sellerApprovalStatus && chosenStore.status === 'ACTIVE' && chosenStore.addressVerified;
+      if (sellerOwner && !legacyApproved && activeUser.sellerApprovalStatus !== 'APPROVED') return;
+      if (legacyApproved) setUser((current) => current ? { ...current, sellerApprovalStatus: 'APPROVED' } : current);
 
       const q = `?storeId=${sid}`;
       const [dashRes, ordRes, prodRes, invRes, repRes, liveRes, tktRes] = await Promise.all([
@@ -338,7 +346,7 @@ function SellerConsole() {
             return;
           }
           setUser(u);
-          loadSellerData();
+          loadSellerData(undefined, u);
         })
         .catch(() => {
           localStorage.removeItem('waynemart_seller_token');
@@ -431,14 +439,22 @@ function SellerConsole() {
           setAuthError('Please enter complete store address (Shop No., Street, Area, City, State & 6-digit PIN).');
           return;
         }
-        res = await api.post('/auth/register-seller', {
-          name: authForm.name.trim(),
-          email: authForm.email.trim(),
-          phone: authForm.phone.trim(),
-          password: authForm.password,
-          storeName: authForm.storeName.trim(),
-          storeCategory: authForm.storeCategory || 'Multi-Category',
-          address: {
+        if (authForm.lat === null || authForm.lng === null || !Number.isFinite(Number(authForm.lat)) || !Number.isFinite(Number(authForm.lng))) {
+          setAuthError('Please pin the actual store location on the map.');
+          return;
+        }
+        if (!authForm.identityDocument || !authForm.businessDocument) {
+          setAuthError('Upload an identity document and a business registration document.');
+          return;
+        }
+        const registration = new FormData();
+        registration.append('name', authForm.name.trim());
+        registration.append('email', authForm.email.trim());
+        registration.append('phone', authForm.phone.trim());
+        registration.append('password', authForm.password);
+        registration.append('storeName', authForm.storeName.trim());
+        registration.append('storeCategory', authForm.storeCategory || 'Multi-Category');
+        registration.append('address', JSON.stringify({
             shopNumber: authForm.shopNumber.trim(),
             street: authForm.street.trim(),
             area: authForm.area.trim(),
@@ -446,9 +462,12 @@ function SellerConsole() {
             city: authForm.city.trim(),
             state: authForm.state.trim(),
             pincode: authForm.pincode.trim(),
-          },
-          ...(authForm.lat !== null && authForm.lng !== null ? { lat: authForm.lat, lng: authForm.lng } : {}),
-        });
+        }));
+        registration.append('lat', String(authForm.lat));
+        registration.append('lng', String(authForm.lng));
+        registration.append('identityDocument', authForm.identityDocument);
+        registration.append('businessDocument', authForm.businessDocument);
+        res = await api.post('/auth/register-seller', registration);
       }
       const { user: authedUser, accessToken, refreshToken } = res.data.data;
       if (!['SELLER', 'SELLER_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(authedUser.role)) {
@@ -458,7 +477,7 @@ function SellerConsole() {
       localStorage.setItem('waynemart_seller_token', accessToken);
       localStorage.setItem('waynemart_seller_refresh', refreshToken);
       setUser(authedUser);
-      await loadSellerData();
+      await loadSellerData(undefined, authedUser);
     } catch (err) {
       const msg = err?.response?.data?.message || 'Auth failed';
       setAuthError(msg);
@@ -763,12 +782,20 @@ function SellerConsole() {
       !storeAddressForm.area.trim() ||
       !storeAddressForm.city.trim() ||
       !storeAddressForm.state.trim() ||
-      !/^\d{6}$/.test(storeAddressForm.pincode.trim())
+      !/^\d{6}$/.test(storeAddressForm.pincode.trim()) ||
+      storeAddressForm.lat === null || storeAddressForm.lng === null ||
+      !Number.isFinite(Number(storeAddressForm.lat)) || !Number.isFinite(Number(storeAddressForm.lng))
     ) {
-      notify('Please complete Shop No., Street, Area, City, State & 6-digit PIN Code.');
+      notify('Please complete the address, 6-digit PIN code, and actual store GPS pin.');
       return;
     }
     try {
+      if (correctionDocuments.identityDocument || correctionDocuments.businessDocument) {
+        const files = new FormData();
+        if (correctionDocuments.identityDocument) files.append('identityDocument', correctionDocuments.identityDocument);
+        if (correctionDocuments.businessDocument) files.append('businessDocument', correctionDocuments.businessDocument);
+        await api.patch(`/seller/stores/application-documents?storeId=${activeStoreId}`, files);
+      }
       const res = await api.patch(`/seller/stores/address?storeId=${activeStoreId}`, {
         name: storeAddressForm.name.trim(),
         ownerDetails: {
@@ -784,11 +811,12 @@ function SellerConsole() {
           state: storeAddressForm.state.trim(),
           pincode: storeAddressForm.pincode.trim(),
         },
-        ...(storeAddressForm.lat !== null && storeAddressForm.lng !== null
-          ? { lat: storeAddressForm.lat, lng: storeAddressForm.lng }
-          : { clearCoordinates: true }),
+        lat: storeAddressForm.lat,
+        lng: storeAddressForm.lng,
       });
       notify(res.data.message || 'Store address updated');
+      setCorrectionDocuments({ identityDocument: null, businessDocument: null });
+      if (['CORRECTION_REQUESTED', 'REJECTED'].includes(user?.sellerApprovalStatus)) setUser((current) => ({ ...current, sellerApprovalStatus: 'PENDING_APPROVAL', sellerApprovalReason: '' }));
       await loadSellerData(activeStoreId);
     } catch (err) {
       notify(err?.response?.data?.message || 'Could not update store address');
@@ -970,6 +998,8 @@ function SellerConsole() {
                   <input required placeholder="State *" value={authForm.state} onChange={(e) => setAuthForm({ ...authForm, state: e.target.value })} className="px-3 py-2 rounded-xl text-xs border" />
                 </div>
                 <input required maxLength={6} placeholder="6-Digit PIN Code *" value={authForm.pincode} onChange={(e) => setAuthForm({ ...authForm, pincode: e.target.value.replace(/\D/g, '') })} className="w-full px-3 py-2 rounded-xl text-xs border" />
+                <label className="block text-xs font-semibold">Identity document *<input required type="file" accept=".pdf,image/jpeg,image/png,image/webp" onChange={(e) => setAuthForm({ ...authForm, identityDocument: e.target.files?.[0] || null })} className="block w-full mt-1 text-xs" /></label>
+                <label className="block text-xs font-semibold">Business registration document *<input required type="file" accept=".pdf,image/jpeg,image/png,image/webp" onChange={(e) => setAuthForm({ ...authForm, businessDocument: e.target.files?.[0] || null })} className="block w-full mt-1 text-xs" /></label>
                 <Suspense fallback={<SkeletonBox className="h-32 w-full rounded-2xl" />}>
                   <AddressMapPicker
                     compact
@@ -1001,6 +1031,29 @@ function SellerConsole() {
         </motion.div>
       </div>
     );
+  }
+
+  if (user?.role === 'SELLER' && user.sellerApprovalStatus && user.sellerApprovalStatus !== 'APPROVED') {
+    const correction = user.sellerApprovalStatus === 'CORRECTION_REQUESTED';
+    const rejected = user.sellerApprovalStatus === 'REJECTED';
+    return <div className="min-h-screen flex items-center justify-center p-4" style={{ backgroundColor: 'var(--bg-canvas)' }}>
+      <section className="themed-card rounded-3xl p-6 sm:p-8 max-w-2xl w-full space-y-4">
+        <h1 className="font-editorial text-3xl font-bold">Seller application {rejected ? 'rejected' : correction ? 'needs correction' : 'pending'}</h1>
+        <p className="text-sm">{rejected ? 'Your seller application was rejected.' : correction ? 'Admin requested updates. Correct your store details below and submit again.' : 'Your registration is submitted and waiting for Admin approval.'}</p>
+        {user.sellerApprovalReason && <p className="rounded-xl bg-amber-100 text-amber-950 p-3 text-sm">Admin note: {user.sellerApprovalReason}</p>}
+        {correction && activeStoreId && <form onSubmit={handleUpdateStoreAddress} className="space-y-3">
+          <input required value={storeAddressForm.name} onChange={e=>setStoreAddressForm(v=>({...v,name:e.target.value}))} placeholder="Store name" className="w-full px-3 py-2 rounded-xl border text-sm" />
+          <div className="grid sm:grid-cols-2 gap-2">{[['shopNumber','Shop / Building'],['street','Street'],['area','Area'],['landmark','Landmark'],['city','City'],['state','State'],['pincode','PIN code']].map(([key,label])=><input key={key} required={key!=='landmark'} value={storeAddressForm[key]} onChange={e=>setStoreAddressForm(v=>({...v,[key]:e.target.value}))} placeholder={label} className="px-3 py-2 rounded-xl border text-sm" />)}</div>
+          <AddressMapPicker compact heightClass="h-48" lat={storeAddressForm.lat} lng={storeAddressForm.lng} onChangeCoordinates={(lat,lng)=>setStoreAddressForm(v=>({...v,lat,lng}))} />
+          <div className="grid sm:grid-cols-2 gap-3">
+            <label className="text-xs font-semibold">Replace identity document (optional)<input type="file" accept=".pdf,image/jpeg,image/png,image/webp" onChange={e=>setCorrectionDocuments(v=>({...v,identityDocument:e.target.files?.[0]||null}))} className="block w-full mt-1" /></label>
+            <label className="text-xs font-semibold">Replace business document (optional)<input type="file" accept=".pdf,image/jpeg,image/png,image/webp" onChange={e=>setCorrectionDocuments(v=>({...v,businessDocument:e.target.files?.[0]||null}))} className="block w-full mt-1" /></label>
+          </div>
+          <button className="px-5 py-2 rounded-full text-sm font-bold text-white" style={{backgroundColor:'var(--bg-noir)'}}>Update application</button>
+        </form>}
+        <button onClick={handleLogout} className="px-5 py-2 rounded-full text-sm font-bold border">Sign out</button>
+      </section>
+    </div>;
   }
 
   const navItems = [
@@ -1163,9 +1216,10 @@ function SellerConsole() {
               {activeStore.status === 'ACTIVE' ? (
                 <button
                   onClick={() => handleTogglePause(activeStore)}
-                  className="px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 border cursor-pointer"
+                  className="px-4 py-1.5 rounded-full text-xs font-bold text-white flex items-center gap-1.5 border-0 cursor-pointer hover:opacity-90"
+                  style={{ backgroundColor: 'var(--bg-noir)', color: '#fff' }}
                 >
-                  {activeStore.isPaused ? <PlayCircle className="w-4 h-4 text-emerald-700" /> : <PauseCircle className="w-4 h-4 text-amber-700" />}
+                  {activeStore.isPaused ? <PlayCircle className="w-4 h-4 text-white" /> : <PauseCircle className="w-4 h-4 text-white" />}
                   {activeStore.isPaused ? 'Resume Orders' : 'Pause Temporarily'}
                 </button>
               ) : (

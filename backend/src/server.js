@@ -17,7 +17,7 @@ const { setDeliverySocketIo } = require('./controllers/deliveryController');
 const { setTrackingSocketIo } = require('./services/trackingService');
 const { seedIfEmpty } = require('./seed/seedData');
 const { getPlatformPricingConfig } = require('./services/pricingService');
-const { getActiveStoreIds, PUBLIC_PRODUCT_FILTER } = require('./services/productVisibilityService');
+const { getActiveStoreIds, PUBLIC_PRODUCT_FILTER, addProductAvailability } = require('./services/productVisibilityService');
 const Product = require('./models/Product');
 const CityZone = require('./models/CityZone');
 const { cacheSet } = require('./config/redis');
@@ -41,14 +41,14 @@ async function warmPublicCaches() {
         .select(
           'name brand sku slug category subCategory condition unitLabel images sellingPrice mrp discountPercent gstPercent availableStock minStockAlert isAvailable isOutOfStock isFeatured store ratingAverage ratingCount totalSold viewsCount variants expiryDate'
         )
-        .populate('store', 'name slug deliveryTimeMinutes storeCategory address isPaused ratingAverage')
+        .populate({ path: 'store', select: 'name slug deliveryTimeMinutes storeCategory address isPaused status ratingAverage owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } })
         .sort({ totalSold: -1, ratingAverage: -1 })
         .limit(12)
         .lean();
       const total = await Product.countDocuments({ ...PUBLIC_PRODUCT_FILTER, store: { $in: activeStoreIds } });
       await cacheSet(
         'products:all:ALL:::::ALL:popular:1:12',
-        { data: products, meta: { total, page: 1, limit: 12, totalPages: Math.ceil(total / 12) } },
+        { data: products.map((product) => addProductAvailability(product, product.store)), meta: { total, page: 1, limit: 12, totalPages: Math.ceil(total / 12) } },
         20
       ).catch(() => {});
     }

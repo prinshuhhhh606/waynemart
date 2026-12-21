@@ -1,6 +1,7 @@
 const { connectDB, disconnectDB } = require('../config/db');
 const User = require('../models/User');
 const CityZone = require('../models/CityZone');
+const CityLaunch = require('../models/CityLaunch');
 const Store = require('../models/Store');
 const GlobalProduct = require('../models/GlobalProduct');
 const Product = require('../models/Product');
@@ -35,6 +36,25 @@ async function ensureDefaultAdminRoles() {
     { key: 'GLOBAL' },
     { $set: { requireProductApproval: true } }
   );
+  // Preserve service only for cities with an already active, zone-assigned
+  // store. Merely having a configured zone must not launch a whole city.
+  const existingStores = await Store.find({ status: 'ACTIVE', cityZone: { $exists: true, $ne: null } })
+    .select('cityZone')
+    .populate('cityZone', 'city state isActive')
+    .lean();
+  const existingCities = new Map(existingStores
+    .filter((store) => store.cityZone?.isActive && store.cityZone.city && store.cityZone.state)
+    .map((store) => [
+      `${String(store.cityZone.city).trim().toLowerCase()}|${String(store.cityZone.state).trim().toLowerCase()}`,
+      store.cityZone,
+    ]));
+  for (const [cityKey, zone] of existingCities) {
+    await CityLaunch.updateOne(
+      { cityKey },
+      { $setOnInsert: { city: zone.city, state: zone.state || '', cityKey, isQuickCommerceActive: true, maxDeliveryRadiusKm: 10 } },
+      { upsert: true }
+    );
+  }
 }
 
 async function seedIfEmpty({ forceReset = false } = {}) {
@@ -48,6 +68,7 @@ async function seedIfEmpty({ forceReset = false } = {}) {
     await Promise.all([
       User.deleteMany({}),
       CityZone.deleteMany({}),
+      CityLaunch.deleteMany({}),
       Store.deleteMany({}),
       GlobalProduct.deleteMany({}),
       Product.deleteMany({}),
@@ -95,6 +116,15 @@ async function seedIfEmpty({ forceReset = false } = {}) {
       pricingRules: { baseDeliveryFee: 29, perKmFee: 5, freeDeliveryMinOrder: 499, handlingFee: 5, platformFee: 9 },
     },
   ]);
+  await CityLaunch.create({
+    city: 'Bengaluru',
+    state: 'Karnataka',
+    cityKey: 'bengaluru|karnataka',
+    isQuickCommerceActive: true,
+    maxDeliveryRadiusKm: 10,
+    minOrderValue: 99,
+    pricingRules: { baseDeliveryFee: 29, perKmFee: 5, freeDeliveryMinOrder: 499, handlingFee: 5, platformFee: 9 },
+  });
 
   const adminUser = await User.create({
     name: 'Aarav Mehta (Super Admin)',

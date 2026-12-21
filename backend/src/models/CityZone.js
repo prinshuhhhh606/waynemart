@@ -9,15 +9,15 @@ const cityZoneSchema = new mongoose.Schema(
     pincodes: [{ type: String, trim: true }],
     center: {
       type: { type: String, enum: ['Point'], default: 'Point' },
-      coordinates: { type: [Number], required: true }, // [lng, lat]
-    },
-    radiusKm: { type: Number, default: 8, min: 1, max: 50 },
-    geofencePolygon: {
-      type: {
-        type: String,
-        enum: ['Polygon'],
+      coordinates: {
+        type: [Number], required: true, // [lng, lat]
+        validate: { validator: (coords) => Array.isArray(coords) && coords.length === 2 && Number.isFinite(coords[0]) && Number.isFinite(coords[1]) && coords[0] >= -180 && coords[0] <= 180 && coords[1] >= -90 && coords[1] <= 90 && !(coords[0] === 0 && coords[1] === 0), message: 'Zone center must be [longitude, latitude].' },
       },
-      coordinates: { type: [[[Number]]] },
+    },
+    radiusKm: { type: Number, default: 10, min: 1, max: 50 },
+    geofencePolygon: {
+      type: { type: String, enum: ['Polygon', 'MultiPolygon'] },
+      coordinates: { type: mongoose.Schema.Types.Mixed },
     },
     isActive: { type: Boolean, default: true },
     pricingRules: {
@@ -35,6 +35,7 @@ const cityZoneSchema = new mongoose.Schema(
 );
 
 cityZoneSchema.index({ center: '2dsphere' });
+cityZoneSchema.index({ geofencePolygon: '2dsphere' });
 cityZoneSchema.index({ city: 1, isActive: 1 });
 cityZoneSchema.index({ pincodes: 1 });
 

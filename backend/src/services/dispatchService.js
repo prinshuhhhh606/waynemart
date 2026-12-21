@@ -11,14 +11,15 @@ const { isValidCoordinatePair, hasValidGeoPoint } = require('./addressValidation
 const { scheduleDelayedJob, registerJobHandler } = require('./queueService');
 const { sendNotification } = require('./notificationService');
 const { emitDomainEvent } = require('./auditService');
-const { isValidCoordinates, updateOrderTrackingTelemetry } = require('./trackingService');
+const { isValidCoordinates, computeRouteStats, updateOrderTrackingTelemetry } = require('./trackingService');
 const { runWithTransaction } = require('../config/db');
+const { zoneContainsCoordinates } = require('./storeZoneService');
+const { findCityLaunch, getStoreDeliveryCoverage } = require('./cityLaunchService');
 
 let ioInstance = null;
 let dispatchRecoveryTimer = null;
 let dispatchGeoIndexStatus = { status: 'NOT_CHECKED', name: null };
-const DISPATCH_RADIUS_KM = 10;
-const DISPATCH_RADIUS_METERS = DISPATCH_RADIUS_KM * 1000;
+const DEFAULT_DISPATCH_RADIUS_KM = 10;
 
 function setDispatchSocketIo(io) {
   ioInstance = io;
@@ -27,29 +28,41 @@ function setDispatchSocketIo(io) {
 function scoreCandidate({ distanceKm, partner }) {
   // Composite weighted score: lower distance (50%), lower workload (25%), higher reliability (25%)
   const distanceScore = Math.max(0, 100 - distanceKm * 10);
-  const freeCapacityRatio = (partner.maxBatchCapacity - partner.activeOrderCount) / partner.maxBatchCapacity;
+  const capacity = Number(partner.maxBatchCapacity) > 0 ? Number(partner.maxBatchCapacity) : 1;
+  const freeCapacityRatio = Math.max(0, (capacity - Number(partner.activeOrderCount || 0)) / capacity);
   const workloadScore = Math.max(0, freeCapacityRatio * 100);
-  const reliabilityScore = partner.metrics?.reliabilityScore ?? 95;
+  const reliabilityScore = Number(partner.metrics?.reliabilityScore) || 0;
   return Number((distanceScore * 0.5 + workloadScore * 0.25 + reliabilityScore * 0.25).toFixed(2));
 }
 
-async function getDispatchSettings() {
+async function getDispatchSettings(city = '', state = '', storeRadiusKm = null) {
   const cfg = await PlatformConfig.findOne({ key: 'GLOBAL' }).lean();
+  const cityLaunch = city ? await findCityLaunch(city, state) : null;
+  const cityRadius = Number(cityLaunch?.maxDeliveryRadiusKm || cfg?.dispatchRadiusKm || DEFAULT_DISPATCH_RADIUS_KM);
   return {
-    maxRadiusKm: DISPATCH_RADIUS_KM,
+    maxRadiusKm: storeRadiusKm ? Math.min(cityRadius, Number(storeRadiusKm)) : cityRadius,
     timeoutSeconds: Number(cfg?.dispatchTimeoutSeconds || env.dispatchAcceptTimeoutSeconds || 25),
   };
+}
+
+function getStoreDispatchConfigurationError(store) {
+  if (!store) return { code: 'STORE_NOT_FOUND', message: 'Store does not exist.' };
+  if (store.status !== 'ACTIVE') return { code: 'STORE_INACTIVE', message: 'Store must be ACTIVE before dispatch can start.' };
+  if (!hasValidGeoPoint(store.location)) return { code: 'STORE_GPS_NOT_VERIFIED', message: 'Store GPS is missing or invalid.' };
+  if (!store.addressVerified) return { code: 'STORE_GPS_NOT_VERIFIED', message: 'Store GPS has not been approved by Admin.' };
+  if (!store.cityZone) return { code: 'STORE_SERVICE_ZONE_NOT_CONFIGURED', message: 'No active delivery service zone is assigned.' };
+  return null;
 }
 
 async function findEligibleCandidates({
   storeCoords,
   storeZoneId,
-  radiusKm = DISPATCH_RADIUS_KM,
+  radiusKm = DEFAULT_DISPATCH_RADIUS_KM,
   excludedPartnerIds = [],
   preferredVehicleType = 'ANY',
 }) {
   if (!storeZoneId || !hasValidGeoPoint({ type: 'Point', coordinates: storeCoords })) return [];
-  const strictRadiusKm = Math.min(DISPATCH_RADIUS_KM, Number(radiusKm || DISPATCH_RADIUS_KM));
+  const strictRadiusKm = Number(radiusKm || DEFAULT_DISPATCH_RADIUS_KM);
   const freshnessCutoff = new Date(Date.now() - 2 * 60 * 1000);
 
   const vehicleFilter =
@@ -67,6 +80,7 @@ async function findEligibleCandidates({
     activeOrderIds: { $size: 0 },
     ...(storeZoneId ? { operatingZones: storeZoneId } : {}),
     locationUpdatedAt: { $gte: freshnessCutoff },
+    lastLocationAccuracy: { $lte: 50 },
     ...vehicleFilter,
   };
 
@@ -75,23 +89,22 @@ async function findEligibleCandidates({
     currentLocation: {
       $nearSphere: {
         $geometry: { type: 'Point', coordinates: storeCoords },
-        $maxDistance: DISPATCH_RADIUS_METERS,
+        $maxDistance: strictRadiusKm * 1000,
       },
     },
   })
     .select(
-      'user fullName vehicleType vehicleNumber maxBatchCapacity activeOrderCount metrics currentLocation locationUpdatedAt'
+      'user fullName vehicleType vehicleNumber maxBatchCapacity activeOrderCount metrics currentLocation locationUpdatedAt lastLocationAccuracy'
     )
     .limit(12)
     .lean();
 
   return partners
-    .filter((partner) => hasValidGeoPoint(partner.currentLocation))
+    .filter((partner) => hasValidGeoPoint(partner.currentLocation) && Number(partner.lastLocationAccuracy) <= 50)
     .map((partner) => {
       const distanceKm = haversineDistanceKm(storeCoords, partner.currentLocation?.coordinates);
-      const estimatedPickupMin = Math.max(2, Math.round(distanceKm * 2.8));
       const score = scoreCandidate({ distanceKm, partner });
-      return { partner, distanceKm, estimatedPickupMin, score };
+      return { partner, distanceKm, estimatedPickupMin: null, roadDistanceKm: null, score };
     })
     .filter((item) => item.distanceKm <= strictRadiusKm)
     .sort((a, b) => a.distanceKm - b.distanceKm || b.score - a.score);
@@ -102,10 +115,14 @@ async function offerToNextCandidate(assignmentId) {
   const assignment = await DeliveryAssignment.findOneAndUpdate(
     {
       _id: assignmentId,
-      assignmentLock: false,
       status: { $in: ['SEARCHING', 'OFFERED'] },
+      $or: [
+        { assignmentLock: false },
+        { assignmentLock: { $exists: false } },
+        { assignmentLockAt: { $lt: new Date(Date.now() - 60000) } },
+      ],
     },
-    { $set: { assignmentLock: true } },
+    { $set: { assignmentLock: true, assignmentLockAt: new Date() } },
     { new: true }
   );
 
@@ -116,6 +133,7 @@ async function offerToNextCandidate(assignmentId) {
     if (!order || order.status !== 'READY_FOR_PICKUP') {
       assignment.status = 'FAILED';
       assignment.assignmentLock = false;
+      assignment.assignmentLockAt = null;
       await assignment.save();
       return assignment;
     }
@@ -124,18 +142,17 @@ async function offerToNextCandidate(assignmentId) {
     const rawStoreCoords = store?.location?.coordinates;
     const storeZoneId = store?.cityZone?._id || store?.cityZone;
     const activeStoreZone = storeZoneId
-      ? await CityZone.findOne({ _id: storeZoneId, isActive: true }).select('_id').lean()
+      ? await CityZone.findOne({ _id: storeZoneId, isActive: true }).lean()
       : null;
-    const hasStoreCoords =
-      store?.status === 'ACTIVE' &&
-      store.addressVerified &&
-      hasValidGeoPoint(store.location) &&
-      Boolean(activeStoreZone);
+    const storeConfigError = getStoreDispatchConfigurationError(store);
+    let cityCoverage = null;
+    try { cityCoverage = await getStoreDeliveryCoverage(store); } catch { cityCoverage = null; }
+    const hasStoreCoords = !storeConfigError && cityCoverage && zoneContainsCoordinates(activeStoreZone, rawStoreCoords);
     const dispatchRound = assignment.dispatchRound || 1;
     const excludedIds = assignment.attempts
       .filter((attempt) => (attempt.round || dispatchRound) === dispatchRound)
       .map((attempt) => attempt.partner);
-    const { maxRadiusKm, timeoutSeconds } = await getDispatchSettings();
+    const { maxRadiusKm, timeoutSeconds } = await getDispatchSettings(store?.address?.city, store?.address?.state, store?.serviceRadiusKm);
 
     const radius = maxRadiusKm;
     assignment.searchRadiusKm = maxRadiusKm;
@@ -148,12 +165,14 @@ async function offerToNextCandidate(assignmentId) {
           preferredVehicleType: order.preferredVehicleType || 'ANY',
         })
       : [];
+    ranked = ranked.filter(({ partner }) => zoneContainsCoordinates(activeStoreZone, partner.currentLocation?.coordinates));
 
     if (!ranked.length || assignment.retryCount >= assignment.maxRetries) {
       assignment.status = 'UNASSIGNED_QUEUE';
       assignment.currentCandidate = null;
       assignment.currentOfferExpiresAt = null;
       assignment.assignmentLock = false;
+      assignment.assignmentLockAt = null;
       await assignment.save();
 
       order.dispatchStatus = 'UNASSIGNED_QUEUE';
@@ -162,7 +181,7 @@ async function offerToNextCandidate(assignmentId) {
         status: 'DISPATCH_UNASSIGNED',
         note: hasStoreCoords
           ? `No eligible delivery partner found within strict ${maxRadiusKm} KM radius; queued for retry / Admin dispatch`
-          : 'Store GPS or active service zone is not configured for automatic 10 KM dispatch; queued for Admin assignment',
+          : storeConfigError?.message || 'Store GPS is outside its assigned active service zone, or Quick Commerce is paused in this city.',
         actorRole: 'SYSTEM',
       });
       await order.save();
@@ -206,6 +225,9 @@ async function offerToNextCandidate(assignmentId) {
     }
 
     const best = ranked[0];
+    const pickupRoute = await computeRouteStats(best.partner.currentLocation.coordinates, rawStoreCoords).catch(() => null);
+    best.estimatedPickupMin = pickupRoute?.etaMinutes ?? null;
+    best.roadDistanceKm = pickupRoute?.distanceKm ?? null;
     const expiresAt = new Date(Date.now() + timeoutSeconds * 1000);
     const dropDistKm =
       Array.isArray(order.deliveryAddress?.location?.coordinates) &&
@@ -220,6 +242,7 @@ async function offerToNextCandidate(assignmentId) {
       deliveryDistanceKm: dropDistKm,
       score: best.score,
       estimatedPickupMin: best.estimatedPickupMin,
+      roadDistanceKm: best.roadDistanceKm,
       status: 'OFFERED',
       offeredAt: new Date(),
       expiresAt,
@@ -229,6 +252,7 @@ async function offerToNextCandidate(assignmentId) {
     assignment.currentOfferExpiresAt = expiresAt;
     assignment.retryCount += 1;
     assignment.assignmentLock = false;
+    assignment.assignmentLockAt = null;
     await assignment.save();
 
     await DeliveryPartner.findByIdAndUpdate(best.partner._id, { $inc: { 'metrics.offeredCount': 1 } });
@@ -263,6 +287,7 @@ async function offerToNextCandidate(assignmentId) {
         deliveryDistanceKm: dropDistKm,
         vehicleRequirement: order.preferredVehicleType || 'ANY',
         estimatedPickupMin: best.estimatedPickupMin,
+        roadDistanceKm: best.roadDistanceKm,
         earningEstimate: Number.isFinite(order.priceSnapshot?.deliveryFeeEarning)
           ? order.priceSnapshot.deliveryFeeEarning
           : null,
@@ -296,6 +321,7 @@ async function offerToNextCandidate(assignmentId) {
     return assignment;
   } catch (err) {
     assignment.assignmentLock = false;
+    assignment.assignmentLockAt = null;
     await assignment.save().catch(() => {});
     throw err;
   }
@@ -314,19 +340,27 @@ async function initiateAutoDispatch(orderId) {
     return DeliveryAssignment.findOne({ order: orderId });
   }
 
-  const store = await Store.findById(order.store).select('status addressVerified location cityZone').lean();
+  const store = await Store.findById(order.store).select('status addressVerified location cityZone address serviceRadiusKm').lean();
   const storeZoneId = store?.cityZone?._id || store?.cityZone;
   const activeStoreZone = storeZoneId
-    ? await CityZone.findOne({ _id: storeZoneId, isActive: true }).select('_id').lean()
+    ? await CityZone.findOne({ _id: storeZoneId, isActive: true }).lean()
     : null;
-  if (store?.status !== 'ACTIVE' || !store.addressVerified || !hasValidGeoPoint(store.location) || !activeStoreZone) {
-    const err = new Error('A verified active store GPS location and active delivery zone are required for 10 km dispatch');
+  let storeError = getStoreDispatchConfigurationError(store);
+  let cityCoverage = null;
+  try { cityCoverage = await getStoreDeliveryCoverage(store); } catch (coverageErr) {
+    if (!storeError) {
+      storeError = { code: coverageErr.code, message: coverageErr.message };
+    }
+  }
+  if (storeError || !cityCoverage || !zoneContainsCoordinates(activeStoreZone, store?.location?.coordinates)) {
+    const err = new Error(storeError?.message || 'Assigned active service zone does not contain the store GPS.');
     err.status = 409;
-    err.code = activeStoreZone ? 'STORE_GPS_NOT_VERIFIED' : 'STORE_SERVICE_ZONE_NOT_CONFIGURED';
+    err.code = storeError?.code || (activeStoreZone ? 'STORE_OUTSIDE_SERVICE_ZONE' : 'STORE_SERVICE_ZONE_NOT_CONFIGURED');
     throw err;
   }
 
   let assignment;
+  const { maxRadiusKm } = await getDispatchSettings(store.address?.city, store.address?.state, store.serviceRadiusKm);
   try {
     assignment = await DeliveryAssignment.findOneAndUpdate(
       { order: order._id },
@@ -335,7 +369,7 @@ async function initiateAutoDispatch(orderId) {
           order: order._id,
           store: order.store,
           status: 'SEARCHING',
-          searchRadiusKm: 10,
+          searchRadiusKm: maxRadiusKm,
           dispatchRound: 1,
         },
       },
@@ -346,7 +380,8 @@ async function initiateAutoDispatch(orderId) {
     assignment = await DeliveryAssignment.findOne({ order: order._id });
     if (!assignment) throw err;
   }
-  if (assignment.status === 'OFFERED' || assignment.status === 'ASSIGNED' || assignment.assignmentLock) {
+  const lockIsFresh = assignment.assignmentLock && assignment.assignmentLockAt && Date.now() - new Date(assignment.assignmentLockAt).getTime() < 60000;
+  if (assignment.status === 'OFFERED' || assignment.status === 'ASSIGNED' || lockIsFresh) {
     return assignment;
   }
   if (assignment.status === 'UNASSIGNED_QUEUE' || assignment.status === 'FAILED') {
@@ -435,6 +470,31 @@ async function respondToAssignment({ assignmentId, partnerId, decision, rejectio
         state.assignmentLocked = true;
         state.orderId = locked.order;
 
+        const dispatchOrder = await QuickOrder.findById(locked.order).select('store preferredVehicleType cityLaunch serviceZone').session(session || null).lean();
+        const store = dispatchOrder ? await Store.findById(dispatchOrder.store).select('location cityZone status addressVerified address serviceRadiusKm').session(session || null).lean() : null;
+        const livePartner = await DeliveryPartner.findById(partnerId).select('currentLocation locationUpdatedAt lastLocationAccuracy status isOnline documents.verified gpsPermissionGranted operatingZones').session(session || null).lean();
+        const zoneId = store?.cityZone?._id || store?.cityZone;
+        const activeZone = zoneId ? await CityZone.findOne({ _id: zoneId, isActive: true }).session(session || null).lean() : null;
+        let liveStoreCoverage = null;
+        try { liveStoreCoverage = await getStoreDeliveryCoverage(store); } catch { liveStoreCoverage = null; }
+        const gpsFresh = livePartner?.locationUpdatedAt && Date.now() - new Date(livePartner.locationUpdatedAt).getTime() <= 120000;
+        const distanceKm = hasValidGeoPoint(store?.location) && hasValidGeoPoint(livePartner?.currentLocation)
+          ? haversineDistanceKm(store.location.coordinates, livePartner.currentLocation.coordinates)
+          : Infinity;
+        const vehicleOk = !dispatchOrder?.preferredVehicleType || dispatchOrder.preferredVehicleType === 'ANY' ||
+          await DeliveryPartner.exists({ _id: partnerId, $or: [{ vehicleType: dispatchOrder.preferredVehicleType }, { supportedVehicles: dispatchOrder.preferredVehicleType }] }).session(session || null);
+        const gpsAccuracy = Number(livePartner?.lastLocationAccuracy);
+        const { maxRadiusKm } = await getDispatchSettings(store?.address?.city, store?.address?.state, store?.serviceRadiusKm);
+        if (!dispatchOrder || !liveStoreCoverage || store?.status !== 'ACTIVE' || !store.addressVerified || !zoneContainsCoordinates(activeZone, store?.location?.coordinates) || !vehicleOk ||
+            !zoneContainsCoordinates(activeZone, livePartner?.currentLocation?.coordinates) || livePartner?.status !== 'ACTIVE' || !livePartner.isOnline ||
+            livePartner.documents?.verified !== true || livePartner.gpsPermissionGranted !== true ||
+            !gpsFresh || !Number.isFinite(gpsAccuracy) || gpsAccuracy > 50 || distanceKm > maxRadiusKm) {
+          const err = new Error('Partner no longer meets live city service-zone and delivery-radius eligibility');
+          err.status = 409;
+          err.code = 'PARTNER_UNAVAILABLE';
+          throw err;
+        }
+
         const reservedPartner = await DeliveryPartner.findOneAndUpdate(
           {
             _id: partnerId,
@@ -445,6 +505,8 @@ async function respondToAssignment({ assignmentId, partnerId, decision, rejectio
             activeOrderCount: 0,
             activeOrderIds: { $size: 0 },
             locationUpdatedAt: { $gte: new Date(Date.now() - 2 * 60 * 1000) },
+            lastLocationAccuracy: { $lte: 50 },
+            operatingZones: zoneId,
           },
           {
             $inc: { activeOrderCount: 1, 'metrics.acceptedCount': 1 },
@@ -669,9 +731,13 @@ async function respondToAssignment({ assignmentId, partnerId, decision, rejectio
 
 async function manualAssignPartner({ orderId, partnerId, adminUserId }) {
   const partner = await DeliveryPartner.findById(partnerId);
-  if (!partner || partner.status !== 'ACTIVE') {
-    const err = new Error('Selected delivery partner is not active');
+  const freshCutoff = new Date(Date.now() - 2 * 60 * 1000);
+  if (!partner || partner.status !== 'ACTIVE' || !partner.isOnline || partner.documents?.verified !== true || partner.gpsPermissionGranted !== true ||
+      !hasValidGeoPoint(partner.currentLocation) || !partner.locationUpdatedAt || partner.locationUpdatedAt < freshCutoff ||
+      !Number.isFinite(Number(partner.lastLocationAccuracy)) || Number(partner.lastLocationAccuracy) > 50) {
+    const err = new Error('Selected delivery partner must be verified, active, online, and sharing fresh GPS');
     err.status = 400;
+    err.code = 'PARTNER_UNAVAILABLE';
     throw err;
   }
 
@@ -682,18 +748,53 @@ async function manualAssignPartner({ orderId, partnerId, adminUserId }) {
     throw err;
   }
 
-  // Release previous partner if reassigning
-  if (order.deliveryPartner && String(order.deliveryPartner) !== String(partnerId)) {
+  const store = await Store.findById(order.store).select('location cityZone status addressVerified address serviceRadiusKm').lean();
+  if (!store || store.status !== 'ACTIVE' || !store.addressVerified) {
+    const err = new Error('Store must be active and GPS-verified before rider assignment');
+    err.status = 409;
+    err.code = 'STORE_NOT_DISPATCHABLE';
+    throw err;
+  }
+  const storeCoverage = await getStoreDeliveryCoverage(store);
+  const zoneId = storeCoverage.zone?._id;
+  const partnerCoordinates = partner.currentLocation?.coordinates;
+  const distanceKm = haversineDistanceKm(store.location.coordinates, partnerCoordinates);
+  const { maxRadiusKm } = await getDispatchSettings(store.address?.city, store.address?.state, store.serviceRadiusKm);
+  if (!zoneContainsCoordinates(storeCoverage.zone, partnerCoordinates) || !partner.operatingZones?.some((id) => String(id) === String(zoneId)) || distanceKm > maxRadiusKm) {
+    const err = new Error('Selected delivery partner is outside the store service zone or configured city radius');
+    err.status = 409;
+    err.code = 'PARTNER_OUTSIDE_SERVICE_AREA';
+    throw err;
+  }
+  if (order.preferredVehicleType && order.preferredVehicleType !== 'ANY' && partner.vehicleType !== order.preferredVehicleType && !partner.supportedVehicles?.includes(order.preferredVehicleType)) {
+    const err = new Error('Selected delivery partner does not support the required vehicle type');
+    err.status = 409;
+    err.code = 'PARTNER_VEHICLE_MISMATCH';
+    throw err;
+  }
+
+  const alreadyAssignedToSelectedPartner = String(order.deliveryPartner || '') === String(partnerId);
+  const reservedPartner = alreadyAssignedToSelectedPartner ? partner : await DeliveryPartner.findOneAndUpdate({
+    _id: partnerId, status: 'ACTIVE', isOnline: true, 'documents.verified': true,
+    gpsPermissionGranted: true, activeOrderCount: { $lt: 1 }, activeOrderIds: { $size: 0 },
+    locationUpdatedAt: { $gte: freshCutoff }, lastLocationAccuracy: { $lte: 50 }, operatingZones: zoneId,
+  }, {
+    $inc: { activeOrderCount: 1 },
+    $addToSet: { activeOrderIds: order._id },
+  }, { new: true });
+  if (!reservedPartner) {
+    const err = new Error('Delivery partner became unavailable before assignment');
+    err.status = 409;
+    err.code = 'PARTNER_UNAVAILABLE';
+    throw err;
+  }
+
+  if (order.deliveryPartner && !alreadyAssignedToSelectedPartner) {
     await DeliveryPartner.findByIdAndUpdate(order.deliveryPartner, {
       $inc: { activeOrderCount: -1 },
       $pull: { activeOrderIds: order._id },
     });
   }
-
-  await DeliveryPartner.findByIdAndUpdate(partnerId, {
-    $inc: { activeOrderCount: 1 },
-    $addToSet: { activeOrderIds: order._id },
-  });
 
   const assignment = await DeliveryAssignment.findOneAndUpdate(
     { order: order._id },
@@ -778,8 +879,13 @@ async function recoverDispatchOffers() {
   dispatchRecoveryRunning = true;
   try {
     const now = new Date();
-    const assignments = await DeliveryAssignment.find({ status: 'OFFERED' })
-      .select('store order currentCandidate currentOfferExpiresAt attempts')
+    const assignments = await DeliveryAssignment.find({
+      $or: [
+        { status: 'OFFERED' },
+        { assignmentLock: true, assignmentLockAt: { $lt: new Date(now.getTime() - 60000) } },
+      ],
+    })
+      .select('store order currentCandidate currentOfferExpiresAt attempts assignmentLock assignmentLockAt status')
       .populate(
         'currentCandidate',
         'status isOnline documents.verified gpsPermissionGranted locationUpdatedAt activeOrderCount activeOrderIds'
@@ -791,8 +897,12 @@ async function recoverDispatchOffers() {
     await Promise.all(
       assignments.map(async (assignment) => {
         const attempt = assignment.attempts?.[assignment.attempts.length - 1];
+        if (assignment.assignmentLock && assignment.assignmentLockAt && now - new Date(assignment.assignmentLockAt) >= 60000 && assignment.status !== 'OFFERED') {
+          await DeliveryAssignment.updateOne({ _id: assignment._id, assignmentLockAt: assignment.assignmentLockAt }, { $set: { assignmentLock: false, assignmentLockAt: null } });
+          await offerToNextCandidate(assignment._id);
+          return;
+        }
         if (!attempt || attempt.status !== 'OFFERED') return;
-
         const expired = !assignment.currentOfferExpiresAt || assignment.currentOfferExpiresAt <= now;
         const partner = assignment.currentCandidate;
         const locationIsFresh =
@@ -841,7 +951,8 @@ function getDispatchRuntimeStatus() {
   return {
     geoIndex: { ...dispatchGeoIndexStatus },
     expiryRecovery: dispatchRecoveryTimer ? 'MONGODB_POLLING_ACTIVE' : 'STOPPED',
-    radiusMeters: DISPATCH_RADIUS_METERS,
+    radiusMeters: DEFAULT_DISPATCH_RADIUS_KM * 1000,
+    defaultRadiusMeters: DEFAULT_DISPATCH_RADIUS_KM * 1000,
   };
 }
 

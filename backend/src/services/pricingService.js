@@ -27,7 +27,7 @@ async function getPlatformPricingConfig() {
 }
 
 function haversineDistanceKm(coordsA, coordsB) {
-  if (!coordsA || !coordsB) return 2;
+  if (!coordsA || !coordsB) return Infinity;
   const [lng1, lat1] = coordsA;
   const [lng2, lat2] = coordsB;
   const toRad = (deg) => (deg * Math.PI) / 180;
@@ -85,12 +85,14 @@ async function validateAndCalculateCoupon({ couponCode, subtotal, user, storeId,
  */
 async function calculateStoreOrderPricing({
   store,
+  cityLaunch = null,
   itemsWithProducts, // [{ product, quantity, variantLabel }]
   deliveryCoords,
   deliveryType = 'EXPRESS',
   couponCode = '',
   user = null,
   walletToUse = 0,
+  allowMissingDeliveryCoords = false,
 }) {
   const [config, zone] = await Promise.all([
     getPlatformPricingConfig(),
@@ -154,15 +156,24 @@ async function calculateStoreOrderPricing({
   gstTotal = Number(gstTotal.toFixed(2));
   const productSavings = Math.max(0, Number((mrpTotal - itemSubtotal).toFixed(2)));
 
-  const hasRealDistance =
+  const hasStoreCoordinates =
     Array.isArray(store.location?.coordinates) &&
     store.location.coordinates.length === 2 &&
+    isValidCoordinatePair(store.location.coordinates[1], store.location.coordinates[0]);
+  const hasCustomerCoordinates =
     Array.isArray(deliveryCoords) &&
     deliveryCoords.length === 2 &&
-    isValidCoordinatePair(store.location.coordinates[1], store.location.coordinates[0]) &&
     isValidCoordinatePair(deliveryCoords[1], deliveryCoords[0]);
-  const distanceKm = hasRealDistance ? haversineDistanceKm(store.location.coordinates, deliveryCoords) : 0;
-  const rules = zone?.pricingRules || {};
+  if (!hasStoreCoordinates || (!hasCustomerCoordinates && !allowMissingDeliveryCoords)) {
+    const err = new Error('Validated store and customer GPS coordinates are required to calculate delivery pricing.');
+    err.status = 400;
+    err.code = 'DELIVERY_GPS_REQUIRED';
+    throw err;
+  }
+  const distanceKm = hasCustomerCoordinates
+    ? haversineDistanceKm(store.location.coordinates, deliveryCoords)
+    : null;
+  const rules = cityLaunch?.pricingRules || zone?.pricingRules || {};
   const freeThreshold = rules.freeDeliveryMinOrder ?? config.freeDeliveryThreshold ?? 499;
   const isPremiumMember = user && user.membershipPlan && user.membershipPlan !== 'FREE';
 
@@ -170,7 +181,7 @@ async function calculateStoreOrderPricing({
   if (!isPremiumMember && itemSubtotal < freeThreshold) {
     const baseFee = rules.baseDeliveryFee ?? config.baseDeliveryFee ?? 29;
     const perKm = rules.perKmFee ?? 4;
-    const extraDistance = Math.max(0, Math.ceil(distanceKm - 2));
+    const extraDistance = distanceKm === null ? 0 : Math.max(0, Math.ceil(distanceKm - 2));
     deliveryFee = baseFee + extraDistance * perKm;
     if (deliveryType === 'EXPRESS') {
       deliveryFee += 0;
@@ -201,7 +212,7 @@ async function calculateStoreOrderPricing({
   const commissionAmount = Number(((itemSubtotal * commissionPct) / 100).toFixed(2));
   const sellerCouponShare = couponResult.coupon?.fundedBy === 'SELLER' ? couponDiscount : 0;
   const sellerPayable = Math.max(0, Number((itemSubtotal - commissionAmount - sellerCouponShare).toFixed(2)));
-  const deliveryFeeEarning = Math.max(25, Math.round(25 + distanceKm * 6));
+  const deliveryFeeEarning = Math.max(25, Math.round(25 + (distanceKm || 0) * 6));
 
   return {
     pricedItems,

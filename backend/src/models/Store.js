@@ -76,9 +76,12 @@ const storeSchema = new mongoose.Schema(
     cityZone: { type: mongoose.Schema.Types.ObjectId, ref: 'CityZone' },
     location: {
       type: { type: String, enum: ['Point'] },
-      coordinates: { type: [Number], default: undefined }, // [lng, lat]
+      coordinates: {
+        type: [Number], default: undefined, // [lng, lat]
+        validate: { validator: (coords) => !coords || (coords.length === 2 && Number.isFinite(coords[0]) && Number.isFinite(coords[1]) && coords[0] >= -180 && coords[0] <= 180 && coords[1] >= -90 && coords[1] <= 90 && !(coords[0] === 0 && coords[1] === 0)), message: 'Store GPS must be [longitude, latitude] within valid ranges.' },
+      },
     },
-    serviceRadiusKm: { type: Number, default: 6, min: 1, max: 25 },
+    serviceRadiusKm: { type: Number, default: 10, min: 1, max: 50 },
 
     documents: {
       gstNumber: { type: String, default: '' },

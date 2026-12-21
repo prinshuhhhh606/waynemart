@@ -48,6 +48,11 @@ const quickOrderSchema = new mongoose.Schema(
 
     customer: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     store: { type: mongoose.Schema.Types.ObjectId, ref: 'Store', required: true, index: true },
+    cityLaunch: { type: mongoose.Schema.Types.ObjectId, ref: 'CityLaunch', default: null, index: true },
+    serviceZone: { type: mongoose.Schema.Types.ObjectId, ref: 'CityZone', default: null },
+    city: { type: String, trim: true, index: true },
+    straightLineDistanceKm: { type: Number, min: 0, default: null },
+    roadDistanceKm: { type: Number, min: 0, default: null },
     deliveryPartner: { type: mongoose.Schema.Types.ObjectId, ref: 'DeliveryPartner', default: null, index: true },
 
     items: [orderItemSchema],

@@ -20,6 +20,17 @@ let seededProducts = [];
 let createdOrderId;
 let createdStoreId;
 
+function registerSellerForm(payload) {
+  let req = request(app).post('/api/v1/auth/register-seller');
+  for (const [key, value] of Object.entries(payload)) {
+    req = req.field(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
+  }
+  const fixture = Buffer.from('%PDF-1.4\nWayneMart test document\n%%EOF');
+  return req
+    .attach('identityDocument', fixture, { filename: 'identity-test.pdf', contentType: 'application/pdf' })
+    .attach('businessDocument', fixture, { filename: 'business-test.pdf', contentType: 'application/pdf' });
+}
+
 test.before(async () => {
   process.env.NODE_ENV = 'test';
   const dbUri = process.env.TEST_MONGODB_URI || env.mongodbUri;
@@ -79,6 +90,17 @@ test('2. Customer geospatial store discovery & multi-store cart checkout split',
   const cartRes = await request(app).get('/api/v1/cart').set('Authorization', `Bearer ${customerToken}`);
   assert.equal(cartRes.status, 200);
   assert.equal(cartRes.body.data.storeBuckets.length, 2);
+
+  // An explicitly selected city without its own GPS must not reuse the
+  // default address coordinates or fail the whole cart request.
+  const unpinnedSelectedCityCart = await request(app)
+    .get('/api/v1/cart?city=Indore')
+    .set('Authorization', `Bearer ${customerToken}`);
+  assert.equal(unpinnedSelectedCityCart.status, 200);
+  assert.equal(unpinnedSelectedCityCart.body.data.priceEstimateOnly, true);
+  assert.equal(unpinnedSelectedCityCart.body.data.canCheckout, false);
+  assert.ok(unpinnedSelectedCityCart.body.data.storeBuckets.every((bucket) => bucket.sellerAcceptingOrders));
+  assert.ok(unpinnedSelectedCityCart.body.data.checkoutBlockers.some((blocker) => blocker.type === 'CUSTOMER_GPS_REQUIRED'));
 
   const idempotencyKey = `TEST-IDEM-${Date.now()}`;
   const checkoutRes = await request(app)
@@ -461,14 +483,16 @@ test('7. Four-panel Authentication, HTTP-only Cookie Refresh Rotation, Pending S
 
   // 2) Seller registration creates SELLER + PENDING_APPROVAL store and restricts restricted routes until approved
   const sellerEmail = `seller_pending_${Date.now()}@waynemart.com`;
-  const regSeller = await request(app).post('/api/v1/auth/register-seller').send({
+  const regSeller = await registerSellerForm({
     name: 'Pending Seller Owner',
     email: sellerEmail,
     phone: `9871${String(Date.now()).slice(-6)}`,
     password: 'Password@123',
     storeName: 'Pending Express Store',
     storeCategory: 'Groceries',
-    address: { line1: 'MG Road', city: 'Bengaluru', pincode: '560001' },
+    address: { line1: 'MG Road', city: 'Bengaluru', pincode: '560038' },
+    lat: 12.9784,
+    lng: 77.6408,
   });
   assert.equal(regSeller.status, 201);
   assert.equal(regSeller.body.data.user.role, 'SELLER');
@@ -762,6 +786,22 @@ test('8. Admin Product Approval & Publishing Workflow (pending -> review -> appr
 test('9. Dynamic Customer & Seller Address System (no hardcoded Bengaluru, CRUD, geospatial, serviceability & re-verification)', async () => {
   const uniqueTag = Date.now();
 
+  // Quick Commerce is city-launched explicitly; this test configures Jaipur
+  // rather than relying on any implicit all-India activation.
+  await request(app)
+    .post('/api/v1/admin/cities')
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ city: 'Jaipur', state: 'Rajasthan', isQuickCommerceActive: true, maxDeliveryRadiusKm: 10, minOrderValue: 99 })
+    .expect(201);
+  await request(app)
+    .post('/api/v1/admin/zones')
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({
+      city: 'Jaipur', state: 'Rajasthan', zoneName: 'Jaipur Test Coverage', zoneCode: `JPR-${String(uniqueTag).slice(-6)}`,
+      center: { type: 'Point', coordinates: [75.79, 26.915] }, radiusKm: 10, pincodes: ['302001'], isActive: true,
+    })
+    .expect(201);
+
   // 1) New customer registers -> addresses MUST be empty (no automatic default address)
   const regCust = await request(app).post('/api/v1/auth/register').send({
     name: 'Jaipur Shopper',
@@ -774,7 +814,7 @@ test('9. Dynamic Customer & Seller Address System (no hardcoded Bengaluru, CRUD,
   assert.equal((regCust.body.data.user.addresses || []).length, 0);
 
   // 2) Seller registers store in Jaipur with actual dynamic address & GPS pin [lng, lat]
-  const regSeller = await request(app).post('/api/v1/auth/register-seller').send({
+  const regSeller = await registerSellerForm({
     name: 'Jaipur Owner',
     email: `jaipur_seller_${uniqueTag}@waynemart.com`,
     phone: `9828${String(uniqueTag).slice(-6)}`,
@@ -834,10 +874,10 @@ test('9. Dynamic Customer & Seller Address System (no hardcoded Bengaluru, CRUD,
   assert.equal(jprNearby.status, 200);
   assert.ok(jprNearby.body.data.some((s) => s._id === jaipurStore._id));
 
-  // Unpinned browse mode works cleanly without faking GPS or crashing
+  // Quick Commerce store discovery requires a confirmed GPS pin.
   const browseNoGps = await request(app).get('/api/v1/quick-commerce/stores/nearby');
-  assert.equal(browseNoGps.status, 200);
-  assert.ok(Array.isArray(browseNoGps.body.data));
+  assert.equal(browseNoGps.status, 400);
+  assert.equal(browseNoGps.body.code, 'CUSTOMER_GPS_REQUIRED');
 
   // 4) Customer without an address adds product -> checkout MUST fail with "Please add your delivery address"
   const cartAdd = await request(app)
@@ -965,14 +1005,14 @@ test('9. Dynamic Customer & Seller Address System (no hardcoded Bengaluru, CRUD,
     .set('Authorization', `Bearer ${custTok}`)
     .send({ addressId: delhiAddrId, paymentMethod: 'COD', idempotencyKey: `DELHI-${uniqueTag}` });
   assert.equal(outOfRangeCheckout.status, 400);
-  assert.equal(outOfRangeCheckout.body.code, 'NON_SERVICEABLE_ADDRESS');
+  assert.equal(outOfRangeCheckout.body.code, 'CITY_NOT_LAUNCHED');
 
   const mismatchManualCheckout = await request(app)
     .post('/api/v1/orders/checkout')
     .set('Authorization', `Bearer ${custTok}`)
     .send({ addressId: puneAddr._id, paymentMethod: 'COD', idempotencyKey: `PUNE-${uniqueTag}` });
   assert.equal(mismatchManualCheckout.status, 400);
-  assert.equal(mismatchManualCheckout.body.code, 'NON_SERVICEABLE_ADDRESS');
+  assert.equal(mismatchManualCheckout.body.code, 'CUSTOMER_GPS_REQUIRED');
 
   // 7) Checkout succeeds with serviceable Jaipur address and preserves actual address & coords
   const validCheckout = await request(app)
@@ -1009,7 +1049,7 @@ test('9. Dynamic Customer & Seller Address System (no hardcoded Bengaluru, CRUD,
 
 test('10. Checkout 400 validation, cart blockers, legacy/8-digit phone resilience & catalog cache invalidation', async () => {
   const uniqueTag = Date.now();
-  const regSeller = await request(app).post('/api/v1/auth/register-seller').send({
+  const regSeller = await registerSellerForm({
     name: 'Speed Store Owner',
     email: `speed_seller_${uniqueTag}@waynemart.com`,
     phone: `9831${String(uniqueTag).slice(-6)}`,
