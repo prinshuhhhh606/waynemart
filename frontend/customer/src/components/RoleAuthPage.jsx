@@ -402,9 +402,14 @@ export function RoleAuthPage({
         });
       }
 
-      const { user, store, partner, accessToken, refreshToken } = res.data.data;
+      const { user, store, partner, existingPartner, accessToken, refreshToken } = res.data.data;
       const targetPortal = resolvePortalFromRole(user.role);
       persistRoleTokens(targetPortal, accessToken, refreshToken);
+
+      if (existingPartner && partner?.status === 'ACTIVE') {
+        onAuthSuccess?.(user, targetPortal, { accessToken, refreshToken });
+        return;
+      }
 
       if (subMode === 'register' && (role === 'SELLER' || role === 'DELIVERY_PARTNER')) {
         setSubmittedApplication({

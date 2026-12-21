@@ -492,16 +492,46 @@ function AdminCommandCenter() {
     }
   };
 
-  const updatePartnerStatus = async (partnerId, status, operatingZones = partnerZones[partnerId] || []) => {
+  const openDeliveryDocument = async (partnerId, documentType) => {
+    try {
+      const response = await api.get(`/admin/delivery-partners/${partnerId}/documents/${documentType}`, { responseType: 'blob' });
+      const url = URL.createObjectURL(response.data);
+      window.open(url, '_blank', 'noopener,noreferrer');
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err) { notify(err?.response?.data?.message || 'Document could not be opened'); }
+  };
+
+  const updatePartnerStatus = async (partnerId, status, operatingZones = partnerZones[partnerId] || [], options = {}) => {
     try {
       const activeZoneIds = new Set(zones.filter((zone) => zone.isActive).map((zone) => String(zone._id)));
       const validOperatingZones = operatingZones.filter((zoneId) => activeZoneIds.has(String(zoneId)));
-      await api.patch(`/admin/delivery-partners/${partnerId}/status`, {
+      const partner = partners.find((item) => String(item._id) === String(partnerId));
+      const docs = partner?.documents || {};
+      const hasAllKycDocs = Boolean(
+        docs.governmentIdUrl &&
+        docs.drivingLicenceUrl &&
+        docs.vehicleRegistrationUrl &&
+        docs.vehicleInsuranceUrl
+      );
+      const shouldSendVerified =
+        options.verified !== undefined
+          ? options.verified
+          : status === 'ACTIVE' && options.verifyKyc === true
+          ? true
+          : status === 'ACTIVE' && (hasAllKycDocs || partner?.deliveryTestMode)
+          ? true
+          : undefined;
+
+      const res = await api.patch(`/admin/delivery-partners/${partnerId}/status`, {
         status,
-        verified: status === 'ACTIVE',
+        ...(shouldSendVerified !== undefined ? { verified: shouldSendVerified } : {}),
         operatingZones: validOperatingZones,
       });
-      notify(`Delivery partner updated to ${status}`);
+      notify(
+        status === 'ACTIVE' && !hasAllKycDocs && !partner?.deliveryTestMode
+          ? 'Partner account activated & zones saved. Rider must upload 4 KYC documents before KYC verification.'
+          : res.data?.message || `Delivery partner updated to ${status}`
+      );
       await loadAll();
     } catch (err) {
       notify(err?.response?.data?.message || 'Could not update delivery partner service areas');
@@ -1259,7 +1289,31 @@ function AdminCommandCenter() {
                     <p className="text-xs opacity-75 mt-0.5">
                       {p.vehicleType} ({p.vehicleNumber}) • DL: {p.documents?.drivingLicenceNumber} • Completed: {p.metrics?.completedDeliveries} • Active: {p.activeOrderCount ?? 0}
                     </p>
-                    <p className="text-[11px] opacity-70 flex items-center gap-1 mt-0.5">
+                    <div className="flex flex-wrap gap-1.5 mt-1.5">
+                      {[
+                        { key: 'governmentId', field: 'governmentIdUrl', label: 'Gov ID' },
+                        { key: 'drivingLicence', field: 'drivingLicenceUrl', label: 'Licence' },
+                        { key: 'vehicleRegistration', field: 'vehicleRegistrationUrl', label: 'Vehicle RC' },
+                        { key: 'vehicleInsurance', field: 'vehicleInsuranceUrl', label: 'Insurance' },
+                      ].map((doc) => {
+                        const uploaded = Boolean(p.documents?.[doc.field]);
+                        return uploaded ? (
+                          <button
+                            key={doc.key}
+                            type="button"
+                            onClick={() => openDeliveryDocument(p._id, doc.key)}
+                            className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-900 border border-emerald-200 cursor-pointer hover:underline"
+                          >
+                            {doc.label} ✓ (View)
+                          </button>
+                        ) : (
+                          <span key={doc.key} className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-900 border border-amber-200">
+                            {doc.label}: Missing
+                          </span>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[11px] opacity-70 flex items-center gap-1 mt-1">
                       <MapPin className="w-3 h-3" /> GPS:{' '}
                       {p.currentLocation?.coordinates?.length === 2
                         ? `${p.currentLocation.coordinates[1].toFixed(4)}, ${p.currentLocation.coordinates[0].toFixed(4)}`
@@ -1296,14 +1350,22 @@ function AdminCommandCenter() {
                       </div>
                     </fieldset>
                   </div>
-                  <div className="flex gap-2">
-                    <button onClick={() => updatePartnerStatus(p._id, 'ACTIVE')} className="px-3.5 py-1.5 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--botanical)' }}>
-                      Verify & Activate
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      onClick={() => updatePartnerStatus(p._id, 'ACTIVE')}
+                      className="px-3.5 py-1.5 rounded-full text-xs font-bold text-white cursor-pointer"
+                      style={{ backgroundColor: 'var(--botanical)' }}
+                    >
+                      {p.documents?.governmentIdUrl && p.documents?.drivingLicenceUrl && p.documents?.vehicleRegistrationUrl && p.documents?.vehicleInsuranceUrl
+                        ? 'Verify KYC & Activate'
+                        : p.deliveryTestMode
+                        ? 'Activate (Test Mode)'
+                        : 'Activate Account & Zones'}
                     </button>
-                    <button onClick={() => updatePartnerStatus(p._id, p.status)} className="px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer">
+                    <button onClick={() => updatePartnerStatus(p._id, p.status, partnerZones[p._id] || [], { verified: undefined })} className="px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer">
                       Save Zones
                     </button>
-                    <button onClick={() => updatePartnerStatus(p._id, 'SUSPENDED')} className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-red-100 text-red-800 cursor-pointer">
+                    <button onClick={() => updatePartnerStatus(p._id, 'SUSPENDED', partnerZones[p._id] || [], { verified: false })} className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-red-100 text-red-800 cursor-pointer">
                       Suspend
                     </button>
                   </div>

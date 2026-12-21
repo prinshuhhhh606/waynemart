@@ -153,9 +153,27 @@ function DeliveryPartnerApp() {
   const gpsAccuracyThresholdRef = useRef(100);
   const runtimeConfigRef = useRef(runtimeConfig);
   const soundEnabledRef = useRef(soundEnabled);
-  const handledOfferIdsRef = useRef(new Set());
-  const ackedOfferIdsRef = useRef(new Set());
+  const handledOfferKeysRef = useRef(new Set());
+  const ackedOfferKeysRef = useRef(new Set());
+  const socketConnectedRef = useRef(false);
+  const [socketConnected, setSocketConnected] = useState(false);
   const [toast, setToast] = useState('');
+
+  const getOfferIdentityKey = (offerLike) => {
+    if (!offerLike) return '';
+    const aId = String(offerLike.assignmentId || offerLike._id || '');
+    const latestAttempt = offerLike.attempts?.[offerLike.attempts.length - 1];
+    const round = Number(offerLike.dispatchRound || offerLike.round || latestAttempt?.round || 1);
+    const offerToken = String(
+      offerLike.offerId ||
+        latestAttempt?.offerId ||
+        offerLike.currentOfferId ||
+        offerLike.currentOfferExpiresAt ||
+        offerLike.expiresAt ||
+        ''
+    );
+    return aId ? `${aId}:r${round}:${offerToken}` : '';
+  };
 
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
@@ -165,10 +183,11 @@ function DeliveryPartnerApp() {
     runtimeConfigRef.current = runtimeConfig;
   }, [runtimeConfig]);
 
-  const acknowledgeOfferReceipt = (assignmentId, viaSocket = true) => {
+  const acknowledgeOfferReceipt = (assignmentId, viaSocket = true, offerKey = '') => {
     const id = String(assignmentId || '');
-    if (!id || ackedOfferIdsRef.current.has(id)) return;
-    ackedOfferIdsRef.current.add(id);
+    const dedupeKey = offerKey || id;
+    if (!id || ackedOfferKeysRef.current.has(dedupeKey)) return;
+    ackedOfferKeysRef.current.add(dedupeKey);
     if (viaSocket && socketRef.current?.connected) {
       socketRef.current.emit('delivery:request:ack', { assignmentId: id }, () => {});
     } else {
@@ -193,11 +212,11 @@ function DeliveryPartnerApp() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const loadDashboard = async () => {
+  const loadDashboard = async ({ silent = false } = {}) => {
     if (dashboardAbortRef.current) dashboardAbortRef.current.abort();
     const controller = new AbortController();
     dashboardAbortRef.current = controller;
-    setLoadingDashboard(true);
+    if (!silent) setLoadingDashboard(true);
     setLoadError('');
     try {
       const res = await api.get('/delivery/dashboard', { signal: controller.signal });
@@ -232,9 +251,15 @@ function DeliveryPartnerApp() {
       setPartner(d.partner);
       setKpis(d.kpis || {});
       const incomingOffersList = d.availableRequests || [];
-      setOffers((prev) => {
-        const activeFresh = incomingOffersList.filter((o) => !handledOfferIdsRef.current.has(String(o._id)));
-        activeFresh.forEach((o) => acknowledgeOfferReceipt(o._id, false));
+      setOffers(() => {
+        const nowMs = Date.now();
+        const activeFresh = incomingOffersList.filter((o) => {
+          const expiresMs = o.currentOfferExpiresAt ? new Date(o.currentOfferExpiresAt).getTime() : nowMs + 1000;
+          if (expiresMs <= nowMs) return false;
+          const offerKey = getOfferIdentityKey(o);
+          return !handledOfferKeysRef.current.has(offerKey);
+        });
+        activeFresh.forEach((o) => acknowledgeOfferReceipt(o._id, false, getOfferIdentityKey(o)));
         return activeFresh;
       });
       setActiveOrders(d.activeDeliveries || []);
@@ -245,11 +270,11 @@ function DeliveryPartnerApp() {
       const code = err?.response?.data?.code;
       if (code === 'PARTNER_NOT_FOUND') {
         setNeedsProfileReg(true);
-      } else {
+      } else if (!silent) {
         setLoadError(err?.response?.data?.message || 'Unable to load Delivery dashboard. Please retry.');
       }
     } finally {
-      if (!controller.signal.aborted) setLoadingDashboard(false);
+      if (!controller.signal.aborted && !silent) setLoadingDashboard(false);
     }
   };
 
@@ -286,35 +311,80 @@ function DeliveryPartnerApp() {
 
   useEffect(() => {
     const token = localStorage.getItem('waynemart_delivery_token');
-    if (!token || !user) return;
+    if (!token || !user) return undefined;
     const socket = io(SOCKET_URL, {
       auth: (callback) => callback({ token: localStorage.getItem('waynemart_delivery_token') }),
-      transports: ['websocket', 'polling'],
+      transports: ['polling', 'websocket'],
       tryAllTransports: true,
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 1000,
-      reconnectionDelayMax: 5000,
-      timeout: 20000,
+      reconnectionDelayMax: 15000,
+      randomizationFactor: 0.3,
+      timeout: 45000,
     });
     socketRef.current = socket;
     let hasConnected = false;
+
     const onConnect = () => {
-      if (hasConnected) loadDashboard();
+      socketConnectedRef.current = true;
+      setSocketConnected(true);
+      console.info('[Delivery Socket] Connected', { socketId: socket.id, url: SOCKET_URL });
+      if (hasConnected) loadDashboard({ silent: true });
       hasConnected = true;
     };
-    socket.on('connect_error', (error) => {
-      console.warn('[Delivery Panel] Socket connection failed:', error.message);
-    });
 
-    socket.on('connect', onConnect);
-    socket.on('delivery:request:new', (payload) => {
+    const onDisconnect = (reason) => {
+      socketConnectedRef.current = false;
+      setSocketConnected(false);
+      console.warn('[Delivery Socket] Disconnected', { reason });
+    };
+
+    const onRoomJoined = (info) => {
+      console.info('[Delivery Socket] Joined room confirmed (server-side)', info);
+    };
+
+    const onConnectError = (error) => {
+      socketConnectedRef.current = false;
+      setSocketConnected(false);
+      console.warn('[Delivery Panel] Socket connection failed:', error.message);
+    };
+
+    const onNewRequest = (payload) => {
       const assignmentId = String(payload.assignmentId || '');
-      if (!assignmentId || handledOfferIdsRef.current.has(assignmentId)) return;
-      acknowledgeOfferReceipt(assignmentId, true);
+      const dispatchRound = Number(payload.dispatchRound || payload.round || 1);
+      const offerId = String(payload.offerId || '');
+      const offerKey = getOfferIdentityKey(payload);
+      const expiresMs = payload.expiresAt ? new Date(payload.expiresAt).getTime() : Date.now() + 25000;
+
+      console.info('[Delivery Offer] Incoming event received', {
+        assignmentId,
+        offerId,
+        dispatchRound,
+        offerKey,
+        expiresAt: payload.expiresAt,
+      });
+
+      if (!assignmentId || !offerKey) {
+        console.warn('[Delivery Offer] Ignored: missing assignmentId/offerKey');
+        return;
+      }
+      if (expiresMs <= Date.now()) {
+        console.info('[Delivery Offer] Ignored: offer already expired', { offerKey });
+        return;
+      }
+      if (handledOfferKeysRef.current.has(offerKey)) {
+        console.info('[Delivery Offer] Ignored: duplicate handled offer in same round', { offerKey });
+        return;
+      }
+
+      acknowledgeOfferReceipt(assignmentId, true, offerKey);
       const offer = {
         _id: assignmentId,
         dispatchCode: payload.dispatchId || assignmentId,
+        dispatchRound,
+        offerId,
+        offerKey,
         order: {
           _id: payload.orderId,
           orderNumber: payload.orderNumber,
@@ -335,6 +405,8 @@ function DeliveryPartnerApp() {
         kycTestModeBypass: Boolean(payload.kycTestModeBypass),
         attempts: [
           {
+            round: dispatchRound,
+            offerId,
             distanceKm: payload.pickupDistanceKm ?? payload.distanceKm,
             deliveryDistanceKm: payload.deliveryDistanceKm,
             estimatedPickupMin: payload.estimatedPickupMin,
@@ -342,11 +414,30 @@ function DeliveryPartnerApp() {
           },
         ],
       };
-      setOffers((prev) => (prev.some((item) => String(item._id) === assignmentId) ? prev : [offer, ...prev]));
+      setOffers((prev) => {
+        const idx = prev.findIndex((item) => String(item._id) === assignmentId);
+        if (idx === -1) return [offer, ...prev];
+        const existingRound = Number(prev[idx].dispatchRound || 1);
+        const existingKey = getOfferIdentityKey(prev[idx]);
+        if (dispatchRound < existingRound || existingKey === offerKey) return prev;
+        return prev.map((item, i) => (i === idx ? offer : item));
+      });
       setIncomingOffer((current) => {
-        if (current && String(current._id) === assignmentId) return current;
+        if (current && String(current._id) === assignmentId) {
+          const curRound = Number(current.dispatchRound || 1);
+          if (dispatchRound < curRound) {
+            console.info('[Delivery Offer] Ignored stale-round overwrite on popup', { dispatchRound, curRound });
+            return current;
+          }
+          if (dispatchRound > curRound || getOfferIdentityKey(current) !== offerKey) {
+            return offer;
+          }
+          return current;
+        }
         return current || offer;
       });
+      console.info('[Delivery Offer] Offer added to state', { assignmentId, offerId, dispatchRound, offerKey });
+
       if (soundEnabledRef.current && typeof window !== 'undefined' && window.AudioContext) {
         try {
           const audioContext = new window.AudioContext();
@@ -362,21 +453,34 @@ function DeliveryPartnerApp() {
         } catch {}
       }
       notify(`New 10 KM request: #${payload.orderNumber || ''} from ${payload.storeName || 'store'}`);
-      loadDashboard();
-    });
+      loadDashboard({ silent: true });
+    };
+
     const closeOffer = (payload) => {
       const closedId = String(payload.assignmentId || '');
-      if (closedId) handledOfferIdsRef.current.add(closedId);
-      setOffers((prev) => prev.filter((item) => String(item._id) !== closedId));
-      setIncomingOffer((current) =>
-        current && String(current._id) === closedId ? null : current
+      const closedRound = payload.dispatchRound !== undefined ? Number(payload.dispatchRound) : null;
+      const closedKey = payload.offerId && closedRound ? getOfferIdentityKey(payload) : '';
+      if (closedKey) handledOfferKeysRef.current.add(closedKey);
+
+      setOffers((prev) =>
+        prev.filter((item) => {
+          if (String(item._id) !== closedId) return true;
+          const itemRound = Number(item.dispatchRound || 1);
+          if (closedRound !== null && itemRound > closedRound) return true;
+          if (closedKey && getOfferIdentityKey(item) !== closedKey && closedRound === null) return true;
+          return false;
+        })
       );
-      loadDashboard();
+      setIncomingOffer((current) => {
+        if (!current || String(current._id) !== closedId) return current;
+        const curRound = Number(current.dispatchRound || 1);
+        if (closedRound !== null && curRound > closedRound) return current;
+        return null;
+      });
+      loadDashboard({ silent: true });
     };
-    socket.on('delivery:request:expired', closeOffer);
-    socket.on('delivery:request:rejected', closeOffer);
-    socket.on('delivery:request:accepted', closeOffer);
-    socket.on('delivery:availability_changed', (payload) => {
+
+    const onAvailabilityChanged = (payload) => {
       if (payload?.partnerId) {
         setPartner((prev) =>
           prev && String(prev._id) === String(payload.partnerId)
@@ -384,16 +488,51 @@ function DeliveryPartnerApp() {
             : prev
         );
       }
-    });
-    socket.on('dispatch:manual_assigned', () => {
+    };
+
+    const onManualAssigned = () => {
       notify('Admin assigned a delivery order to you!');
-      loadDashboard();
-    });
+      loadDashboard({ silent: true });
+    };
+
+    socket.on('connect', onConnect);
+    socket.on('disconnect', onDisconnect);
+    socket.on('delivery:connected', onRoomJoined);
+    socket.on('connect_error', onConnectError);
+    socket.on('delivery:request:new', onNewRequest);
+    socket.on('delivery:request:expired', closeOffer);
+    socket.on('delivery:request:rejected', closeOffer);
+    socket.on('delivery:request:accepted', closeOffer);
+    socket.on('delivery:availability_changed', onAvailabilityChanged);
+    socket.on('dispatch:manual_assigned', onManualAssigned);
+
     return () => {
+      socket.off('connect', onConnect);
+      socket.off('disconnect', onDisconnect);
+      socket.off('delivery:connected', onRoomJoined);
+      socket.off('connect_error', onConnectError);
+      socket.off('delivery:request:new', onNewRequest);
+      socket.off('delivery:request:expired', closeOffer);
+      socket.off('delivery:request:rejected', closeOffer);
+      socket.off('delivery:request:accepted', closeOffer);
+      socket.off('delivery:availability_changed', onAvailabilityChanged);
+      socket.off('dispatch:manual_assigned', onManualAssigned);
       socket.disconnect();
       socketRef.current = null;
+      socketConnectedRef.current = false;
     };
   }, [user?.id]);
+
+  // Dashboard API fallback polling while partner is ONLINE or Socket.IO is disconnected
+  useEffect(() => {
+    if (!user || !partner?._id) return undefined;
+    if (socketConnected && !partner.isOnline) return undefined;
+    const intervalMs = socketConnected ? 15000 : 7000;
+    const timer = window.setInterval(() => {
+      loadDashboard({ silent: true });
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [user?.id, partner?._id, partner?.isOnline, socketConnected]);
 
   useEffect(() => {
     if (tab !== 'history' || !partner) return undefined;
@@ -421,11 +560,10 @@ function DeliveryPartnerApp() {
 
   useEffect(() => {
     if (incomingOffer) return;
-    const pendingOffer = offers.find(
-      (offer) =>
-        !handledOfferIdsRef.current.has(String(offer._id)) &&
-        new Date(offer.currentOfferExpiresAt).getTime() > Date.now()
-    );
+    const pendingOffer = offers.find((offer) => {
+      const key = getOfferIdentityKey(offer);
+      return !handledOfferKeysRef.current.has(key) && new Date(offer.currentOfferExpiresAt).getTime() > Date.now();
+    });
     if (pendingOffer) setIncomingOffer(pendingOffer);
   }, [offers, incomingOffer]);
 
@@ -681,6 +819,9 @@ function DeliveryPartnerApp() {
       localStorage.setItem('waynemart_delivery_refresh', refreshToken);
       manualOfflineRef.current = false;
       setUser(authedUser);
+      if (res.data.data?.existingPartner && res.data.message) {
+        notify(res.data.message);
+      }
       await loadDashboard();
     } catch (err) {
       const msg = err?.response?.data?.message || 'Sign in failed';
@@ -695,6 +836,9 @@ function DeliveryPartnerApp() {
     await api.post('/auth/logout', refreshToken ? { refreshToken } : {}).catch(() => {});
     latestCoordsRef.current = null;
     manualOfflineRef.current = false;
+    handledOfferKeysRef.current.clear();
+    ackedOfferKeysRef.current.clear();
+    setSocketConnected(false);
     setGpsStatus({ state: 'IDLE' });
     localStorage.removeItem('waynemart_delivery_token');
     localStorage.removeItem('waynemart_delivery_refresh');
@@ -702,6 +846,7 @@ function DeliveryPartnerApp() {
     setPartner(null);
     setActiveOrders([]);
     setOffers([]);
+    setIncomingOffer(null);
   };
 
   const handleRegisterPartner = async (e) => {
@@ -961,8 +1106,12 @@ function DeliveryPartnerApp() {
 
   const handleOfferDecision = async (assignmentId, decision, rejectionReason) => {
     try {
+      const activeOffer =
+        (incomingOffer && String(incomingOffer._id) === String(assignmentId) ? incomingOffer : null) ||
+        offers.find((o) => String(o._id) === String(assignmentId));
+      const offerKey = getOfferIdentityKey(activeOffer) || String(assignmentId);
       await api.post(`/delivery/assignments/${assignmentId}/respond`, { decision, rejectionReason });
-      handledOfferIdsRef.current.add(String(assignmentId));
+      handledOfferKeysRef.current.add(offerKey);
       setRejectOfferTarget(null);
       setIncomingOffer(null);
       notify(decision === 'ACCEPT' ? 'Accepted! Navigate to pickup store.' : 'Offer declined; searching next eligible partner.');
@@ -970,7 +1119,10 @@ function DeliveryPartnerApp() {
     } catch (err) {
       notify(err?.response?.data?.message || 'Could not respond to offer');
       if ([404, 409].includes(err?.response?.status)) {
-        handledOfferIdsRef.current.add(String(assignmentId));
+        const activeOffer =
+          (incomingOffer && String(incomingOffer._id) === String(assignmentId) ? incomingOffer : null) ||
+          offers.find((o) => String(o._id) === String(assignmentId));
+        handledOfferKeysRef.current.add(getOfferIdentityKey(activeOffer) || String(assignmentId));
         setIncomingOffer(null);
         setRejectOfferTarget(null);
       }

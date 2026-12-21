@@ -43,12 +43,12 @@ async function warmPublicCaches() {
         )
         .populate({ path: 'store', select: 'name slug deliveryTimeMinutes storeCategory address isPaused status ratingAverage owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } })
         .sort({ totalSold: -1, ratingAverage: -1 })
-        .limit(12)
+        .limit(16)
         .lean();
       const total = await Product.countDocuments({ ...PUBLIC_PRODUCT_FILTER, store: { $in: activeStoreIds } });
       await cacheSet(
-        'products:all:ALL:::::ALL:popular:1:12',
-        { data: products.map((product) => addProductAvailability(product, product.store)), meta: { total, page: 1, limit: 12, totalPages: Math.ceil(total / 12) } },
+        'products:all:ALL:::::::ALL:popular:1:16',
+        { data: products.map((product) => addProductAvailability(product, product.store)), meta: { total, page: 1, limit: 16, totalPages: Math.ceil(total / 16) } },
         20
       ).catch(() => {});
     }

@@ -309,32 +309,123 @@ async function registerDelivery(req, res, next) {
       lat,
       lng,
     } = req.body;
+    const cleanEmail = String(email || '').toLowerCase().trim();
     const cleanPhone = String(phone || '').trim();
-    const existing = await User.findOne({
-      $or: [{ email: email.toLowerCase().trim() }, ...(cleanPhone ? [{ phone: cleanPhone }] : [])],
-    });
-    if (existing) {
-      return sendError(res, { status: 409, message: 'Email or mobile number already registered', code: 'ACCOUNT_EXISTS' });
-    }
+    const cleanVehicle = vehicleNumber ? String(vehicleNumber).trim().toUpperCase() : '';
+    const cleanId = String(governmentIdNumber || '').trim();
+    const cleanLicence = String(drivingLicenceNumber || '').trim();
+    const acct = String(bankDetails?.accountNumber || '').trim();
 
     let validCoords = null;
     if (lat !== undefined && lng !== undefined && lat !== null && lng !== null) {
       validCoords = parseOptionalCoordinates(lat, lng);
     }
 
-    const user = await User.create({
-      name: name.trim(),
-      email: email.toLowerCase().trim(),
-      phone: cleanPhone,
-      password,
-      role: 'DELIVERY_PARTNER',
-      lastLoginAt: new Date(),
-    });
+    const [emailUser, phoneUser] = await Promise.all([
+      User.findOne({ email: cleanEmail }).select('+password'),
+      cleanPhone ? User.findOne({ phone: cleanPhone }).select('+password') : Promise.resolve(null),
+    ]);
+
+    if (emailUser && phoneUser && String(emailUser._id) !== String(phoneUser._id)) {
+      return sendError(res, {
+        status: 409,
+        message: 'Email and mobile number belong to different existing accounts.',
+        code: 'ACCOUNT_MISMATCH_CONFLICT',
+      });
+    }
+    if (!emailUser && phoneUser) {
+      return sendError(res, {
+        status: 409,
+        message: 'This mobile number is already registered with another account.',
+        code: 'PHONE_EXISTS',
+      });
+    }
+    if (emailUser && cleanPhone && emailUser.phone && emailUser.phone !== cleanPhone) {
+      return sendError(res, {
+        status: 409,
+        message: 'This email is already registered with a different mobile number. Please sign in or use your registered mobile.',
+        code: 'PHONE_CONFLICT',
+      });
+    }
+
+    let user = emailUser;
+    if (user) {
+      const passwordOk = await user.comparePassword(password);
+      if (!passwordOk) {
+        return sendError(res, {
+          status: 409,
+          message: 'This email or mobile is already registered. Please sign in with your password instead.',
+          code: 'ACCOUNT_EXISTS',
+        });
+      }
+      if (!['DELIVERY_PARTNER', 'CUSTOMER'].includes(user.role)) {
+        return sendError(res, {
+          status: 409,
+          message: `This email is registered as a ${user.role} account. Please use a separate email for delivery registration.`,
+          code: 'ROLE_CONFLICT',
+        });
+      }
+      if (user.role === 'CUSTOMER') {
+        user.role = 'DELIVERY_PARTNER';
+      }
+      if (!user.phone && cleanPhone) {
+        user.phone = cleanPhone;
+      }
+      user.lastLoginAt = new Date();
+      await user.save();
+
+      const existingPartner = await DeliveryPartner.findOne({ user: user._id });
+      if (existingPartner) {
+        const tokens = await issueAuthTokens(user, req);
+        setRefreshCookie(res, req, tokens.refreshToken);
+        const statusMsg =
+          existingPartner.status === 'ACTIVE'
+            ? 'Your delivery partner profile is already approved. Signing you in to Rider Companion.'
+            : existingPartner.documents?.verificationStatus === 'REJECTED'
+            ? `Existing application requires attention: ${existingPartner.documents?.rejectionReason || 'Update rejected KYC documents'}`
+            : `Existing delivery application is ${existingPartner.status}. Opening your Rider dashboard.`;
+        return sendSuccess(res, {
+          status: 200,
+          message: statusMsg,
+          data: {
+            user: presentUser(user),
+            partner: existingPartner,
+            existingPartner: true,
+            partnerStatus: existingPartner.status,
+            ...tokens,
+          },
+        });
+      }
+    } else {
+      user = await User.create({
+        name: name.trim(),
+        email: cleanEmail,
+        phone: cleanPhone,
+        password,
+        role: 'DELIVERY_PARTNER',
+        lastLoginAt: new Date(),
+      });
+    }
 
     let partner = null;
-    if (vehicleNumber && String(vehicleNumber).trim()) {
-      const cleanId = String(governmentIdNumber || '').trim();
-      const acct = String(bankDetails?.accountNumber || '').trim();
+    if (cleanVehicle) {
+      const conflictOr = [{ vehicleNumber: cleanVehicle }];
+      if (cleanLicence) conflictOr.push({ 'documents.drivingLicenceNumber': cleanLicence });
+      if (cleanPhone) conflictOr.push({ phone: cleanPhone });
+      const conflictingPartner = await DeliveryPartner.findOne({
+        user: { $ne: user._id },
+        $or: conflictOr,
+      }).lean();
+      if (conflictingPartner) {
+        const conflictMsg =
+          conflictingPartner.vehicleNumber === cleanVehicle
+            ? 'This vehicle number is already registered with another delivery partner.'
+            : cleanLicence && conflictingPartner.documents?.drivingLicenceNumber === cleanLicence
+            ? 'This driving licence number is already registered with another delivery partner.'
+            : 'This mobile number is already registered with another delivery partner.';
+        return sendError(res, { status: 409, message: conflictMsg, code: 'PARTNER_DUPLICATE_CONFLICT' });
+      }
+
       partner = await DeliveryPartner.create({
         user: user._id,
         fullName: user.name,
@@ -343,11 +434,11 @@ async function registerDelivery(req, res, next) {
         documents: {
           governmentIdType: governmentIdType || 'AADHAAR',
           governmentIdNumberMasked: cleanId ? `XXXX${cleanId.slice(-4)}` : 'XXXX0000',
-          drivingLicenceNumber: String(drivingLicenceNumber || '').trim(),
+          drivingLicenceNumber: cleanLicence,
           verified: false,
         },
         vehicleType: vehicleType || 'BIKE',
-        vehicleNumber: String(vehicleNumber).trim().toUpperCase(),
+        vehicleNumber: cleanVehicle,
         bankDetails: {
           accountHolder: bankDetails?.accountHolder || user.name,
           accountNumberMasked: acct.length > 4 ? `XXXX${acct.slice(-4)}` : 'XXXX0000',
@@ -383,6 +474,13 @@ async function registerDelivery(req, res, next) {
       data: { user: presentUser(user), partner, ...tokens },
     });
   } catch (err) {
+    if (err.code === 11000) {
+      return sendError(res, {
+        status: 409,
+        message: 'Email, mobile, or vehicle details are already registered.',
+        code: 'ACCOUNT_EXISTS',
+      });
+    }
     return next(err);
   }
 }

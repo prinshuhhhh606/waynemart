@@ -77,7 +77,7 @@ const deliveryPartnerSchema = new mongoose.Schema(
     lastVerifiedLocation: {
       coordinates: { type: [Number], default: undefined }, // [lng, lat]
       accuracy: { type: Number, default: null, min: 0 },
-      confidence: { type: String, enum: ['GOOD', 'MODERATE'], default: undefined },
+      confidence: { type: String, enum: ['GOOD', 'MODERATE', 'WEAK'], default: undefined },
       source: { type: String, default: undefined },
       verifiedAt: { type: Date, default: null },
     },

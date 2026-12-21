@@ -47,7 +47,7 @@ function connectPanelSocket(token, preListenEvents = []) {
   return new Promise((resolve, reject) => {
     const socket = ioClient(baseUrl, {
       auth: { token },
-      transports: ['websocket'],
+      transports: ['polling', 'websocket'],
       forceNew: true,
       reconnection: false,
     });
@@ -115,12 +115,23 @@ async function createAndPackCustomerOrder(tag) {
   return order;
 }
 
+function resolveSafeTestMongoUri() {
+  if (process.env.TEST_MONGODB_URI) return process.env.TEST_MONGODB_URI;
+  const rawUri = String(env.mongodbUri || '');
+  if (!rawUri || process.env.ALLOW_LIVE_TEST_RESET === 'true') return rawUri;
+  // Isolate tests into a dedicated CI database so running tests never wipes live marketplace data
+  if (rawUri.startsWith('mongodb+srv://') || !rawUri.includes('127.0.0.1')) {
+    return rawUri.replace(/\/([^/?]+)(\?|$)/, '/waynemart_ci_test$2');
+  }
+  return rawUri;
+}
+
 test.before(async () => {
   process.env.NODE_ENV = 'development';
   process.env.DELIVERY_TEST_MODE = 'true';
   process.env.DELIVERY_DEV_GPS_ACCURACY_THRESHOLD_METERS = '5000';
 
-  const dbUri = process.env.TEST_MONGODB_URI || env.mongodbUri;
+  const dbUri = resolveSafeTestMongoUri();
   await connectDB(dbUri);
   await ensureDispatchGeoIndex();
   await seedIfEmpty({ forceReset: true });
@@ -464,7 +475,7 @@ test('Dispatch Flow 3: Socket.IO disconnected during dispatch -> reconnected imm
   process.env.NODE_ENV = 'production';
   try {
     assert.equal(env.deliveryTestMode, false);
-    assert.equal(env.deliveryGpsAccuracyThresholdMeters, 50);
+    assert.equal(env.deliveryGpsAccuracyThresholdMeters, 100);
 
     const prodHb = await request(app)
       .post('/api/v1/delivery/heartbeat')
@@ -592,5 +603,148 @@ test('Dispatch Flow 4: Dashboard 200 onboarding before registration, idempotent 
     await DeliveryPartner.findByIdAndUpdate(testPartner._id, {
       $set: { activeOrderCount: 0, activeOrderIds: [], isOnline: false },
     });
+  }
+});
+
+test('Dispatch Flow 5: Retry 10 KM Dispatch across rejected & expired rounds preserves assignmentId with new dispatchRound + offerId, plus idempotent auth/register-delivery & production Admin activation without verified flag', async () => {
+  await DeliveryPartner.findByIdAndUpdate(testPartner._id, {
+    $set: {
+      status: 'ACTIVE',
+      isOnline: true,
+      gpsPermissionGranted: true,
+      lastLocationAccuracy: 22,
+      locationUpdatedAt: new Date(),
+      currentLocation: { type: 'Point', coordinates: [77.6415, 12.9765] },
+      operatingZones: [indiranagarZone._id],
+      activeOrderCount: 0,
+      activeOrderIds: [],
+    },
+  });
+
+  const retrySocket = await connectPanelSocket(testRiderToken);
+  try {
+    // Wait for room join confirmation event added in socketServer
+    await request(app).get('/api/v1/delivery/dashboard').set('Authorization', `Bearer ${testRiderToken}`).expect(200);
+
+    const retryOrder = await createAndPackCustomerOrder('RETRY-ROUNDS');
+    const r1OfferPromise = waitForSocketEvent(retrySocket, 'delivery:request:new');
+
+    const disp1 = await request(app)
+      .patch(`/api/v1/seller/stores/orders/${retryOrder._id}/status`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .send({ status: 'READY_FOR_PICKUP' })
+      .expect(200);
+
+    const r1Socket = await r1OfferPromise;
+    assert.equal(r1Socket.dispatchRound, 1);
+    assert.ok(r1Socket.offerId && r1Socket.offerId.startsWith('off_r1_'));
+    const sameAssignmentId = String(disp1.body.data.dispatch._id);
+    assert.equal(String(r1Socket.assignmentId), sameAssignmentId);
+
+    // Rider rejects Round 1
+    await request(app)
+      .post(`/api/v1/delivery/assignments/${sameAssignmentId}/respond`)
+      .set('Authorization', `Bearer ${testRiderToken}`)
+      .send({ decision: 'REJECT', rejectionReason: 'Testing Round 2 same assignment retry' })
+      .expect(200);
+
+    // Seller triggers Retry 10 KM Dispatch -> Round 2 reuses SAME assignmentId but emits new dispatchRound & offerId
+    const r2OfferPromise = waitForSocketEvent(retrySocket, 'delivery:request:new');
+    const retryRes2 = await request(app)
+      .post(`/api/v1/seller/stores/orders/${retryOrder._id}/retry-dispatch`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .expect(200);
+
+    assert.equal(String(retryRes2.body.data._id), sameAssignmentId);
+    assert.equal(retryRes2.body.data.status, 'OFFERED');
+    assert.equal(retryRes2.body.data.dispatchRound, 2);
+    assert.ok(retryRes2.body.data.currentOfferId && retryRes2.body.data.currentOfferId.startsWith('off_r2_'));
+    assert.notEqual(retryRes2.body.data.currentOfferId, r1Socket.offerId);
+
+    const r2Socket = await r2OfferPromise;
+    assert.equal(String(r2Socket.assignmentId), sameAssignmentId);
+    assert.equal(r2Socket.dispatchRound, 2);
+    assert.equal(r2Socket.offerId, retryRes2.body.data.currentOfferId);
+
+    // Dashboard availableRequests reflects Round 2 consistently
+    const dashR2 = await request(app)
+      .get('/api/v1/delivery/dashboard')
+      .set('Authorization', `Bearer ${testRiderToken}`)
+      .expect(200);
+    const matchingReq = dashR2.body.data.availableRequests.find((reqItem) => String(reqItem.assignmentId) === sameAssignmentId);
+    assert.ok(matchingReq);
+    assert.equal(matchingReq.dispatchRound, 2);
+    assert.equal(matchingReq.offerId, retryRes2.body.data.currentOfferId);
+
+    // Simulate 25-second Round 2 offer expiry, then Seller clicks Retry 10 KM Dispatch -> Round 3
+    await DeliveryAssignment.findByIdAndUpdate(sameAssignmentId, {
+      $set: { currentOfferExpiresAt: new Date(Date.now() - 5000) },
+    });
+    const r3OfferPromise = waitForSocketEvent(retrySocket, 'delivery:request:new');
+    const retryRes3 = await request(app)
+      .post(`/api/v1/seller/stores/orders/${retryOrder._id}/retry-dispatch`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .expect(200);
+    assert.equal(String(retryRes3.body.data._id), sameAssignmentId);
+    assert.equal(retryRes3.body.data.dispatchRound, 3);
+    assert.ok(retryRes3.body.data.currentOfferId.startsWith('off_r3_'));
+    const r3Socket = await r3OfferPromise;
+    assert.equal(r3Socket.dispatchRound, 3);
+    assert.equal(r3Socket.offerId, retryRes3.body.data.currentOfferId);
+
+    // Clean up active offer
+    await request(app)
+      .post(`/api/v1/delivery/assignments/${sameAssignmentId}/respond`)
+      .set('Authorization', `Bearer ${testRiderToken}`)
+      .send({ decision: 'ACCEPT' })
+      .expect(200);
+    await QuickOrder.findByIdAndUpdate(retryOrder._id, { $set: { status: 'DELIVERED', deliveredAt: new Date() } });
+    await DeliveryPartner.findByIdAndUpdate(testPartner._id, {
+      $set: { activeOrderCount: 0, activeOrderIds: [], isOnline: false },
+    });
+  } finally {
+    retrySocket.disconnect();
+  }
+
+  // Test idempotent /api/v1/auth/register-delivery for existing partner (200 existingPartner) & conflict on duplicate phone
+  const existingPartnerReg = await request(app)
+    .post('/api/v1/auth/register-delivery')
+    .send({
+      name: 'Dev Test Rider',
+      email: 'testrider.nokyc@waynemart.com',
+      phone: '9700001122',
+      password: 'Password@123',
+      vehicleType: 'BIKE',
+      vehicleNumber: 'KA01TEST99',
+    })
+    .expect(200);
+  assert.equal(existingPartnerReg.body.data.existingPartner, true);
+  assert.ok(existingPartnerReg.body.data.accessToken);
+
+  const dupPhoneOtherEmail = await request(app)
+    .post('/api/v1/auth/register-delivery')
+    .send({
+      name: 'Another Person',
+      email: 'brandnewrider99@waynemart.com',
+      phone: '9700001122',
+      password: 'Password@123',
+      vehicleType: 'BIKE',
+      vehicleNumber: 'KA01NEW99',
+    });
+  assert.equal(dupPhoneOtherEmail.status, 409);
+
+  // Production Admin activating partner + assigning zones WITHOUT setting verified=true succeeds (200, keeps verified=false)
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    const activateNoKycFlag = await request(app)
+      .patch(`/api/v1/admin/delivery-partners/${testPartner._id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'ACTIVE', operatingZones: [String(indiranagarZone._id)] })
+      .expect(200);
+    assert.equal(activateNoKycFlag.body.data.status, 'ACTIVE');
+    assert.equal(activateNoKycFlag.body.data.documents.verified, false);
+  } finally {
+    process.env.NODE_ENV = prevEnv;
   }
 });

@@ -32,9 +32,19 @@ function registerSellerForm(payload) {
     .attach('businessDocument', fixture, { filename: 'business-test.pdf', contentType: 'application/pdf' });
 }
 
+function resolveSafeTestMongoUri() {
+  if (process.env.TEST_MONGODB_URI) return process.env.TEST_MONGODB_URI;
+  const rawUri = String(env.mongodbUri || '');
+  if (!rawUri || process.env.ALLOW_LIVE_TEST_RESET === 'true') return rawUri;
+  if (rawUri.startsWith('mongodb+srv://') || !rawUri.includes('127.0.0.1')) {
+    return rawUri.replace(/\/([^/?]+)(\?|$)/, '/waynemart_ci_test$2');
+  }
+  return rawUri;
+}
+
 test.before(async () => {
   process.env.NODE_ENV = 'test';
-  const dbUri = process.env.TEST_MONGODB_URI || env.mongodbUri;
+  const dbUri = resolveSafeTestMongoUri();
   await connectDB(dbUri);
   initQueueInfrastructure();
   await seedIfEmpty({ forceReset: true });

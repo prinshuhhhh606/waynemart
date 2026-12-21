@@ -24,7 +24,7 @@ export function EditorialFooter({ onSelectCategory, onScrollTop }) {
           </button>
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-8 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-8 text-xs">
           <div className="space-y-2.5">
             <div className="font-extrabold text-[13px] text-[#02060C]">Explore Aisles</div>
             {[
@@ -73,7 +73,7 @@ export function EditorialFooter({ onSelectCategory, onScrollTop }) {
             ))}
           </div>
 
-          <div className="space-y-2.5 col-span-2 md:col-span-1">
+          <div className="space-y-2.5">
             <div className="font-extrabold text-[13px] text-[#02060C]">We deliver to</div>
             <p className="text-[#02060C]/70">Indiranagar &amp; HAL</p>
             <p className="text-[#02060C]/70">Koramangala &amp; HSR</p>

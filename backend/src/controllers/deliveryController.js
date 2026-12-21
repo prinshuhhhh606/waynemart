@@ -398,6 +398,8 @@ async function getDeliveryDashboard(req, res, next) {
       })
         .select({
           dispatchCode: 1,
+          dispatchRound: 1,
+          currentOfferId: 1,
           order: 1,
           store: 1,
           currentOfferExpiresAt: 1,
@@ -494,7 +496,17 @@ async function getDeliveryDashboard(req, res, next) {
           walletBalance: partner.walletBalance,
           codCollectedPending: partner.codCollectedPending,
         },
-        availableRequests: offeredAssignments,
+        availableRequests: offeredAssignments.map((assignment) => {
+          const latestAttempt = assignment.attempts?.[assignment.attempts.length - 1];
+          const round = Number(assignment.dispatchRound || latestAttempt?.round || 1);
+          const offerId = String(latestAttempt?.offerId || assignment.currentOfferId || '');
+          return {
+            ...assignment,
+            assignmentId: assignment._id,
+            dispatchRound: round,
+            offerId,
+          };
+        }),
         activeDeliveries: activeOrders.map((o) => presentOrderForRole(o, 'DELIVERY_PARTNER')),
         deliveryHistory: historyOrders.map((o) => presentOrderForRole(o, 'DELIVERY_PARTNER')),
         settlements,

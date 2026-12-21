@@ -753,7 +753,6 @@ function SellerConsole() {
       const wasDraftOrRejected = ['DRAFT', 'REJECTED'].includes(editProductModal.approvalStatus);
       const res = await api.patch(`/seller/products/${editProductModal._id}?storeId=${activeStoreId}`, {
         name: editProductModal.name,
-        brand: editProductModal.brand,
         category: editProductModal.category,
         sellingPrice: editProductModal.sellingPrice,
         mrp: editProductModal.mrp,
@@ -761,9 +760,6 @@ function SellerConsole() {
         minStockAlert: editProductModal.minStockAlert,
         unitLabel: editProductModal.unitLabel,
         description: editProductModal.description,
-        ...(editProductModal.imageUrlInput?.trim()
-          ? { images: [editProductModal.imageUrlInput.trim()] }
-          : {}),
         ...(wasDraftOrRejected ? { submitForApproval: true } : {}),
       });
       notify(res.data?.message || 'Product updated cleanly!');
@@ -1723,9 +1719,7 @@ function SellerConsole() {
                       <img
                         src={resolveMediaUrl(p.images?.[0]) || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=200&q=80'}
                         alt={p.name}
-                        loading="lazy"
-                        decoding="async"
-                        className="w-14 h-14 rounded-2xl object-cover shrink-0 bg-black/5"
+                        className="w-14 h-14 rounded-2xl object-cover shrink-0"
                       />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -2261,27 +2255,14 @@ function SellerConsole() {
                 <h3 className="font-editorial text-2xl font-bold">Edit Product</h3>
                 <button type="button" onClick={() => setEditProductModal(null)} className="p-1.5 rounded-full hover:bg-black/10 cursor-pointer"><X className="w-4 h-4" /></button>
               </div>
-              <input required value={editProductModal.name} onChange={(e) => setEditProductModal({ ...editProductModal, name: e.target.value })} placeholder="Product Name" className="w-full px-3.5 py-2 rounded-xl text-xs border" />
+              <input required value={editProductModal.name} onChange={(e) => setEditProductModal({ ...editProductModal, name: e.target.value })} className="w-full px-3.5 py-2 rounded-xl text-xs border" />
               <div className="grid grid-cols-2 gap-2">
-                <select value={editProductModal.category} onChange={(e) => setEditProductModal({ ...editProductModal, category: e.target.value })} className="px-3 py-2 rounded-xl text-xs border">
-                  {ALL_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
-                </select>
-                <input value={editProductModal.brand || ''} onChange={(e) => setEditProductModal({ ...editProductModal, brand: e.target.value })} placeholder="Brand" className="px-3 py-2 rounded-xl text-xs border" />
+                <input type="number" value={editProductModal.sellingPrice} onChange={(e) => setEditProductModal({ ...editProductModal, sellingPrice: Number(e.target.value) })} placeholder="Price" className="px-3 py-2 rounded-xl text-xs border" />
+                <input type="number" value={editProductModal.mrp} onChange={(e) => setEditProductModal({ ...editProductModal, mrp: Number(e.target.value) })} placeholder="MRP" className="px-3 py-2 rounded-xl text-xs border" />
+                <input type="number" value={editProductModal.availableStock} onChange={(e) => setEditProductModal({ ...editProductModal, availableStock: Number(e.target.value) })} placeholder="Stock" className="px-3 py-2 rounded-xl text-xs border" />
+                <input value={editProductModal.unitLabel} onChange={(e) => setEditProductModal({ ...editProductModal, unitLabel: e.target.value })} placeholder="Unit" className="px-3 py-2 rounded-xl text-xs border" />
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <input type="number" min={1} value={editProductModal.sellingPrice} onChange={(e) => setEditProductModal({ ...editProductModal, sellingPrice: Number(e.target.value) })} placeholder="Price (₹)" className="px-3 py-2 rounded-xl text-xs border" />
-                <input type="number" min={1} value={editProductModal.mrp} onChange={(e) => setEditProductModal({ ...editProductModal, mrp: Number(e.target.value) })} placeholder="MRP (₹)" className="px-3 py-2 rounded-xl text-xs border" />
-                <input type="number" min={0} value={editProductModal.availableStock} onChange={(e) => setEditProductModal({ ...editProductModal, availableStock: Number(e.target.value) })} placeholder="Stock Qty" className="px-3 py-2 rounded-xl text-xs border" />
-                <input type="number" min={1} value={editProductModal.minStockAlert ?? 5} onChange={(e) => setEditProductModal({ ...editProductModal, minStockAlert: Number(e.target.value) })} placeholder="Low Stock Alert" className="px-3 py-2 rounded-xl text-xs border" />
-              </div>
-              <input value={editProductModal.unitLabel || ''} onChange={(e) => setEditProductModal({ ...editProductModal, unitLabel: e.target.value })} placeholder="Unit Label (e.g. 500 g)" className="w-full px-3.5 py-2 rounded-xl text-xs border" />
-              <input
-                value={editProductModal.imageUrlInput ?? editProductModal.images?.[0] ?? ''}
-                onChange={(e) => setEditProductModal({ ...editProductModal, imageUrlInput: e.target.value })}
-                placeholder="Primary Product Image URL"
-                className="w-full px-3.5 py-2 rounded-xl text-xs border"
-              />
-              <textarea rows={2} value={editProductModal.description || ''} onChange={(e) => setEditProductModal({ ...editProductModal, description: e.target.value })} placeholder="Description" className="w-full px-3.5 py-2 rounded-xl text-xs border" />
+              <textarea rows={2} value={editProductModal.description || ''} onChange={(e) => setEditProductModal({ ...editProductModal, description: e.target.value })} className="w-full px-3.5 py-2 rounded-xl text-xs border" />
               <button type="submit" className="w-full py-2.5 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>
                 Save Changes
               </button>

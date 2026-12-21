@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const DeliveryPartner = require('../models/DeliveryPartner');
 const DeliveryAssignment = require('../models/DeliveryAssignment');
 const QuickOrder = require('../models/QuickOrder');
@@ -42,6 +43,8 @@ function buildOfferPayload({
   expiresAt,
   timeoutSeconds,
   kycTestModeBypass = false,
+  offerId = '',
+  dispatchRound = null,
 }) {
   const deliveryAddress = order?.deliveryAddress
     ? {
@@ -67,10 +70,16 @@ function buildOfferPayload({
     : Number.isFinite(estimatedPickupMin)
     ? estimatedPickupMin + Math.max(4, Math.round((Number(dropDistKm) || 1) * 3))
     : null;
+  const latestAttempt = assignment?.attempts?.[assignment.attempts.length - 1];
+  const resolvedRound = Number(dispatchRound || assignment?.dispatchRound || latestAttempt?.round || 1);
+  const resolvedOfferId = String(offerId || assignment?.currentOfferId || latestAttempt?.offerId || '');
 
   return {
     assignmentId: assignment?._id,
     dispatchId: assignment?.dispatchCode || String(assignment?._id || ''),
+    offerId: resolvedOfferId,
+    dispatchRound: resolvedRound,
+    round: resolvedRound,
     orderId: order?._id,
     orderNumber: order?.orderNumber,
     storeName: store?.name,
@@ -381,6 +390,7 @@ async function offerToNextCandidate(assignmentId) {
 
       assignment.status = 'UNASSIGNED_QUEUE';
       assignment.currentCandidate = null;
+      assignment.currentOfferId = '';
       assignment.currentOfferExpiresAt = null;
       assignment.assignmentCreationResult = 'NO_ELIGIBLE_PARTNER';
       assignment.socketSendResult = 'NOT_SENT';
@@ -390,6 +400,29 @@ async function offerToNextCandidate(assignmentId) {
       assignment.assignmentLock = false;
       assignment.assignmentLockAt = null;
       await assignment.save();
+
+      console.info('[Dispatch]', JSON.stringify({
+        sellerId: store?.owner ? String(store.owner) : null,
+        storeId: String(store?._id || assignment.store),
+        orderId: String(order._id),
+        dispatchRound,
+        sellerGps: rawStoreCoords || null,
+        searchRadiusKm: radius,
+        totalRidersFound: candidateChecks.length,
+        eligibleRidersCount: ranked.length,
+        rejectedRiders: candidateChecks.slice(0, 10).map((c) => ({
+          partnerId: String(c.partner),
+          partnerName: c.partnerName,
+          distanceToStoreKm: c.distanceToStoreKm,
+          reasons: c.rejectionReasons,
+        })),
+        selectedPartnerId: null,
+        assignmentId: String(assignment._id),
+        offerId: null,
+        socketRoom: null,
+        socketSendResult: 'NOT_SENT',
+        failureReason: failureSummary,
+      }));
 
       order.dispatchStatus = 'UNASSIGNED_QUEUE';
       if (order.trackingMeta) order.trackingMeta.trackingPhase = 'RIDER_SEARCH_PENDING';
@@ -452,6 +485,7 @@ async function offerToNextCandidate(assignmentId) {
     best.roadDistanceKm = pickupRoute?.distanceKm ?? null;
     const expiresAt = new Date(Date.now() + timeoutSeconds * 1000);
     const kycBypassedForCandidate = Boolean(env.deliveryTestMode && !hasVerifiedDeliveryKyc(best.partner));
+    const offerId = `off_r${dispatchRound}_${crypto.randomBytes(6).toString('hex')}`;
 
     const offerPayload = buildOfferPayload({
       assignment,
@@ -464,27 +498,23 @@ async function offerToNextCandidate(assignmentId) {
       expiresAt,
       timeoutSeconds,
       kycTestModeBypass: kycBypassedForCandidate,
+      offerId,
+      dispatchRound,
     });
 
+    const partnerRoom = `delivery:${best.partner._id}`;
     let socketSendResult = 'SOCKET_SERVER_UNAVAILABLE';
     let socketRecipientCount = 0;
     if (ioInstance) {
-      const partnerRoom = `delivery:${best.partner._id}`;
       const roomSockets = await ioInstance.in(partnerRoom).fetchSockets().catch(() => []);
       socketRecipientCount = roomSockets.length;
-      ioInstance.to(partnerRoom).emit('delivery:request:new', offerPayload);
       socketSendResult = socketRecipientCount > 0 ? 'SENT' : 'NO_ACTIVE_SOCKET';
-      ioInstance.to(`store:${store?._id || assignment.store}`).emit('order:updated', {
-        orderId: order._id,
-        orderNumber: order.orderNumber,
-        dispatchStatus: 'OFFERED',
-        currentOfferExpiresAt: expiresAt,
-      });
     }
 
     assignment.attempts.push({
       partner: best.partner._id,
       round: dispatchRound,
+      offerId,
       distanceKm: best.distanceKm,
       deliveryDistanceKm: dropDistKm,
       score: best.score,
@@ -498,6 +528,7 @@ async function offerToNextCandidate(assignmentId) {
     });
     assignment.status = 'OFFERED';
     assignment.currentCandidate = best.partner._id;
+    assignment.currentOfferId = offerId;
     assignment.currentOfferExpiresAt = expiresAt;
     assignment.retryCount += 1;
     assignment.assignmentCreationResult = 'CREATED';
@@ -510,6 +541,43 @@ async function offerToNextCandidate(assignmentId) {
     assignment.assignmentLockAt = null;
     await assignment.save();
 
+    order.dispatchStatus = 'OFFERED';
+    await order.save();
+
+    if (ioInstance) {
+      ioInstance.to(partnerRoom).emit('delivery:request:new', offerPayload);
+      ioInstance.to(`store:${store?._id || assignment.store}`).emit('order:updated', {
+        orderId: order._id,
+        orderNumber: order.orderNumber,
+        dispatchStatus: 'OFFERED',
+        dispatchRound,
+        offerId,
+        currentOfferExpiresAt: expiresAt,
+      });
+    }
+
+    console.info('[Dispatch]', JSON.stringify({
+      sellerId: store?.owner ? String(store.owner) : null,
+      storeId: String(store?._id || assignment.store),
+      orderId: String(order._id),
+      dispatchRound,
+      sellerGps: rawStoreCoords || null,
+      searchRadiusKm: radius,
+      totalRidersFound: candidateChecks.length,
+      eligibleRidersCount: ranked.length,
+      rejectedRiders: candidateChecks.filter((c) => !c.eligible).slice(0, 10).map((c) => ({
+        partnerId: String(c.partner),
+        partnerName: c.partnerName,
+        reasons: c.rejectionReasons,
+      })),
+      selectedPartnerId: String(best.partner._id),
+      assignmentId: String(assignment._id),
+      offerId,
+      socketRoom: partnerRoom,
+      socketSendResult,
+      socketRecipientCount,
+    }));
+
     if (ioInstance) {
       ioInstance.to('admin:ops').emit('dispatch:monitor_update', {
         assignmentId: assignment._id,
@@ -521,9 +589,6 @@ async function offerToNextCandidate(assignmentId) {
     }
 
     await DeliveryPartner.findByIdAndUpdate(best.partner._id, { $inc: { 'metrics.offeredCount': 1 } });
-
-    order.dispatchStatus = 'OFFERED';
-    await order.save();
 
     sendNotification({
       recipientId: best.partner.user,
@@ -603,11 +668,25 @@ async function initiateAutoDispatch(orderId) {
     if (!assignment) throw err;
   }
   const lockIsFresh = assignment.assignmentLock && assignment.assignmentLockAt && Date.now() - new Date(assignment.assignmentLockAt).getTime() < 60000;
-  if (assignment.status === 'OFFERED' || assignment.status === 'ASSIGNED' || lockIsFresh) {
+  const hasLiveUnexpiredOffer =
+    assignment.status === 'OFFERED' &&
+    assignment.currentOfferExpiresAt &&
+    new Date(assignment.currentOfferExpiresAt).getTime() > Date.now();
+  if (assignment.status === 'ASSIGNED' || hasLiveUnexpiredOffer || lockIsFresh) {
     return assignment;
   }
-  if (assignment.status === 'UNASSIGNED_QUEUE' || assignment.status === 'FAILED') {
+  if (assignment.status === 'OFFERED' || assignment.status === 'UNASSIGNED_QUEUE' || assignment.status === 'FAILED') {
+    if (assignment.status === 'OFFERED' && assignment.attempts?.length) {
+      const staleAttempt = assignment.attempts[assignment.attempts.length - 1];
+      if (staleAttempt?.status === 'OFFERED') {
+        staleAttempt.status = 'TIMED_OUT';
+        staleAttempt.respondedAt = new Date();
+      }
+    }
     assignment.status = 'SEARCHING';
+    assignment.currentCandidate = null;
+    assignment.currentOfferId = '';
+    assignment.currentOfferExpiresAt = null;
     assignment.retryCount = 0;
     assignment.dispatchRound = (assignment.dispatchRound || 1) + 1;
     await assignment.save();
@@ -937,6 +1016,8 @@ async function respondToAssignment({ assignmentId, partnerId, decision, rejectio
     ioInstance.to(`delivery:${partnerId}`).emit('delivery:request:rejected', {
       assignmentId: rejectedAssignment._id,
       orderId: rejectedAssignment.order,
+      dispatchRound: rejectedAssignment.dispatchRound || latestAttempt?.round || 1,
+      offerId: latestAttempt?.offerId || '',
       respondedAt: new Date(),
     });
     ioInstance.to(`store:${rejectedAssignment.store}`).emit('delivery:request:rejected', {
@@ -1081,6 +1162,8 @@ async function expireDispatchOffer({ assignmentId, attemptId, force = false }) {
     ioInstance.to(`delivery:${attempt.partner}`).emit('delivery:request:expired', {
       assignmentId: assignment._id,
       orderId: assignment.order,
+      dispatchRound: attempt.round || assignment.dispatchRound || 1,
+      offerId: attempt.offerId || '',
       expiresAt: attempt.expiresAt,
       reason: force ? 'PARTNER_UNAVAILABLE' : 'OFFER_EXPIRED',
     });

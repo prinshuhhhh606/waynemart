@@ -69,6 +69,7 @@ import {
   prefetchPopularCategories,
   prefetchProductDetail,
 } from './lib/fastCache.js';
+import bootstrapCatalog from './lib/bootstrapCatalog.json';
 import { ThemeProvider } from './context/ThemeContext.jsx';
 import {
   ApiErrorBanner,
@@ -426,9 +427,13 @@ function CustomerExperience({ onSwitchPortal }) {
   const initialCatalogCache = useMemo(() => getInstantCache('catalog:sort=popular&page=1&limit=16'), []);
   const [stores, setStores] = useState(() => initialDiscoveryCache?.stores || []);
   const [selectedStoreId, setSelectedStoreId] = useState('');
-  const [categories, setCategories] = useState(() => initialDiscoveryCache?.categories || []);
+  const [categories, setCategories] = useState(
+    () => (initialDiscoveryCache?.categories?.length ? initialDiscoveryCache.categories : bootstrapCatalog?.categories || [])
+  );
   const [activeCategory, setActiveCategory] = useState('ALL');
-  const [products, setProducts] = useState(() => initialCatalogCache?.items || []);
+  const [products, setProducts] = useState(
+    () => (initialCatalogCache?.items?.length ? initialCatalogCache.items : bootstrapCatalog?.catalog?.items || [])
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState('popular');
   const [inStockOnly, setInStockOnly] = useState(false);
@@ -438,8 +443,12 @@ function CustomerExperience({ onSwitchPortal }) {
   const [maxPrice, setMaxPrice] = useState('');
   const [conditionFilter, setConditionFilter] = useState('ALL');
   const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(() => initialCatalogCache?.totalPages || 1);
-  const [totalCatalogCount, setTotalCatalogCount] = useState(() => initialCatalogCache?.total || 0);
+  const [totalPages, setTotalPages] = useState(
+    () => initialCatalogCache?.totalPages || bootstrapCatalog?.catalog?.totalPages || 1
+  );
+  const [totalCatalogCount, setTotalCatalogCount] = useState(
+    () => initialCatalogCache?.total ?? bootstrapCatalog?.catalog?.total ?? 0
+  );
 
   const [cart, setCart] = useState(null);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
@@ -468,9 +477,13 @@ function CustomerExperience({ onSwitchPortal }) {
   const loadMoreSentinelRef = useRef(null);
   const searchInputRef = useRef(null);
   const [toast, setToast] = useState('');
-  const [loadingDiscovery, setLoadingDiscovery] = useState(() => !(initialDiscoveryCache?.stores?.length && initialDiscoveryCache?.categories?.length));
+  const [loadingDiscovery, setLoadingDiscovery] = useState(
+    () => !(initialDiscoveryCache?.categories?.length || bootstrapCatalog?.categories?.length)
+  );
   const [discoveryError, setDiscoveryError] = useState('');
-  const [loadingProducts, setLoadingProducts] = useState(() => !initialCatalogCache?.items?.length);
+  const [loadingProducts, setLoadingProducts] = useState(
+    () => !(initialCatalogCache?.items?.length || bootstrapCatalog?.catalog?.items?.length)
+  );
   const [loadingMoreProducts, setLoadingMoreProducts] = useState(false);
   const [isRefreshingProducts, setIsRefreshingProducts] = useState(false);
   const [productsError, setProductsError] = useState('');
@@ -1936,59 +1949,22 @@ function CustomerExperience({ onSwitchPortal }) {
               <hr className="border-[#F0F0F5]" />
 
               <section className="space-y-4">
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' });
-                  }}
-                  className="flex items-center gap-3 rounded-2xl border border-[#E2E2E7] bg-[#F4F5F7] px-4 py-3 sm:py-3.5 focus-within:border-[#FF5200] focus-within:bg-white transition-colors shadow-2xs"
-                >
-                  <Search className="w-5 h-5 text-[#02060C]/55 shrink-0" />
-                  <input
-                    ref={searchInputRef}
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search for fruits, dairy, atta, snacks, electronics & daily essentials..."
-                    className="bg-transparent text-sm sm:text-[15px] font-medium text-[#02060C] placeholder:text-[#02060C]/50 outline-none flex-1 min-w-0"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      aria-label="Clear search"
-                      className="p-1.5 rounded-full hover:bg-black/10 text-[#02060C]/60 cursor-pointer shrink-0"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-[#FF5200] hover:bg-[#E04800] text-white text-xs font-extrabold cursor-pointer shrink-0 transition-colors"
-                  >
-                    Search
-                  </button>
-                </form>
-
-                {discoveryError && stores.length === 0 ? (
-                  <ApiErrorBanner message={discoveryError} onRetry={() => fetchDiscovery(true)} compact />
-                ) : showDiscoverySkeleton ? (
-                  <StoreStripSkeleton count={4} />
-                ) : stores.length > 0 ? (
-                  <div className="space-y-4 pt-2">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <h2 className="text-[20px] sm:text-[24px] font-extrabold tracking-tight text-[#02060C]">
-                        Nearby verified stores{selectedAddress?.city ? ` in ${selectedAddress.city}` : ''}
-                      </h2>
-                      <div className="flex items-center gap-2">
-                        {selectedStoreId && (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedStoreId('')}
-                            className="px-3 py-1 rounded-full text-xs font-bold border border-[#FF5200] text-[#FF5200] hover:bg-[#FFF2EB] cursor-pointer"
-                          >
-                            Reset Store
-                          </button>
-                        )}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="text-[20px] sm:text-[24px] font-extrabold tracking-tight text-[#02060C]">
+                    Top Quick Commerce stores{selectedAddress?.city ? ` in ${selectedAddress.city}` : ''}
+                  </h2>
+                  <div className="flex items-center gap-2">
+                    {selectedStoreId && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedStoreId('')}
+                        className="px-3 py-1 rounded-full text-xs font-bold border border-[#FF5200] text-[#FF5200] hover:bg-[#FFF2EB] cursor-pointer"
+                      >
+                        Reset Store
+                      </button>
+                    )}
+                    {stores.length > 0 && (
+                      <>
                         <button
                           type="button"
                           onClick={() => setViewAllStores((v) => !v)}
@@ -2016,9 +1992,49 @@ function CustomerExperience({ onSwitchPortal }) {
                             </button>
                           </>
                         )}
-                      </div>
-                    </div>
+                      </>
+                    )}
+                  </div>
+                </div>
 
+                {discoveryError && stores.length === 0 ? (
+                  <ApiErrorBanner message={discoveryError} onRetry={() => fetchDiscovery(true)} compact />
+                ) : showDiscoverySkeleton ? (
+                  <StoreStripSkeleton count={4} />
+                ) : stores.length === 0 ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      document.getElementById('live-catalog')?.scrollIntoView({ behavior: 'smooth' });
+                    }}
+                    className="rounded-2xl border border-[#E2E2E7] bg-[#F8F8FB] p-3 sm:p-4 flex items-center gap-3"
+                  >
+                    <Search className="w-5 h-5 text-[#FF5200] shrink-0 ml-1" />
+                    <input
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search for groceries, fresh produce, brands or stores..."
+                      className="bg-transparent text-sm text-[#02060C] placeholder:text-[#02060C]/50 outline-none flex-1 min-w-0 font-medium"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="p-1.5 rounded-full hover:bg-[#E2E2E7] text-[#02060C]/60 cursor-pointer shrink-0"
+                        title="Clear Search"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      className="px-4 sm:px-5 py-2.5 rounded-xl bg-[#FF5200] hover:bg-[#E04800] text-white text-xs sm:text-sm font-extrabold cursor-pointer shrink-0 transition-colors"
+                    >
+                      Search
+                    </button>
+                  </form>
+                ) : (
+                  <>
                     <div
                       ref={storeRailRef}
                       className={
@@ -2045,8 +2061,16 @@ function CustomerExperience({ onSwitchPortal }) {
                         );
                       })}
                     </div>
-                  </div>
-                ) : null}
+                    {!viewAllStores && stores.length > 1 && (
+                      <div className="flex justify-center pt-1">
+                        <div className="flex items-center gap-1 bg-[#E2E2E7] rounded-full p-0.5">
+                          <span className="w-4 h-1 rounded-full bg-[#FF5200]" />
+                          <span className="w-3 h-1 rounded-full bg-transparent" />
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
               </section>
 
               <hr className="border-[#F0F0F5]" />

@@ -322,6 +322,7 @@ async function getServiceableZones(_req, res, next) {
 }
 
 module.exports = {
+  QUICK_CATEGORIES,
   getCategories,
   getNearbyStores,
   getProducts,

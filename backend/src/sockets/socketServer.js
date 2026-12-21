@@ -27,8 +27,10 @@ function initSocketServer(httpServer) {
     },
     pingTimeout: 60000,
     pingInterval: 25000,
-    transports: ['websocket', 'polling'],
+    upgradeTimeout: 30000,
+    transports: ['polling', 'websocket'],
   });
+  console.info('[Socket.IO] Server initialized (transports: polling, websocket | pingTimeout: 60000ms)');
   io.engine.on('connection_error', (err) => {
     console.warn('[Socket.IO] Connection handshake failed', {
       code: err.code,
@@ -59,6 +61,10 @@ function initSocketServer(httpServer) {
     const userId = String(socket.user._id);
     const role = socket.user.role;
     socket.join(`user:${userId}`);
+    console.info('[Socket.IO] Client connected', { socketId: socket.id, userId, role });
+    socket.on('disconnect', (reason) => {
+      console.info('[Socket.IO] Client disconnected', { socketId: socket.id, userId, role, reason });
+    });
 
     if (ADMIN_ROLES.includes(role)) {
       socket.join('admin:ops');
@@ -302,7 +308,14 @@ function initSocketServer(httpServer) {
       const partner = await DeliveryPartner.findOne({ user: socket.user._id }).select('_id').lean();
       if (partner) {
         linkedPartnerId = String(partner._id);
-        socket.join(`delivery:${linkedPartnerId}`);
+        const partnerRoom = `delivery:${linkedPartnerId}`;
+        socket.join(partnerRoom);
+        socket.emit('delivery:connected', {
+          partnerId: linkedPartnerId,
+          room: partnerRoom,
+          connectedAt: new Date().toISOString(),
+        });
+        console.info('[Socket.IO] Delivery partner room joined', { socketId: socket.id, partnerId: linkedPartnerId, room: partnerRoom });
 
         // Push any still-valid pending offer immediately upon Socket.IO connect/reconnect
         const pendingOffer = await DeliveryAssignment.findOne({
@@ -328,6 +341,8 @@ function initSocketServer(httpServer) {
               1,
               Math.floor((new Date(pendingOffer.currentOfferExpiresAt).getTime() - Date.now()) / 1000)
             ),
+            offerId: latestAttempt?.offerId || pendingOffer.currentOfferId || '',
+            dispatchRound: pendingOffer.dispatchRound || latestAttempt?.round || 1,
           });
           socket.emit('delivery:request:new', offerPayload);
           await DeliveryAssignment.updateOne(

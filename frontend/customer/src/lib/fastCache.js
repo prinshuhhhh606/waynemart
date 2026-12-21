@@ -2,8 +2,8 @@ const memoryCache = new Map();
 const inFlightRequests = new Map();
 
 const STORAGE_PREFIX = 'wm_swr_v3_';
-export const DEFAULT_STALE_MS = 30 * 1000;
-export const DEFAULT_GC_MS = 30 * 60 * 1000;
+export const DEFAULT_STALE_MS = 60 * 1000;
+export const DEFAULT_GC_MS = 24 * 60 * 60 * 1000;
 
 function prunePersistentCache(gcTimeMs = DEFAULT_GC_MS) {
   try {
@@ -138,7 +138,7 @@ export function prefetchPopularCategories(api, categoryIds = [], activeCategory 
   const run = () => {
     const targets = categoryIds.filter((c) => c && c !== activeCategory).slice(0, 4);
     targets.forEach((catId, idx) => {
-      const queryStr = `category=${encodeURIComponent(catId)}&sort=popular&page=1&limit=12`;
+      const queryStr = `category=${encodeURIComponent(catId)}&sort=popular&page=1&limit=16`;
       const cacheKey = `catalog:${queryStr}`;
       const existing = getCacheEntry(cacheKey, DEFAULT_STALE_MS, DEFAULT_GC_MS);
       if (existing?.isFresh) return;
