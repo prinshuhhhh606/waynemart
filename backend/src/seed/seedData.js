@@ -185,6 +185,7 @@ async function seedIfEmpty({ forceReset = false } = {}) {
     phone: '9800000003',
     password: 'Password@123',
     role: 'SELLER',
+    sellerApprovalStatus: 'APPROVED',
     isEmailVerified: true,
     isPhoneVerified: true,
   });
@@ -195,6 +196,7 @@ async function seedIfEmpty({ forceReset = false } = {}) {
     phone: '9800000004',
     password: 'Password@123',
     role: 'SELLER',
+    sellerApprovalStatus: 'APPROVED',
     isEmailVerified: true,
     isPhoneVerified: true,
   });
@@ -303,6 +305,7 @@ async function seedIfEmpty({ forceReset = false } = {}) {
       operatingZones: [blrInd._id, blrKor._id],
       currentLocation: { type: 'Point', coordinates: [77.6401, 12.9772] },
       locationUpdatedAt: new Date(),
+      lastLocationAccuracy: 12,
       walletBalance: 640,
       totalEarnings: 14820,
       metrics: { completedDeliveries: 248, offeredCount: 260, acceptedCount: 250, rejectedCount: 10, ratingAverage: 4.91, ratingCount: 184, reliabilityScore: 98 },
@@ -322,6 +325,7 @@ async function seedIfEmpty({ forceReset = false } = {}) {
       operatingZones: [blrInd._id, blrKor._id],
       currentLocation: { type: 'Point', coordinates: [77.6231, 12.9362] },
       locationUpdatedAt: new Date(),
+      lastLocationAccuracy: 12,
       walletBalance: 380,
       totalEarnings: 9410,
       metrics: { completedDeliveries: 152, offeredCount: 165, acceptedCount: 156, rejectedCount: 9, ratingAverage: 4.84, ratingCount: 112, reliabilityScore: 95 },

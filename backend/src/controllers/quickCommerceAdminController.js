@@ -11,13 +11,13 @@ const Coupon = require('../models/Coupon');
 const PlatformConfig = require('../models/PlatformConfig');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
+const env = require('../config/env');
 const { invalidateCatalogCaches, invalidateConfigCaches } = require('../config/redis');
 const { sendSuccess, sendError, presentUser, presentOrderForRole } = require('../views/apiResponseView');
 const { getAdminOverviewMetrics, getDemandAndInventoryForecast } = require('../services/analyticsService');
 const { sendNotification } = require('../services/notificationService');
 const { recordAudit } = require('../services/auditService');
 const { getQueueStats } = require('../services/queueService');
-const path = require('path');
 const fs = require('fs');
 const { privateSellerUploadsDir } = require('../middleware/upload');
 
@@ -281,7 +281,17 @@ async function listDeliveryPartners(req, res, next) {
       .populate('operatingZones', 'city state zoneName')
       .sort({ createdAt: -1 })
       .lean();
-    return sendSuccess(res, { data: partners });
+    const enrichedPartners = partners.map((p) => {
+      const kycVerified = p.documents?.verified === true;
+      const kycTestModeBypass = Boolean(env.deliveryTestMode && p.status === 'ACTIVE' && !kycVerified);
+      return {
+        ...p,
+        kycTestModeBypass,
+        deliveryTestMode: env.deliveryTestMode,
+        gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
+      };
+    });
+    return sendSuccess(res, { data: enrichedPartners });
   } catch (err) {
     return next(err);
   }
@@ -308,7 +318,7 @@ async function updateDeliveryPartnerStatus(req, res, next) {
     if (status === 'ACTIVE' && activeZones.length === 0) {
       return sendError(res, { status: 400, message: 'Assign at least one active service zone before activating this rider', code: 'OPERATING_ZONES_REQUIRED' });
     }
-    if (status === 'ACTIVE' && verified === true) {
+    if (status === 'ACTIVE' && verified === true && !env.deliveryTestMode) {
       const requiredDocs = ['governmentIdUrl', 'drivingLicenceUrl', 'vehicleRegistrationUrl', 'vehicleInsuranceUrl'];
       const missingDocs = requiredDocs.filter((field) => !partner.documents?.[field]);
       if (missingDocs.length) {
@@ -319,9 +329,18 @@ async function updateDeliveryPartnerStatus(req, res, next) {
     partner.status = status;
     partner.operatingZones = activeZones.map((zone) => zone._id);
     if (verified !== undefined) {
-      partner.documents.verified = Boolean(verified);
-      partner.documents.verificationStatus = verified ? 'VERIFIED' : rejectionReason ? 'REJECTED' : 'PENDING';
-      partner.documents.rejectionReason = rejectionReason;
+      const requiredDocs = ['governmentIdUrl', 'drivingLicenceUrl', 'vehicleRegistrationUrl', 'vehicleInsuranceUrl'];
+      const allDocsUploaded = requiredDocs.every((field) => Boolean(partner.documents?.[field]));
+      if (verified && env.deliveryTestMode && !allDocsUploaded) {
+        // Keep KYC flag truthful in test mode when documents are not uploaded
+        partner.documents.verified = false;
+        partner.documents.verificationStatus = 'NOT_SUBMITTED';
+        partner.documents.rejectionReason = '';
+      } else {
+        partner.documents.verified = Boolean(verified);
+        partner.documents.verificationStatus = verified ? 'VERIFIED' : rejectionReason ? 'REJECTED' : 'PENDING';
+        partner.documents.rejectionReason = rejectionReason;
+      }
     }
     if (status !== 'ACTIVE') partner.isOnline = false;
     await partner.save();

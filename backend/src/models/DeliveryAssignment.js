@@ -18,12 +18,40 @@ const candidateAttemptSchema = new mongoose.Schema(
     offeredAt: { type: Date, default: Date.now },
     expiresAt: { type: Date, required: true },
     respondedAt: { type: Date, default: null },
+    socketSendResult: { type: String, default: 'NOT_SENT' },
+    socketRecipientCount: { type: Number, default: 0 },
+    receivedViaSocket: { type: Boolean, default: false },
+    receivedAt: { type: Date, default: null },
   },
   { _id: true }
 );
 
+const candidateCheckSchema = new mongoose.Schema(
+  {
+    partner: { type: mongoose.Schema.Types.ObjectId, ref: 'DeliveryPartner' },
+    partnerName: { type: String, default: '' },
+    partnerEmail: { type: String, default: '' },
+    partnerLocation: {
+      type: { type: String, enum: ['Point'] },
+      coordinates: { type: [Number], default: undefined },
+    },
+    distanceToStoreKm: { type: Number, default: null },
+    storeToCustomerKm: { type: Number, default: null },
+    accuracyMeters: { type: Number, default: null },
+    isOnline: { type: Boolean, default: false },
+    partnerStatus: { type: String, default: '' },
+    kycVerified: { type: Boolean, default: false },
+    kycTestModeBypass: { type: Boolean, default: false },
+    within10Km: { type: Boolean, default: false },
+    eligible: { type: Boolean, default: false },
+    rejectionReasons: [{ type: String }],
+  },
+  { _id: false }
+);
+
 const deliveryAssignmentSchema = new mongoose.Schema(
   {
+    dispatchCode: { type: String, default: '', index: true },
     order: { type: mongoose.Schema.Types.ObjectId, ref: 'QuickOrder', required: true, unique: true },
     store: { type: mongoose.Schema.Types.ObjectId, ref: 'Store', required: true },
     assignedPartner: { type: mongoose.Schema.Types.ObjectId, ref: 'DeliveryPartner', default: null },
@@ -43,6 +71,25 @@ const deliveryAssignmentSchema = new mongoose.Schema(
     assignmentLockAt: { type: Date, default: null },
     manualOverrideBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     batchGroupId: { type: String, default: '' },
+    storeLocation: {
+      type: { type: String, enum: ['Point'] },
+      coordinates: { type: [Number], default: undefined },
+    },
+    customerLocation: {
+      type: { type: String, enum: ['Point'] },
+      coordinates: { type: [Number], default: undefined },
+    },
+    storeToCustomerKm: { type: Number, default: null },
+    kycTestModeActive: { type: Boolean, default: false },
+    gpsAccuracyThresholdMeters: { type: Number, default: 50 },
+    assignmentCreationResult: { type: String, default: 'PENDING' },
+    socketSendResult: { type: String, default: 'NOT_SENT' },
+    socketRecipientCount: { type: Number, default: 0 },
+    requestReceivedResult: { type: String, default: 'PENDING' },
+    requestReceivedAt: { type: Date, default: null },
+    failureReason: { type: String, default: '' },
+    lastEvaluatedAt: { type: Date, default: null },
+    candidateChecks: [candidateCheckSchema],
     attempts: [candidateAttemptSchema],
     issueReport: {
       reported: { type: Boolean, default: false },

@@ -5,8 +5,10 @@ const User = require('../models/User');
 const Store = require('../models/Store');
 const QuickOrder = require('../models/QuickOrder');
 const DeliveryPartner = require('../models/DeliveryPartner');
+const DeliveryAssignment = require('../models/DeliveryAssignment');
 const { ADMIN_ROLES } = require('../middleware/authorizeRole');
 const { isValidCoordinates, updateOrderTrackingTelemetry } = require('../services/trackingService');
+const { buildOfferPayload } = require('../services/dispatchService');
 
 function initSocketServer(httpServer) {
   const io = new Server(httpServer, {
@@ -68,10 +70,88 @@ function initSocketServer(httpServer) {
       stores.forEach((s) => socket.join(`store:${s._id}`));
     }
 
-    if (role === 'DELIVERY_PARTNER') {
-      const partner = await DeliveryPartner.findOne({ user: socket.user._id }).select('_id');
-      if (partner) socket.join(`delivery:${partner._id}`);
+    let linkedPartnerId = null;
+    if (role === 'DELIVERY_PARTNER' || ADMIN_ROLES.includes(role)) {
+      const partner = await DeliveryPartner.findOne({ user: socket.user._id }).select('_id').lean();
+      if (partner) {
+        linkedPartnerId = String(partner._id);
+        socket.join(`delivery:${linkedPartnerId}`);
+
+        // Push any still-valid pending offer immediately upon Socket.IO connect/reconnect
+        const pendingOffer = await DeliveryAssignment.findOne({
+          currentCandidate: partner._id,
+          status: 'OFFERED',
+          currentOfferExpiresAt: { $gt: new Date() },
+        })
+          .populate({ path: 'order', select: 'orderNumber priceSnapshot deliveryAddress preferredVehicleType estimatedMinutes store' })
+          .populate('store', 'name address location')
+          .lean();
+        if (pendingOffer?.order) {
+          const latestAttempt = pendingOffer.attempts?.[pendingOffer.attempts.length - 1];
+          const offerPayload = buildOfferPayload({
+            assignment: pendingOffer,
+            order: pendingOffer.order,
+            store: pendingOffer.store,
+            distanceKm: latestAttempt?.distanceKm ?? null,
+            dropDistKm: latestAttempt?.deliveryDistanceKm ?? null,
+            estimatedPickupMin: latestAttempt?.estimatedPickupMin ?? null,
+            roadDistanceKm: latestAttempt?.roadDistanceKm ?? null,
+            expiresAt: pendingOffer.currentOfferExpiresAt,
+            timeoutSeconds: Math.max(
+              1,
+              Math.floor((new Date(pendingOffer.currentOfferExpiresAt).getTime() - Date.now()) / 1000)
+            ),
+          });
+          socket.emit('delivery:request:new', offerPayload);
+          await DeliveryAssignment.updateOne(
+            { _id: pendingOffer._id, currentCandidate: partner._id, status: 'OFFERED' },
+            { $set: { socketSendResult: 'SENT', socketRecipientCount: 1 } }
+          ).catch(() => {});
+        }
+      }
     }
+
+    socket.on('delivery:request:ack', async ({ assignmentId }, acknowledge) => {
+      const ack = typeof acknowledge === 'function' ? acknowledge : () => {};
+      if (!linkedPartnerId || !assignmentId) {
+        ack({ ok: false });
+        return;
+      }
+      try {
+        const now = new Date();
+        const updated = await DeliveryAssignment.findOneAndUpdate(
+          {
+            _id: assignmentId,
+            currentCandidate: linkedPartnerId,
+            status: 'OFFERED',
+          },
+          {
+            $set: {
+              requestReceivedResult: 'RECEIVED',
+              requestReceivedAt: now,
+            },
+          },
+          { new: true }
+        );
+        if (updated?.attempts?.length) {
+          const lastAttempt = updated.attempts[updated.attempts.length - 1];
+          if (String(lastAttempt.partner) === linkedPartnerId && lastAttempt.status === 'OFFERED') {
+            lastAttempt.receivedViaSocket = true;
+            lastAttempt.receivedAt = lastAttempt.receivedAt || now;
+            await updated.save();
+          }
+          io.to('admin:ops').emit('dispatch:monitor_update', {
+            assignmentId: updated._id,
+            orderId: updated.order,
+            requestReceivedResult: 'RECEIVED',
+            requestReceivedAt: now,
+          });
+        }
+        ack({ ok: Boolean(updated), receivedAt: now });
+      } catch {
+        ack({ ok: false });
+      }
+    });
 
     // Room-level authorization before subscribing to an order room
     socket.on('order:subscribe', async ({ orderId }) => {
@@ -114,7 +194,7 @@ function initSocketServer(httpServer) {
 
     socket.on('delivery:location_ping', async ({ lat, lng, accuracy, heading, speedKmh }, acknowledge) => {
       const ack = typeof acknowledge === 'function' ? acknowledge : () => {};
-      if (role !== 'DELIVERY_PARTNER') {
+      if (role !== 'DELIVERY_PARTNER' && !linkedPartnerId) {
         ack({ ok: false, code: 'FORBIDDEN' });
         return;
       }
@@ -127,7 +207,8 @@ function initSocketServer(httpServer) {
         }
 
         const accuracyMeters = Number(accuracy);
-        if (!Number.isFinite(accuracyMeters) || accuracyMeters < 0 || accuracyMeters > 5000) {
+        const maxAcceptableGpsRangeMeters = Math.max(5000, env.deliveryGpsAccuracyThresholdMeters);
+        if (!Number.isFinite(accuracyMeters) || accuracyMeters < 0 || accuracyMeters > maxAcceptableGpsRangeMeters) {
           ack({ ok: false, code: 'INVALID_GPS_ACCURACY' });
           return;
         }

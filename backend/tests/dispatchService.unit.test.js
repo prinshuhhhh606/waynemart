@@ -5,13 +5,17 @@ const { ensureDispatchGeoIndex, findEligibleCandidates } = require('../src/servi
 const { haversineDistanceKm } = require('../src/services/pricingService');
 const { computeRouteStats, getOrderTrackingSnapshot } = require('../src/services/trackingService');
 
-test('nearby rider discovery applies the strict 10 km and live-verified eligibility filters', async (t) => {
+test('nearby rider discovery applies the strict 10 km and live-verified eligibility filters in production', async (t) => {
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
   const originalFind = DeliveryPartner.find;
   let query;
   const storeCoords = [77.6408, 12.9784];
   const candidates = [
     {
       _id: 'inside',
+      status: 'ACTIVE',
+      documents: { verified: true },
       currentLocation: { type: 'Point', coordinates: [77.641, 12.9784] },
       maxBatchCapacity: 2,
       activeOrderCount: 0,
@@ -20,6 +24,8 @@ test('nearby rider discovery applies the strict 10 km and live-verified eligibil
     },
     {
       _id: 'outside',
+      status: 'ACTIVE',
+      documents: { verified: true },
       currentLocation: { type: 'Point', coordinates: [77.8, 12.9784] },
       maxBatchCapacity: 2,
       activeOrderCount: 0,
@@ -28,6 +34,8 @@ test('nearby rider discovery applies the strict 10 km and live-verified eligibil
     },
     {
       _id: 'invalid',
+      status: 'ACTIVE',
+      documents: { verified: true },
       currentLocation: { type: 'Point', coordinates: [0, 0] },
       maxBatchCapacity: 2,
       activeOrderCount: 0,
@@ -38,6 +46,7 @@ test('nearby rider discovery applies the strict 10 km and live-verified eligibil
 
   t.after(() => {
     DeliveryPartner.find = originalFind;
+    process.env.NODE_ENV = prevEnv;
   });
 
   DeliveryPartner.find = (filter) => {
@@ -67,6 +76,52 @@ test('nearby rider discovery applies the strict 10 km and live-verified eligibil
   assert.deepEqual(query.lastLocationAccuracy, { $lte: 50 });
   assert.equal(query.currentLocation.$nearSphere.$maxDistance, 10000);
   assert.deepEqual(query.currentLocation.$nearSphere.$geometry.coordinates, storeCoords);
+});
+
+test('nearby rider discovery allows active partner without KYC in development DELIVERY_TEST_MODE', async (t) => {
+  const prevEnv = process.env.NODE_ENV;
+  const prevTestMode = process.env.DELIVERY_TEST_MODE;
+  const prevDevAcc = process.env.DELIVERY_DEV_GPS_ACCURACY_THRESHOLD_METERS;
+  process.env.NODE_ENV = 'development';
+  process.env.DELIVERY_TEST_MODE = 'true';
+  process.env.DELIVERY_DEV_GPS_ACCURACY_THRESHOLD_METERS = '2500';
+  const originalFind = DeliveryPartner.find;
+  let query;
+  const storeCoords = [75.881677, 22.72228];
+
+  t.after(() => {
+    DeliveryPartner.find = originalFind;
+    process.env.NODE_ENV = prevEnv;
+    if (prevTestMode === undefined) delete process.env.DELIVERY_TEST_MODE;
+    else process.env.DELIVERY_TEST_MODE = prevTestMode;
+    if (prevDevAcc === undefined) delete process.env.DELIVERY_DEV_GPS_ACCURACY_THRESHOLD_METERS;
+    else process.env.DELIVERY_DEV_GPS_ACCURACY_THRESHOLD_METERS = prevDevAcc;
+  });
+
+  DeliveryPartner.find = (filter) => {
+    query = filter;
+    return {
+      select() { return this; },
+      limit() { return this; },
+      lean: async () => [
+        {
+          _id: 'test-rider',
+          status: 'ACTIVE',
+          documents: { verified: false },
+          currentLocation: { type: 'Point', coordinates: [75.88175, 22.72229] },
+          maxBatchCapacity: 2,
+          activeOrderCount: 0,
+          lastLocationAccuracy: 117,
+          metrics: {},
+        },
+      ],
+    };
+  };
+
+  const found = await findEligibleCandidates({ storeCoords, storeZoneId: 'indore-zone' });
+  assert.deepEqual(found.map(({ partner }) => partner._id), ['test-rider']);
+  assert.equal(query['documents.verified'], undefined);
+  assert.deepEqual(query.lastLocationAccuracy, { $lte: 2500 });
 });
 
 test('Haversine boundary admits exactly 10 km and excludes 10.1 km', () => {

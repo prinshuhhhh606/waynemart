@@ -755,7 +755,11 @@ async function retrySellerDispatch(req, res, next) {
     if (!order) return sendError(res, { status: 404, message: 'Order not found', code: 'ORDER_NOT_FOUND' });
     if (order.deliveryPartner) return sendError(res, { status: 409, message: 'Rider already assigned', code: 'ALREADY_ASSIGNED' });
     const assignment = await initiateAutoDispatch(order._id);
-    return sendSuccess(res, { message: 'Rider search retried within strict 10 KM radius', data: assignment });
+    const message =
+      assignment?.status === 'OFFERED'
+        ? `Delivery request sent (${assignment.socketSendResult || 'OFFERED'}) within strict 10 KM radius`
+        : assignment?.failureReason || 'Rider search retried within strict 10 KM radius';
+    return sendSuccess(res, { message, data: assignment });
   } catch (err) {
     return next(err);
   }

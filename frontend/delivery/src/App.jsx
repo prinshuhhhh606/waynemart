@@ -29,6 +29,7 @@ import {
   Menu,
   Search,
   CalendarDays,
+  PackageCheck,
 } from 'lucide-react';
 import { api, SOCKET_URL, CUSTOMER_PORTAL_URL } from './lib/api.js';
 import { ThemeProvider, ThemeSwitcher } from './context/ThemeContext.jsx';
@@ -120,14 +121,43 @@ function DeliveryPartnerApp() {
   const [issueReason, setIssueReason] = useState('');
 
   const [gpsStatus, setGpsStatus] = useState({ state: 'IDLE' });
+  const [runtimeConfig, setRuntimeConfig] = useState({
+    deliveryTestMode: false,
+    kycBypassActive: false,
+    gpsAccuracyThresholdMeters: 50,
+    nodeEnv: 'development',
+  });
 
   const socketRef = useRef(null);
+  const dashboardAbortRef = useRef(null);
   const latestCoordsRef = useRef(null);
   const gpsPingInFlightRef = useRef(false);
   const manualOfflineRef = useRef(false);
   const gpsAccuracyThresholdRef = useRef(50);
+  const runtimeConfigRef = useRef(runtimeConfig);
+  const soundEnabledRef = useRef(soundEnabled);
   const handledOfferIdsRef = useRef(new Set());
+  const ackedOfferIdsRef = useRef(new Set());
   const [toast, setToast] = useState('');
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
+  useEffect(() => {
+    runtimeConfigRef.current = runtimeConfig;
+  }, [runtimeConfig]);
+
+  const acknowledgeOfferReceipt = (assignmentId, viaSocket = true) => {
+    const id = String(assignmentId || '');
+    if (!id || ackedOfferIdsRef.current.has(id)) return;
+    ackedOfferIdsRef.current.add(id);
+    if (viaSocket && socketRef.current?.connected) {
+      socketRef.current.emit('delivery:request:ack', { assignmentId: id }, () => {});
+    } else {
+      api.post(`/delivery/assignments/${id}/ack`).catch(() => {});
+    }
+  };
 
   const notify = (m) => {
     setToast(m);
@@ -147,19 +177,34 @@ function DeliveryPartnerApp() {
   }, []);
 
   const loadDashboard = async () => {
+    if (dashboardAbortRef.current) dashboardAbortRef.current.abort();
+    const controller = new AbortController();
+    dashboardAbortRef.current = controller;
     setLoadingDashboard(true);
     setLoadError('');
     try {
-      const res = await api.get('/delivery/dashboard');
+      const res = await api.get('/delivery/dashboard', { signal: controller.signal });
       const d = res.data.data;
       setNeedsProfileReg(false);
       setPartner(d.partner);
+      if (d.runtime) {
+        setRuntimeConfig(d.runtime);
+        if (Number.isFinite(Number(d.runtime.gpsAccuracyThresholdMeters))) {
+          gpsAccuracyThresholdRef.current = Number(d.runtime.gpsAccuracyThresholdMeters);
+        }
+      }
       setKpis(d.kpis || {});
-      setOffers(d.availableRequests || []);
+      const incomingOffersList = d.availableRequests || [];
+      setOffers((prev) => {
+        const activeFresh = incomingOffersList.filter((o) => !handledOfferIdsRef.current.has(String(o._id)));
+        activeFresh.forEach((o) => acknowledgeOfferReceipt(o._id, false));
+        return activeFresh;
+      });
       setActiveOrders(d.activeDeliveries || []);
       setHistory(d.deliveryHistory || []);
       setSettlements(d.settlements || []);
     } catch (err) {
+      if (err?.name === 'CanceledError' || err?.name === 'AbortError' || controller.signal.aborted) return;
       const code = err?.response?.data?.code;
       if (code === 'PARTNER_NOT_FOUND') {
         setNeedsProfileReg(true);
@@ -167,7 +212,7 @@ function DeliveryPartnerApp() {
         setLoadError(err?.response?.data?.message || 'Unable to load Delivery dashboard. Please retry.');
       }
     } finally {
-      setLoadingDashboard(false);
+      if (!controller.signal.aborted) setLoadingDashboard(false);
     }
   };
 
@@ -229,28 +274,43 @@ function DeliveryPartnerApp() {
     socket.on('delivery:request:new', (payload) => {
       const assignmentId = String(payload.assignmentId || '');
       if (!assignmentId || handledOfferIdsRef.current.has(assignmentId)) return;
+      acknowledgeOfferReceipt(assignmentId, true);
       const offer = {
         _id: assignmentId,
+        dispatchCode: payload.dispatchId || assignmentId,
         order: {
           _id: payload.orderId,
           orderNumber: payload.orderNumber,
           deliveryAddress: payload.deliveryAddress || { city: payload.dropArea },
           preferredVehicleType: payload.vehicleRequirement,
+          estimatedMinutes: payload.estimatedMinutes ?? null,
+          priceSnapshot: {
+            deliveryFeeEarning: payload.deliveryFee ?? payload.earningEstimate ?? null,
+          },
         },
-        store: { name: payload.storeName, address: payload.pickupAddress },
+        store: {
+          name: payload.storeName,
+          address: payload.pickupAddress,
+          location: payload.pickupCoordinates ? { type: 'Point', coordinates: payload.pickupCoordinates } : undefined,
+        },
         currentOfferExpiresAt: payload.expiresAt,
-        earningEstimate: payload.earningEstimate,
+        earningEstimate: payload.deliveryFee ?? payload.earningEstimate ?? null,
+        kycTestModeBypass: Boolean(payload.kycTestModeBypass),
         attempts: [
           {
-            distanceKm: payload.distanceKm,
+            distanceKm: payload.pickupDistanceKm ?? payload.distanceKm,
             deliveryDistanceKm: payload.deliveryDistanceKm,
             estimatedPickupMin: payload.estimatedPickupMin,
+            roadDistanceKm: payload.roadDistanceKm,
           },
         ],
       };
-      setTab('requests');
-      setIncomingOffer((current) => current || offer);
-      if (soundEnabled && typeof window !== 'undefined' && window.AudioContext) {
+      setOffers((prev) => (prev.some((item) => String(item._id) === assignmentId) ? prev : [offer, ...prev]));
+      setIncomingOffer((current) => {
+        if (current && String(current._id) === assignmentId) return current;
+        return current || offer;
+      });
+      if (soundEnabledRef.current && typeof window !== 'undefined' && window.AudioContext) {
         try {
           const audioContext = new window.AudioContext();
           const oscillator = audioContext.createOscillator();
@@ -264,18 +324,21 @@ function DeliveryPartnerApp() {
           oscillator.onended = () => audioContext.close();
         } catch {}
       }
-      notify('New nearby delivery request received!');
+      notify(`New 10 KM request: #${payload.orderNumber || ''} from ${payload.storeName || 'store'}`);
       loadDashboard();
     });
     const closeOffer = (payload) => {
-      handledOfferIdsRef.current.add(String(payload.assignmentId));
+      const closedId = String(payload.assignmentId || '');
+      if (closedId) handledOfferIdsRef.current.add(closedId);
+      setOffers((prev) => prev.filter((item) => String(item._id) !== closedId));
       setIncomingOffer((current) =>
-        current && String(current._id) === String(payload.assignmentId) ? null : current
+        current && String(current._id) === closedId ? null : current
       );
       loadDashboard();
     };
     socket.on('delivery:request:expired', closeOffer);
     socket.on('delivery:request:rejected', closeOffer);
+    socket.on('delivery:request:accepted', closeOffer);
     socket.on('dispatch:manual_assigned', () => {
       notify('Admin assigned a delivery order to you!');
       loadDashboard();
@@ -284,7 +347,7 @@ function DeliveryPartnerApp() {
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [user?.id, soundEnabled]);
+  }, [user?.id]);
 
   useEffect(() => {
     if (tab !== 'history' || !partner) return undefined;
@@ -446,11 +509,12 @@ function DeliveryPartnerApp() {
       { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }
     );
 
-    const intervalId = setInterval(() => {
+    const runHeartbeat = () => {
       const coords = latestCoordsRef.current;
       if (coords && Date.now() - coords.capturedAt <= 30000) {
         const threshold = gpsAccuracyThresholdRef.current;
-        const canAutoOnline = !manualOfflineRef.current && partner.status === 'ACTIVE' && partner.documents?.verified === true && coords.accuracy <= threshold;
+        const kycEligible = partner.documents?.verified === true || runtimeConfigRef.current?.deliveryTestMode === true;
+        const canAutoOnline = !manualOfflineRef.current && partner.status === 'ACTIVE' && kycEligible && coords.accuracy <= threshold;
         if (coords.accuracy > threshold) {
           setGpsStatus((prev) => ({ ...prev, state: 'IMPROVING', error: undefined }));
         }
@@ -458,13 +522,21 @@ function DeliveryPartnerApp() {
       } else {
         setGpsStatus((prev) => ({ ...prev, state: 'UNAVAILABLE', error: 'GPS Signal Lost. Waiting for a fresh location.' }));
       }
-    }, 7000);
+    };
+
+    const intervalMs = typeof document !== 'undefined' && document.hidden ? 20000 : 7000;
+    const intervalId = setInterval(runHeartbeat, intervalMs);
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) runHeartbeat();
+    };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       navigator.geolocation.clearWatch(watchId);
       clearInterval(intervalId);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [partner?.isOnline, partner?.status, partner?.documents?.verified, partner?._id, activeOrders.length]);
+  }, [partner?.isOnline, partner?.status, partner?.documents?.verified, partner?._id, activeOrders.length, runtimeConfig.deliveryTestMode]);
 
   const handleAuth = async (e) => {
     e.preventDefault();
@@ -850,11 +922,12 @@ function DeliveryPartnerApp() {
     { id: 'help', label: 'Help & support', icon: CircleHelp },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
+  const canOperateWithKyc = partner?.documents?.verified === true || runtimeConfig.deliveryTestMode;
   const availabilityLabel = partner?.status === 'SUSPENDED'
     ? 'ACCOUNT SUSPENDED'
     : partner?.status !== 'ACTIVE'
     ? 'ACCOUNT PENDING'
-    : partner?.documents?.verified !== true
+    : !canOperateWithKyc
     ? 'KYC PENDING'
     : gpsStatus.state === 'IMPROVING'
     ? 'GPS IMPROVING'
@@ -869,9 +942,24 @@ function DeliveryPartnerApp() {
     <div className="min-h-screen pb-20 lg:pb-8 max-w-[1480px] mx-auto px-3 sm:px-5 lg:px-8 pt-3 lg:pt-6">
       <nav className="rounded-2xl px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 shadow-lg mb-4 lg:mb-6" style={{ backgroundColor: 'var(--bg-nav)', color: 'var(--text-on-nav)' }}>
         <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            className="lg:hidden w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer shrink-0"
+            aria-label="Toggle Menu"
+          >
+            {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+          </button>
           <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center shrink-0"><Bike className="w-4 h-4" /></div>
           <div className="min-w-0">
-            <div className="text-sm sm:text-base font-extrabold tracking-[0.12em] leading-none truncate">SWAYYSL <span className="text-orange-400">RIDER</span></div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm sm:text-base font-extrabold tracking-[0.12em] leading-none truncate">SWAYYSL <span className="text-orange-400">RIDER</span></span>
+              {runtimeConfig.deliveryTestMode && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-400 text-black uppercase tracking-wide shrink-0">
+                  TEST MODE · Dev Only
+                </span>
+              )}
+            </div>
             <div className="text-[10px] opacity-75 truncate">{partner?.vehicleNumber || 'Fleet Onboarding'}</div>
           </div>
         </div>
@@ -892,6 +980,23 @@ function DeliveryPartnerApp() {
           </button>
         </div>
       </nav>
+      {mobileMenuOpen && partner && (
+        <div className="lg:hidden mb-4 themed-card rounded-2xl p-2 flex flex-wrap gap-1.5">
+          {navigationItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                onClick={() => { setTab(item.id); setMobileMenuOpen(false); }}
+                className={`px-3 py-2 rounded-xl flex items-center gap-1.5 text-xs font-bold cursor-pointer ${tab === item.id ? 'bg-orange-500 text-white' : ''}`}
+              >
+                <Icon className="w-3.5 h-3.5" /> {item.label}
+                {item.badge > 0 && <span className="px-1.5 rounded-full bg-black/15 text-[10px]">{item.badge}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {toast && (
         <div className="mb-3 px-4 py-2.5 rounded-full text-xs font-bold text-white text-center shadow" style={{ backgroundColor: 'var(--bg-noir)' }}>
@@ -952,11 +1057,16 @@ function DeliveryPartnerApp() {
           <div className="rounded-[28px] p-5 text-white shadow-xl space-y-3" style={{ background: 'linear-gradient(135deg, var(--bg-noir) 0%, var(--bg-nav) 100%)' }}>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs uppercase tracking-widest opacity-75">{partner?.status}</span>
                   <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold" style={{ backgroundColor: availabilityLabel === 'ONLINE' ? '#15803d' : availabilityLabel.includes('PENDING') ? '#fef3c7' : availabilityLabel.includes('GPS') ? '#ffedd5' : '#e5e7eb', color: availabilityLabel === 'ONLINE' ? '#fff' : '#27272a' }}>
                     {availabilityLabel}
                   </span>
+                  {runtimeConfig.deliveryTestMode && partner?.documents?.verified !== true && (
+                    <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-400 text-black">
+                      TEST MODE (KYC BYPASS)
+                    </span>
+                  )}
                 </div>
                 <h2 className="font-editorial text-2xl font-bold mt-1">{partner?.fullName}</h2>
                 <p className="text-[11px] opacity-75">
@@ -966,35 +1076,48 @@ function DeliveryPartnerApp() {
               <motion.button
                 whileTap={{ scale: 0.92 }}
                 onClick={toggleDutyAndHeartbeat}
-                disabled={partner?.status !== 'ACTIVE' || partner?.documents?.verified !== true}
+                disabled={partner?.status !== 'ACTIVE' || !canOperateWithKyc}
                 className="px-4 py-3 rounded-full text-xs font-extrabold flex items-center gap-2 cursor-pointer shrink-0"
-                style={{ backgroundColor: partner?.isOnline ? '#27272a' : '#f97316', color: '#fff', opacity: partner?.status === 'ACTIVE' && partner?.documents?.verified === true ? 1 : 0.55 }}
+                style={{ backgroundColor: partner?.isOnline ? '#27272a' : '#f97316', color: '#fff', opacity: partner?.status === 'ACTIVE' && canOperateWithKyc ? 1 : 0.55 }}
               >
                 <Power className="w-4 h-4" />
-                {partner?.isOnline ? 'Go Offline' : partner?.status !== 'ACTIVE' ? 'Account pending' : partner?.documents?.verified !== true ? 'KYC pending' : 'Go Online'}
+                {partner?.isOnline ? 'Go Offline' : partner?.status !== 'ACTIVE' ? 'Account pending' : !canOperateWithKyc ? 'KYC pending' : 'Go Online'}
               </motion.button>
             </div>
-            {(partner?.status !== 'ACTIVE' || partner?.documents?.verified !== true) && <p className="rounded-xl bg-white/10 px-3 py-2 text-[11px]">{partner?.status !== 'ACTIVE' ? `Account approval pending (${partner?.status}).` : partner?.documents?.rejectionReason ? `KYC rejected: ${partner.documents.rejectionReason}` : 'KYC verification is required before online availability.'}</p>}
+            {(partner?.status !== 'ACTIVE' || !canOperateWithKyc) && <p className="rounded-xl bg-white/10 px-3 py-2 text-[11px]">{partner?.status !== 'ACTIVE' ? `Account approval pending (${partner?.status}).` : partner?.documents?.rejectionReason ? `KYC rejected: ${partner.documents.rejectionReason}` : 'KYC verification is required before online availability.'}</p>}
+            {runtimeConfig.deliveryTestMode && partner?.status === 'ACTIVE' && partner?.documents?.verified !== true && (
+              <p className="rounded-xl bg-amber-400/20 border border-amber-300/35 px-3 py-2 text-[11px] text-amber-100">
+                Development TEST MODE is active: you can go ONLINE and test 10 KM dispatch requests without KYC documents. Production enforces full KYC verification.
+              </p>
+            )}
 
             <div className="pt-2 border-t border-white/15 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span className="flex items-center gap-1.5">
-                <Wifi className={`w-3.5 h-3.5 ${gpsStatus.state === 'ACTIVE' ? 'text-emerald-300' : 'text-amber-300'}`} />
-                {gpsStatus.state === 'ACTIVE'
-                  ? `You're Online - Receiving Delivery Offers. GPS Accuracy: ${Math.round(gpsStatus.accuracy)} meters.`
-                  : gpsStatus.state === 'VERIFYING'
-                  ? `Location Verified. GPS Accuracy: ${Math.round(gpsStatus.accuracy)} meters. Confirming online status...`
-                  : gpsStatus.state === 'VERIFIED'
-                  ? `Location Verified. GPS Accuracy: ${Math.round(gpsStatus.accuracy)} meters.`
-                  : gpsStatus.state === 'IMPROVING'
-                  ? `Improving GPS Accuracy... ${Number.isFinite(gpsStatus.accuracy) ? `Current: ${Math.round(gpsStatus.accuracy)} meters.` : ''}`
-                  : gpsStatus.state === 'DENIED'
-                  ? 'Location Permission Required.'
-                  : gpsStatus.state === 'UNAVAILABLE'
-                  ? (gpsStatus.error || 'GPS Signal Lost.')
-                  : gpsStatus.state === 'DETECTING'
-                  ? 'Detecting GPS...'
-                  : 'GPS ready. Location will be checked automatically.'}
-              </span>
+              <div className="space-y-0.5">
+                <span className="flex items-center gap-1.5">
+                  <Wifi className={`w-3.5 h-3.5 ${gpsStatus.state === 'ACTIVE' ? 'text-emerald-300' : 'text-amber-300'}`} />
+                  {gpsStatus.state === 'ACTIVE'
+                    ? `You're Online - Receiving Delivery Offers. GPS Accuracy: ${Math.round(gpsStatus.accuracy ?? partner?.lastLocationAccuracy ?? 0)}m (limit ≤ ${runtimeConfig.gpsAccuracyThresholdMeters}m).`
+                    : gpsStatus.state === 'VERIFYING'
+                    ? `Location Verified. GPS Accuracy: ${Math.round(gpsStatus.accuracy)}m. Confirming online status...`
+                    : gpsStatus.state === 'VERIFIED'
+                    ? `Location Verified. GPS Accuracy: ${Math.round(gpsStatus.accuracy)}m (limit ≤ ${runtimeConfig.gpsAccuracyThresholdMeters}m).`
+                    : gpsStatus.state === 'IMPROVING'
+                    ? `Improving GPS Accuracy... ${Number.isFinite(gpsStatus.accuracy) ? `Current: ${Math.round(gpsStatus.accuracy)}m (need ≤ ${runtimeConfig.gpsAccuracyThresholdMeters}m).` : ''}`
+                    : gpsStatus.state === 'DENIED'
+                    ? 'Location Permission Required.'
+                    : gpsStatus.state === 'UNAVAILABLE'
+                    ? (gpsStatus.error || 'GPS Signal Lost.')
+                    : gpsStatus.state === 'DETECTING'
+                    ? 'Detecting GPS...'
+                    : 'GPS ready. Location will be checked automatically.'}
+                </span>
+                <div className="opacity-75 text-[10px]">
+                  Live Coordinates:{' '}
+                  {Number.isFinite(gpsStatus.lat ?? partner?.currentLocation?.coordinates?.[1])
+                    ? `${Number(gpsStatus.lat ?? partner.currentLocation.coordinates[1]).toFixed(5)}, ${Number(gpsStatus.lng ?? partner.currentLocation.coordinates[0]).toFixed(5)} · Accuracy: ${Math.round(gpsStatus.accuracy ?? partner?.lastLocationAccuracy ?? 0)}m`
+                    : 'Waiting for browser GPS fix'}
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={handleManualGpsSync}
@@ -1013,7 +1136,7 @@ function DeliveryPartnerApp() {
               { label: 'Completed', val: kpis.completedDeliveries ?? 0, icon: CheckCircle2 },
               { label: 'Cancelled', val: kpis.cancelledDeliveries ?? 0, icon: X },
               { label: "Today's earnings", val: formatMoney(kpis.todayEarnings), icon: Wallet },
-              { label: 'Weekly earnings', val: `?${kpis.weeklyEarnings ?? 0}`, icon: CalendarDays },
+              { label: 'Weekly earnings', val: formatMoney(kpis.weeklyEarnings), icon: CalendarDays },
               { label: 'Avg delivery time', val: `${kpis.averageDeliveryMinutes ?? 0} min`, icon: Clock },
               { label: 'Customer rating', val: Number(kpis.customerRating || 0).toFixed(1), icon: Star },
             ].map((item) => (
@@ -1045,28 +1168,30 @@ function DeliveryPartnerApp() {
                         </span>
                         <OfferExpiryCountdown expiresAt={offer.currentOfferExpiresAt} />
                       </div>
+                      <div className="text-[11px] opacity-70 break-all">
+                        Order ID: {String(offer.order?._id || '—')}
+                      </div>
                       <div className="text-sm font-bold">
-                        {offer.store?.name} ({offer.store?.address?.city}) → {offer.order?.deliveryAddress?.city || 'Drop Area'}
+                        {offer.store?.name} ({offer.store?.address?.city || 'Store'}) → {offer.order?.deliveryAddress?.city || 'Drop Area'}
+                      </div>
+                      <div className="text-xs opacity-80 space-y-1">
+                        <div><strong>Pickup:</strong> {[offer.store?.address?.shopNumber, offer.store?.address?.line1, offer.store?.address?.area, offer.store?.address?.city, offer.store?.address?.pincode].filter(Boolean).join(', ') || 'Store pickup address'}</div>
+                        <div><strong>Customer:</strong> {[offer.order?.deliveryAddress?.houseNumber, offer.order?.deliveryAddress?.line1, offer.order?.deliveryAddress?.street, offer.order?.deliveryAddress?.area, offer.order?.deliveryAddress?.city, offer.order?.deliveryAddress?.pincode].filter(Boolean).join(', ') || 'Customer delivery address'}</div>
                       </div>
                       <div className="text-xs opacity-75">
-                        Pickup: {offer.store?.address?.line1}
-                      </div>
-                      <div className="text-xs opacity-75">
-                        {Number.isFinite(attempt?.distanceKm) ? `${attempt.distanceKm.toFixed(1)} km straight-line from you` : 'Distance unavailable'}
+                        {Number.isFinite(attempt?.distanceKm) ? `${attempt.distanceKm.toFixed(1)} km pickup distance` : 'Pickup distance unavailable'}
                         {' • '}
                         {Number.isFinite(attempt?.deliveryDistanceKm)
-                          ? `${attempt.deliveryDistanceKm.toFixed(1)} km straight-line to customer`
+                          ? `${attempt.deliveryDistanceKm.toFixed(1)} km delivery distance`
                           : 'Customer GPS unavailable'}
-                        {' • '}
-                        {Number.isFinite(attempt?.roadDistanceKm) ? `${attempt.roadDistanceKm.toFixed(1)} km road route to pickup` : 'Road distance unavailable'}
                         {' · '}
-                        {Number.isFinite(attempt?.estimatedPickupMin) ? `ETA ${attempt.estimatedPickupMin} min` : 'Road ETA unavailable'}
+                        {Number.isFinite(attempt?.estimatedPickupMin ?? offer.order?.estimatedMinutes) ? `ETA ${attempt?.estimatedPickupMin ?? offer.order?.estimatedMinutes} min` : 'ETA updating'}
                       </div>
                       <div className="text-xs opacity-75">
-                        Estimated Payout:{' '}
+                        Delivery Fee:{' '}
                         <strong>
-                          {Number.isFinite(offer.order?.priceSnapshot?.deliveryFeeEarning)
-                            ? `₹${offer.order.priceSnapshot.deliveryFeeEarning}`
+                          {Number.isFinite(offer.order?.priceSnapshot?.deliveryFeeEarning ?? offer.earningEstimate)
+                            ? `₹${offer.order?.priceSnapshot?.deliveryFeeEarning ?? offer.earningEstimate}`
                             : 'Not configured'}
                         </strong>
                       </div>
@@ -1278,6 +1403,106 @@ function DeliveryPartnerApp() {
               </div>
             </div>
           )}
+
+          {tab === 'kyc' && (
+            <div className="themed-card rounded-[26px] p-5 space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-editorial text-2xl font-bold">KYC &amp; Vehicle Verification</h3>
+                  <p className="opacity-75 mt-0.5">
+                    Status: <strong>{partner?.documents?.verified ? 'VERIFIED' : runtimeConfig.deliveryTestMode ? 'TEST MODE BYPASS (Dev Only)' : partner?.documents?.verificationStatus || 'NOT_SUBMITTED'}</strong>
+                  </p>
+                </div>
+                {runtimeConfig.deliveryTestMode && (
+                  <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 font-bold">Dev KYC Bypass Active</span>
+                )}
+              </div>
+              <div className="grid sm:grid-cols-2 gap-3">
+                {[
+                  ['governmentId', 'Government ID', 'governmentIdUrl'],
+                  ['drivingLicence', 'Driving Licence', 'drivingLicenceUrl'],
+                  ['vehicleRegistration', 'Vehicle RC', 'vehicleRegistrationUrl'],
+                  ['vehicleInsurance', 'Vehicle Insurance', 'vehicleInsuranceUrl'],
+                ].map(([field, label, urlField]) => (
+                  <div key={field} className="p-3 rounded-2xl border space-y-2">
+                    <div className="flex items-center justify-between font-bold">
+                      <span>{label}</span>
+                      {partner?.documents?.[urlField] && (
+                        <button type="button" onClick={() => openKycDocument(field)} className="underline text-orange-700 cursor-pointer">
+                          View
+                        </button>
+                      )}
+                    </div>
+                    <input type="file" onChange={(e) => setKycFiles((prev) => ({ ...prev, [field]: e.target.files?.[0] || null }))} className="text-[11px] w-full" />
+                  </div>
+                ))}
+              </div>
+              <button
+                type="button"
+                disabled={kycUploading}
+                onClick={submitKycDocuments}
+                className="px-5 py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
+                style={{ backgroundColor: 'var(--bg-noir)' }}
+              >
+                {kycUploading ? 'Uploading...' : 'Upload KYC Documents'}
+              </button>
+            </div>
+          )}
+
+          {tab === 'notifications' && (
+            <div className="themed-card rounded-[26px] p-5 space-y-2.5 text-xs">
+              <h3 className="font-editorial text-2xl font-bold">Recent Dispatch Notifications</h3>
+              {notificationItems.length === 0 ? (
+                <p className="opacity-70">No alerts received in this session yet.</p>
+              ) : (
+                notificationItems.map((n) => (
+                  <div key={n.id} className="p-3 rounded-xl flex justify-between gap-2" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                    <span className="font-semibold">{n.text}</span>
+                    <span className="opacity-60">{new Date(n.createdAt).toLocaleTimeString()}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {tab === 'vehicle' && (
+            <div className="themed-card rounded-[26px] p-5 space-y-2 text-xs">
+              <h3 className="font-editorial text-2xl font-bold">Registered Vehicle</h3>
+              <p>Type: <strong>{partner?.vehicleType}</strong> · Plate: <strong>{partner?.vehicleNumber}</strong></p>
+              <p>Batch Capacity: <strong>{partner?.maxBatchCapacity} orders</strong> · Active Orders: <strong>{partner?.activeOrderCount ?? 0}</strong></p>
+            </div>
+          )}
+
+          {tab === 'profile' && (
+            <div className="themed-card rounded-[26px] p-5 space-y-2 text-xs">
+              <h3 className="font-editorial text-2xl font-bold">Rider Profile</h3>
+              <p><strong>{partner?.fullName}</strong> ({partner?.email} · {partner?.phone})</p>
+              <p>Account Status: <strong>{partner?.status}</strong> · Online: <strong>{partner?.isOnline ? 'YES' : 'NO'}</strong></p>
+              <p>Operating Zones Assigned: <strong>{partner?.operatingZones?.length || 0}</strong></p>
+            </div>
+          )}
+
+          {['help', 'settings'].includes(tab) && (
+            <div className="themed-card rounded-[26px] p-5 space-y-3 text-xs">
+              <h3 className="font-editorial text-2xl font-bold">{tab === 'help' ? 'Support & Dispatch Help' : 'Companion Settings'}</h3>
+              <label className="flex items-center gap-2 font-bold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={soundEnabled}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setSoundEnabled(next);
+                    localStorage.setItem('waynemart_delivery_sound', String(next));
+                  }}
+                />
+                Play sound chime when a new 10 KM dispatch offer arrives
+              </label>
+              <p className="opacity-75">
+                Runtime Mode: <strong>{runtimeConfig.nodeEnv}</strong> · KYC Test Mode: <strong>{runtimeConfig.deliveryTestMode ? 'ON' : 'OFF'}</strong> · GPS Threshold: <strong>{runtimeConfig.gpsAccuracyThresholdMeters}m</strong>
+              </p>
+            </div>
+          )}
+        </main>
         </div>
       )}
 
@@ -1301,7 +1526,12 @@ function DeliveryPartnerApp() {
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-700">New delivery request</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-700">New 10 KM delivery request</p>
+                    {incomingOffer.kycTestModeBypass && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900">TEST MODE</span>
+                    )}
+                  </div>
                   <h2 id="incoming-delivery-title" className="font-editorial text-2xl font-bold">
                     Order #{incomingOffer.order?.orderNumber || '—'}
                   </h2>
@@ -1323,9 +1553,9 @@ function DeliveryPartnerApp() {
                   <div className="font-bold">Customer delivery address</div>
                   <div className="opacity-75">{incomingCustomerAddress}</div>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <div className="rounded-xl p-3" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                    <div className="opacity-70">Distance to pickup</div>
+                    <div className="opacity-70">Pickup distance</div>
                     <strong>
                       {Number.isFinite(incomingOfferAttempt?.distanceKm)
                         ? `${incomingOfferAttempt.distanceKm.toFixed(1)} km`
@@ -1333,7 +1563,15 @@ function DeliveryPartnerApp() {
                     </strong>
                   </div>
                   <div className="rounded-xl p-3" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                    <div className="opacity-70">Delivery earning</div>
+                    <div className="opacity-70">Delivery distance</div>
+                    <strong>
+                      {Number.isFinite(incomingOfferAttempt?.deliveryDistanceKm)
+                        ? `${incomingOfferAttempt.deliveryDistanceKm.toFixed(1)} km`
+                        : 'Unavailable'}
+                    </strong>
+                  </div>
+                  <div className="rounded-xl p-3" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                    <div className="opacity-70">Delivery fee</div>
                     <strong>
                       {Number.isFinite(incomingDeliveryFee) ? `₹${incomingDeliveryFee}` : 'Not configured'}
                     </strong>
@@ -1342,10 +1580,12 @@ function DeliveryPartnerApp() {
                 <div className="flex justify-between gap-2 text-[11px] opacity-75">
                   <span>Vehicle: {incomingOffer.order?.preferredVehicleType || 'Any eligible vehicle'}</span>
                   <span>
-                    Customer distance:{' '}
-                    {Number.isFinite(incomingOfferAttempt?.deliveryDistanceKm)
-                      ? `${incomingOfferAttempt.deliveryDistanceKm.toFixed(1)} km`
-                      : 'Unavailable'}
+                    Estimated time:{' '}
+                    <strong>
+                      {Number.isFinite(incomingOfferAttempt?.estimatedPickupMin ?? incomingOffer.order?.estimatedMinutes)
+                        ? `${incomingOfferAttempt?.estimatedPickupMin ?? incomingOffer.order?.estimatedMinutes} min`
+                        : 'Updating'}
+                    </strong>
                   </span>
                 </div>
               </div>

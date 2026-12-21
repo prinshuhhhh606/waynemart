@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { io } from 'socket.io-client';
 import {
@@ -223,10 +223,22 @@ function SellerConsole() {
     description: '',
   });
   const [toast, setToast] = useState('');
+  const activeStoreIdRef = useRef('');
+  const tabRef = useRef('overview');
+  const socketConnectedRef = useRef(false);
+  const sellerReloadTimerRef = useRef(null);
+
+  useEffect(() => {
+    activeStoreIdRef.current = activeStoreId;
+  }, [activeStoreId]);
+
+  useEffect(() => {
+    tabRef.current = tab;
+  }, [tab]);
 
   const notify = (m) => {
     setToast(m);
-    setTimeout(() => setToast(''), 3000);
+    setTimeout(() => setToast(''), 4000);
   };
 
   useEffect(() => {
@@ -369,11 +381,62 @@ function SellerConsole() {
       reconnectionDelayMax: 5000,
       timeout: 20000,
     });
+    const refreshOrdersQuick = () => {
+      const sid = activeStoreIdRef.current;
+      if (!sid) return;
+      if (sellerReloadTimerRef.current) clearTimeout(sellerReloadTimerRef.current);
+      sellerReloadTimerRef.current = setTimeout(async () => {
+        try {
+          const q = `?storeId=${sid}`;
+          const [dashRes, ordRes, liveRes] = await Promise.all([
+            api.get(`/seller/stores/dashboard${q}`),
+            api.get(`/seller/stores/orders${q}`),
+            api.get(`/seller/stores/live-deliveries${q}`),
+          ]);
+          setKpis(dashRes.data.data.kpis || {});
+          setOrders(ordRes.data.data || []);
+          setLiveDeliveries(liveRes.data.data?.deliveries || []);
+          setLiveStats(liveRes.data.data?.stats || {});
+        } catch {
+          // handled gracefully
+        }
+      }, 220);
+    };
+    socket.on('connect', () => {
+      socketConnectedRef.current = true;
+    });
+    socket.on('disconnect', () => {
+      socketConnectedRef.current = false;
+    });
     socket.on('connect_error', (error) => {
+      socketConnectedRef.current = false;
       console.warn('[Seller Panel] Socket connection failed:', error.message);
     });
-    socket.on('notification:new', () => loadSellerData());
-    socket.on('order:updated', () => loadSellerData());
+    socket.on('notification:new', refreshOrdersQuick);
+    socket.on('order:updated', refreshOrdersQuick);
+    socket.on('delivery:rider:assigned', (payload) => {
+      setOrders((prev) =>
+        prev.map((o) =>
+          String(o._id) === String(payload.orderId)
+            ? {
+                ...o,
+                dispatchStatus: 'ASSIGNED',
+                deliveryPartner: payload.partner
+                  ? {
+                      _id: payload.partner.id,
+                      fullName: payload.partner.fullName,
+                      phone: payload.partner.phone,
+                      vehicleType: payload.partner.vehicleType,
+                      vehicleNumber: payload.partner.vehicleNumber,
+                    }
+                  : o.deliveryPartner,
+              }
+            : o
+        )
+      );
+      notify(`Rider ${payload.partner?.fullName || 'assigned'} accepted #${payload.orderNumber || ''} (${payload.partner?.vehicleNumber || ''})`);
+      refreshOrdersQuick();
+    });
     socket.on('delivery:request:rejected', () => {
       notify('A delivery partner declined; searching for the next eligible rider.');
     });
@@ -405,13 +468,17 @@ function SellerConsole() {
       );
     });
     return () => {
+      socketConnectedRef.current = false;
+      if (sellerReloadTimerRef.current) clearTimeout(sellerReloadTimerRef.current);
       socket.disconnect();
     };
-  }, [user?.id, activeStoreId]);
+  }, [user?.id]);
 
   useEffect(() => {
     if (tab !== 'live-tracking' || !activeStoreId) return;
-    const id = setInterval(() => loadLiveDeliveries(activeStoreId), 30000);
+    const id = setInterval(() => {
+      if (!socketConnectedRef.current) loadLiveDeliveries(activeStoreId);
+    }, 15000);
     return () => clearInterval(id);
   }, [tab, activeStoreId]);
 
@@ -501,11 +568,12 @@ function SellerConsole() {
   const handleOrderStatus = async (orderId, status, rejectionReason = '') => {
     try {
       const response = await api.patch(`/seller/stores/orders/${orderId}/status?storeId=${activeStoreId}`, { status, rejectionReason });
-      const dispatchStatus = response.data?.data?.dispatch?.status;
+      const dispatch = response.data?.data?.dispatch;
+      const dispatchStatus = dispatch?.status;
       notify(status === 'READY_FOR_PICKUP'
         ? dispatchStatus === 'OFFERED'
-          ? 'Order is READY_FOR_PICKUP. A delivery request was sent to an eligible rider within 10 km.'
-          : 'Order is READY_FOR_PICKUP, but no eligible rider is online within 10 km. It is queued for retry.'
+          ? `Order dispatched! Offer sent via Socket.IO (${dispatch?.socketSendResult || 'SENT'}) within 10 KM.`
+          : dispatch?.failureReason || 'Order is READY_FOR_PICKUP, but no eligible rider is online within 10 km.'
         : `Order updated to ${status}`);
       setRejectModalOrder(null);
       await loadSellerData();
@@ -517,7 +585,7 @@ function SellerConsole() {
   const handleRetryDispatch = async (orderId) => {
     try {
       const res = await api.post(`/seller/stores/orders/${orderId}/retry-dispatch?storeId=${activeStoreId}`);
-      notify(res.data.message || 'Retried automatic 10 KM rider dispatch');
+      notify(res.data?.message || 'Retried automatic 10 KM rider dispatch');
       await loadSellerData();
     } catch (err) {
       notify(err?.response?.data?.message || 'Dispatch retry failed');
@@ -1379,12 +1447,12 @@ function SellerConsole() {
                         )}
                         {ord.status === 'PACKED' && (
                           <button onClick={() => handleOrderStatus(ord._id, 'READY_FOR_PICKUP')} className="px-4 py-1.5 rounded-full text-xs font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>
-                            Ready for Pickup (Trigger 10 KM Dispatch)
+                            Dispatch Order (10 KM Auto)
                           </button>
                         )}
                         {ord.status === 'READY_FOR_PICKUP' && !ord.deliveryPartner && (
                           <button onClick={() => handleRetryDispatch(ord._id)} className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-amber-100 text-amber-900 flex items-center gap-1 cursor-pointer">
-                            <RefreshCw className="w-3.5 h-3.5" /> Retry 10KM Search
+                            <RefreshCw className="w-3.5 h-3.5" /> Dispatch / Retry 10KM Search
                           </button>
                         )}
                       </div>

@@ -3,8 +3,38 @@ const dotenv = require('dotenv');
 
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
+const PRODUCTION_GPS_ACCURACY_LIMIT_METERS = 50;
+
+function getRuntimeNodeEnv() {
+  return process.env.NODE_ENV || 'development';
+}
+
+function getEffectiveDeliveryTestMode() {
+  // Never allow KYC bypass in production
+  if (getRuntimeNodeEnv() === 'production') return false;
+  return String(process.env.DELIVERY_TEST_MODE || '').trim().toLowerCase() === 'true';
+}
+
+function getEffectiveDeliveryGpsThresholdMeters() {
+  const prodThreshold = Math.min(
+    PRODUCTION_GPS_ACCURACY_LIMIT_METERS,
+    Math.max(1, Number(process.env.DELIVERY_GPS_ACCURACY_THRESHOLD_METERS) || PRODUCTION_GPS_ACCURACY_LIMIT_METERS)
+  );
+  // Production must strictly keep the <= 50m GPS accuracy threshold
+  if (getRuntimeNodeEnv() === 'production') return prodThreshold;
+  const devOverride = Number(
+    process.env.DELIVERY_DEV_GPS_ACCURACY_THRESHOLD_METERS || process.env.DELIVERY_GPS_ACCURACY_THRESHOLD_METERS
+  );
+  if (Number.isFinite(devOverride) && devOverride >= 1) {
+    return Math.min(10000, devOverride);
+  }
+  return PRODUCTION_GPS_ACCURACY_LIMIT_METERS;
+}
+
 const env = {
-  nodeEnv: process.env.NODE_ENV || 'development',
+  get nodeEnv() {
+    return getRuntimeNodeEnv();
+  },
   port: Number(process.env.PORT || 5000),
   mongodbUri: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/waynemart_quickcommerce',
   jwtSecret: process.env.JWT_SECRET || 'waynemart_qc_access_secret_dev_2026',
@@ -47,7 +77,12 @@ const env = {
   defaultDeliveryFee: Number(process.env.DEFAULT_DELIVERY_FEE || 29),
   freeDeliveryThreshold: Number(process.env.FREE_DELIVERY_THRESHOLD || 499),
   dispatchAcceptTimeoutSeconds: Number(process.env.DISPATCH_ACCEPT_TIMEOUT_SECONDS || 25),
-  deliveryGpsAccuracyThresholdMeters: Math.max(1, Number(process.env.DELIVERY_GPS_ACCURACY_THRESHOLD_METERS) || 50),
+  get deliveryTestMode() {
+    return getEffectiveDeliveryTestMode();
+  },
+  get deliveryGpsAccuracyThresholdMeters() {
+    return getEffectiveDeliveryGpsThresholdMeters();
+  },
   deliveryGpsGracePeriodMs: Math.max(30000, Number(process.env.DELIVERY_GPS_GRACE_PERIOD_MS) || 120000),
   dispatchRecoveryIntervalMs: Math.min(
     30000,

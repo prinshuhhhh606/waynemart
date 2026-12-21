@@ -7,7 +7,7 @@ const FleetVehicle = require('../models/FleetVehicle');
 const Settlement = require('../models/Settlement');
 const User = require('../models/User');
 const { sendSuccess, sendError, presentOrderForRole } = require('../views/apiResponseView');
-const { respondToAssignment } = require('../services/dispatchService');
+const { respondToAssignment, isPartnerKycEligible, hasVerifiedDeliveryKyc } = require('../services/dispatchService');
 const env = require('../config/env');
 const { privateDeliveryUploadsDir } = require('../middleware/upload');
 const { createLedgerEntry } = require('../services/paymentService');
@@ -198,14 +198,24 @@ async function getDeliveryDashboard(req, res, next) {
     todayStart.setHours(0, 0, 0, 0);
     const weekStart = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
-    const [offeredAssignments, activeOrders, historyOrders, settlements] = await Promise.all([
+    const [offeredAssignments, activeOrders, historyOrders, settlements, todaySummary, weekSummary] = await Promise.all([
       DeliveryAssignment.find({
         currentCandidate: partner._id,
         status: 'OFFERED',
         currentOfferExpiresAt: { $gt: new Date() },
       })
-        .select({ order: 1, store: 1, currentOfferExpiresAt: 1, attempts: { $slice: -1 } })
-        .populate({ path: 'order', select: 'orderNumber priceSnapshot.deliveryFeeEarning deliveryAddress createdAt preferredVehicleType estimatedMinutes' })
+        .select({
+          dispatchCode: 1,
+          order: 1,
+          store: 1,
+          currentOfferExpiresAt: 1,
+          kycTestModeActive: 1,
+          attempts: { $slice: -1 },
+        })
+        .populate({
+          path: 'order',
+          select: 'orderNumber priceSnapshot.deliveryFeeEarning priceSnapshot.deliveryFee deliveryAddress createdAt preferredVehicleType estimatedMinutes',
+        })
         .populate('store', 'name address location')
         .lean(),
       QuickOrder.find({
@@ -245,6 +255,14 @@ async function getDeliveryDashboard(req, res, next) {
     return sendSuccess(res, {
       data: {
         partner,
+        runtime: {
+          deliveryTestMode: env.deliveryTestMode,
+          kycVerified: hasVerifiedDeliveryKyc(partner),
+          kycTestModeBypass: Boolean(env.deliveryTestMode && partner.status === 'ACTIVE' && !hasVerifiedDeliveryKyc(partner)),
+          gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
+          gpsGracePeriodMs: env.deliveryGpsGracePeriodMs,
+          nodeEnv: env.nodeEnv,
+        },
         kpis: {
           isOnline: partner.isOnline,
           availableRequests: offeredAssignments.length,
@@ -299,6 +317,7 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
     }
 
     const accuracyThreshold = env.deliveryGpsAccuracyThresholdMeters;
+    const maxAcceptableGpsRangeMeters = Math.max(5000, accuracyThreshold);
     let gpsAccuracyDispatchEligible = true;
     let hasGpsAccuracyReading = false;
     let reportedAccuracy = null;
@@ -312,7 +331,7 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
         });
       }
       const parsedAccuracy = accuracy === null || accuracy === '' ? NaN : Number(accuracy);
-      if (!Number.isFinite(parsedAccuracy) || parsedAccuracy < 0 || parsedAccuracy > 5000) {
+      if (!Number.isFinite(parsedAccuracy) || parsedAccuracy < 0 || parsedAccuracy > maxAcceptableGpsRangeMeters) {
         return sendError(res, { status: 400, message: 'GPS accuracy reading is invalid', code: 'INVALID_GPS_ACCURACY' });
       }
       reportedAccuracy = parsedAccuracy;
@@ -337,10 +356,13 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
     }
 
     if (isOnline !== undefined) {
-      if (isOnline && (partner.status !== 'ACTIVE' || partner.documents?.verified !== true)) {
+      if (isOnline && (partner.status !== 'ACTIVE' || !isPartnerKycEligible(partner))) {
         return sendError(res, {
           status: 403,
-          message: partner.status !== 'ACTIVE' ? `Cannot go online while status is ${partner.status}` : 'Delivery partner verification is required before going online.',
+          message:
+            partner.status !== 'ACTIVE'
+              ? `Cannot go online while status is ${partner.status}`
+              : 'Delivery partner verification is required before going online.',
           code: partner.status !== 'ACTIVE' ? 'PARTNER_NOT_ACTIVE' : 'PARTNER_NOT_VERIFIED',
         });
       }
@@ -398,8 +420,12 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
       ioInstance.to('admin:ops').emit('fleet:location_update', {
         partnerId: partner._id,
         fullName: partner.fullName,
+        status: partner.status,
         isOnline: partner.isOnline,
-        coordinates: partner.currentLocation.coordinates,
+        kycVerified: hasVerifiedDeliveryKyc(partner),
+        kycTestModeBypass: Boolean(env.deliveryTestMode && partner.status === 'ACTIVE' && !hasVerifiedDeliveryKyc(partner)),
+        lastLocationAccuracy: partner.lastLocationAccuracy,
+        coordinates: partner.currentLocation?.coordinates,
         updatedAt: partner.locationUpdatedAt,
       });
     }
@@ -413,10 +439,53 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
         gpsDispatchEligible: gpsAccuracyDispatchEligible,
         reportedAccuracyMeters: reportedAccuracy,
         accuracyThresholdMeters: accuracyThreshold,
+        deliveryTestMode: env.deliveryTestMode,
+        kycTestModeBypass: Boolean(env.deliveryTestMode && partner.status === 'ACTIVE' && !hasVerifiedDeliveryKyc(partner)),
         currentLocation: partner.currentLocation,
         locationUpdatedAt: partner.locationUpdatedAt,
       },
     });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function ackAssignmentReceipt(req, res, next) {
+  try {
+    const now = new Date();
+    const updated = await DeliveryAssignment.findOneAndUpdate(
+      {
+        _id: req.params.assignmentId,
+        currentCandidate: req.deliveryPartner._id,
+        status: 'OFFERED',
+      },
+      {
+        $set: {
+          requestReceivedResult: 'RECEIVED',
+          requestReceivedAt: now,
+        },
+      },
+      { new: true }
+    );
+    if (!updated) {
+      return sendError(res, { status: 404, message: 'Active offer not found', code: 'OFFER_NOT_FOUND' });
+    }
+    if (updated.attempts?.length) {
+      const lastAttempt = updated.attempts[updated.attempts.length - 1];
+      if (String(lastAttempt.partner) === String(req.deliveryPartner._id) && lastAttempt.status === 'OFFERED') {
+        lastAttempt.receivedAt = lastAttempt.receivedAt || now;
+        await updated.save();
+      }
+    }
+    if (ioInstance) {
+      ioInstance.to('admin:ops').emit('dispatch:monitor_update', {
+        assignmentId: updated._id,
+        orderId: updated.order,
+        requestReceivedResult: 'RECEIVED',
+        requestReceivedAt: now,
+      });
+    }
+    return sendSuccess(res, { message: 'Request receipt recorded', data: { assignmentId: updated._id, receivedAt: now } });
   } catch (err) {
     return next(err);
   }
@@ -821,6 +890,7 @@ module.exports = {
   getDeliveryDashboard,
   getDeliveryHistory,
   toggleOnlineAndHeartbeat,
+  ackAssignmentReceipt,
   respondAssignment,
   markArrivedAtStore,
   verifyPickup,

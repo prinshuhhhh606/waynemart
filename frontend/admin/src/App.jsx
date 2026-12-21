@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { io } from 'socket.io-client';
 import {
@@ -152,7 +152,26 @@ function AdminCommandCenter() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  const refreshLocations = () =>
+    api
+      .get('/admin/locations')
+      .then((r) => setLocationData(r.data?.data?.locations || []))
+      .catch(() => {});
+
+  const refreshDispatchMonitorOnly = () =>
+    Promise.allSettled([api.get('/dispatch/monitor'), api.get(`/admin/orders${orderSearch ? `?search=${encodeURIComponent(orderSearch)}` : ''}`)])
+      .then(([dispRes, ordRes]) => {
+        if (dispRes.status === 'fulfilled') setDispatchData(dispRes.value.data.data);
+        if (ordRes.status === 'fulfilled') setOrders(ordRes.value.data.data || []);
+      })
+      .catch(() => {});
+
+  const loadAbortRef = useRef(null);
+
   const loadAll = async (activeUser = user) => {
+    if (loadAbortRef.current) loadAbortRef.current.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoadingData(true);
     setLoadError('');
     try {
@@ -162,23 +181,25 @@ function AdminCommandCenter() {
       if (productStoreFilter && productStoreFilter !== 'ALL') prodParams.set('storeId', productStoreFilter);
       if (productSearch.trim()) prodParams.set('search', productSearch.trim());
 
+      const sig = { signal: controller.signal };
       const results = await Promise.allSettled([
-        api.get('/admin/overview'),
-        api.get(`/admin/users?role=${userRoleFilter}${userSearch ? `&search=${encodeURIComponent(userSearch)}` : ''}`),
-        api.get('/admin/sellers'),
-        api.get(`/admin/products?${prodParams.toString()}`),
-        api.get('/admin/delivery-partners'),
-        api.get(`/admin/orders${orderSearch ? `?search=${encodeURIComponent(orderSearch)}` : ''}`),
-        api.get('/dispatch/monitor'),
-        api.get('/payments/settlements'),
-        api.get('/payments/ledger'),
-        api.get('/admin/zones'),
-        api.get('/admin/coupons'),
-        api.get('/admin/config'),
-        api.get('/support/tickets'),
-        api.get('/admin/products/history'),
-        api.get('/admin/cities'),
+        api.get('/admin/overview', sig),
+        api.get(`/admin/users?role=${userRoleFilter}${userSearch ? `&search=${encodeURIComponent(userSearch)}` : ''}`, sig),
+        api.get('/admin/sellers', sig),
+        api.get(`/admin/products?${prodParams.toString()}`, sig),
+        api.get('/admin/delivery-partners', sig),
+        api.get(`/admin/orders${orderSearch ? `?search=${encodeURIComponent(orderSearch)}` : ''}`, sig),
+        api.get('/dispatch/monitor', sig),
+        api.get('/payments/settlements', sig),
+        api.get('/payments/ledger', sig),
+        api.get('/admin/zones', sig),
+        api.get('/admin/coupons', sig),
+        api.get('/admin/config', sig),
+        api.get('/support/tickets', sig),
+        api.get('/admin/products/history', sig),
+        api.get('/admin/cities', sig),
       ]);
+      if (controller.signal.aborted) return;
       const fulfilledCount = results.filter((r) => r.status === 'fulfilled').length;
       if (fulfilledCount === 0) {
         setLoadError('Unable to reach WayneMart Command Center APIs. Check server connection and retry.');
@@ -273,7 +294,6 @@ function AdminCommandCenter() {
 
   useEffect(() => {
     if (!user) return;
-    const refreshLocations = () => api.get('/admin/locations').then(r => setLocationData(r.data?.data?.locations || [])).catch(() => {});
     refreshLocations();
     const timer = setInterval(refreshLocations, 15000);
     const token = localStorage.getItem('waynemart_admin_token');
@@ -293,9 +313,34 @@ function AdminCommandCenter() {
     });
     socket.on('dispatch:unassigned', (d) => {
       notify(`Dispatch alert: Order #${d.orderNumber} needs manual assignment`);
-      loadAll();
+      refreshDispatchMonitorOnly();
     });
-    socket.on('fleet:location_update', refreshLocations);
+    socket.on('dispatch:monitor_update', () => {
+      refreshDispatchMonitorOnly();
+    });
+    socket.on('fleet:location_update', (payload) => {
+      if (payload?.partnerId) {
+        setPartners((prev) =>
+          prev.map((p) =>
+            String(p._id) === String(payload.partnerId)
+              ? {
+                  ...p,
+                  isOnline: payload.isOnline ?? p.isOnline,
+                  status: payload.status ?? p.status,
+                  lastLocationAccuracy: payload.lastLocationAccuracy ?? p.lastLocationAccuracy,
+                  kycTestModeBypass: payload.kycTestModeBypass ?? p.kycTestModeBypass,
+                  currentLocation:
+                    Array.isArray(payload.coordinates) && payload.coordinates.length === 2
+                      ? { type: 'Point', coordinates: payload.coordinates }
+                      : p.currentLocation,
+                  locationUpdatedAt: payload.updatedAt || p.locationUpdatedAt,
+                }
+              : p
+          )
+        );
+      }
+      refreshLocations();
+    });
     return () => {
       clearInterval(timer);
       socket.disconnect();
@@ -1142,21 +1187,35 @@ function AdminCommandCenter() {
 
           {tab === 'delivery' && (
             <div className="space-y-3">
-              <h2 className="font-editorial text-3xl font-bold">Delivery Fleet & Live Locations ({partners.length})</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-editorial text-3xl font-bold">Delivery Fleet &amp; Live Locations ({partners.length})</h2>
+                {partners.some((p) => p.deliveryTestMode) && (
+                  <span className="px-3 py-1 rounded-full text-xs font-extrabold bg-amber-100 text-amber-900">
+                    DELIVERY_TEST_MODE: Dev KYC Bypass Enabled
+                  </span>
+                )}
+              </div>
               {partners.map((p) => (
                 <div key={p._id} className="themed-card rounded-[26px] p-5 flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-extrabold text-base">{p.fullName}</span>
                       <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white" style={{ backgroundColor: p.isOnline ? 'var(--botanical)' : '#6b7280' }}>
                         {p.status} • {p.isOnline ? 'ONLINE' : 'OFFLINE'}
                       </span>
+                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${p.documents?.verified ? 'bg-emerald-100 text-emerald-900' : p.kycTestModeBypass ? 'bg-amber-100 text-amber-900' : 'bg-red-100 text-red-800'}`}>
+                        {p.documents?.verified ? 'KYC VERIFIED' : p.kycTestModeBypass ? 'TEST MODE KYC BYPASS' : `KYC ${p.documents?.verificationStatus || 'PENDING'}`}
+                      </span>
                     </div>
                     <p className="text-xs opacity-75 mt-0.5">
-                      {p.vehicleType} ({p.vehicleNumber}) • DL: {p.documents?.drivingLicenceNumber} • Completed: {p.metrics?.completedDeliveries} • Reliability: {p.metrics?.reliabilityScore}%
+                      {p.vehicleType} ({p.vehicleNumber}) • DL: {p.documents?.drivingLicenceNumber} • Completed: {p.metrics?.completedDeliveries} • Active: {p.activeOrderCount ?? 0}
                     </p>
                     <p className="text-[11px] opacity-70 flex items-center gap-1 mt-0.5">
-                      <MapPin className="w-3 h-3" /> GPS: {p.currentLocation?.coordinates?.[1]?.toFixed(4)}, {p.currentLocation?.coordinates?.[0]?.toFixed(4)}
+                      <MapPin className="w-3 h-3" /> GPS:{' '}
+                      {p.currentLocation?.coordinates?.length === 2
+                        ? `${p.currentLocation.coordinates[1].toFixed(4)}, ${p.currentLocation.coordinates[0].toFixed(4)}`
+                        : 'Unavailable'}{' '}
+                      · Accuracy: {p.lastLocationAccuracy ?? 'N/A'}m
                     </p>
                     <fieldset className="mt-3">
                       <legend className="text-[11px] font-bold">Dispatch service zones (required to activate)</legend>
@@ -1247,42 +1306,132 @@ function AdminCommandCenter() {
           {tab === 'dispatch' && dispatchData && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-editorial text-3xl font-bold">Automatic Dispatch (10 KM Radius)</h2>
-                <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-900">
-                  Online Riders: {partners.filter((p) => p.isOnline && p.status === 'ACTIVE').length} / {partners.length}
-                </span>
+                <div>
+                  <h2 className="font-editorial text-3xl font-bold">Dispatch Monitoring &amp; 10 KM Pipeline</h2>
+                  <p className="text-xs opacity-75">
+                    Mode: <strong>{dispatchData.runtime?.nodeEnv || 'dev'}</strong> · KYC Test Bypass:{' '}
+                    <strong>{dispatchData.runtime?.deliveryTestMode ? 'ACTIVE' : 'DISABLED'}</strong> · GPS Accuracy Limit:{' '}
+                    <strong>{dispatchData.runtime?.gpsAccuracyThresholdMeters ?? 50}m</strong> · 2dsphere Index:{' '}
+                    <strong>{dispatchData.runtime?.geoIndex?.status || 'VERIFIED'}</strong>
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={refreshDispatchMonitorOnly}
+                    className="px-3 py-1 rounded-full text-xs font-bold border cursor-pointer"
+                  >
+                    Refresh Monitor
+                  </button>
+                  <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-900">
+                    Online Riders: {partners.filter((p) => p.isOnline && p.status === 'ACTIVE').length} / {partners.length}
+                  </span>
+                </div>
               </div>
+
               <div className="themed-card rounded-[26px] p-5 space-y-3">
                 <h3 className="font-bold text-sm">Orders Ready / Unassigned ({dispatchData.unassignedOrders?.length || 0})</h3>
                 {(dispatchData.unassignedOrders || []).map((o) => (
                   <div key={o._id} className="p-3 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-xs" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                    <span><strong>#{o.orderNumber}</strong> • {o.store?.name} • {o.dispatchStatus}</span>
+                    <span><strong>#{o.orderNumber}</strong> ({String(o._id).slice(-6)}) • {o.store?.name} • {o.dispatchStatus}</span>
                     <div className="flex flex-wrap items-center gap-2">
                       <select value={manualAssignPartner[o._id] || ''} onChange={(e) => setManualAssignPartner({ ...manualAssignPartner, [o._id]: e.target.value })} className="max-w-full px-3 py-1.5 rounded-full border bg-white text-xs">
                         <option value="">Select Rider...</option>
                         {(dispatchData.activePartners || []).map((p) => (
-                          <option key={p._id} value={p._id}>{p.fullName} ({p.isOnline ? 'Online' : 'Offline'})</option>
+                          <option key={p._id} value={p._id}>{p.fullName} ({p.isOnline ? 'Online' : 'Offline'}, acc: {p.lastLocationAccuracy ?? 'N/A'}m)</option>
                         ))}
                       </select>
                       <button onClick={() => handleManualAssign(o._id)} className="px-3 py-1.5 rounded-full text-white font-bold cursor-pointer" style={{ backgroundColor: 'var(--bg-noir)' }}>
                         Assign
                       </button>
                       <button onClick={() => handleTriggerAutoDispatch(o._id)} className="px-3 py-1.5 rounded-full border font-bold cursor-pointer">
-                        Retry Auto
+                        Trigger Auto Dispatch
                       </button>
                     </div>
                   </div>
                 ))}
               </div>
 
-              <div className="themed-card rounded-[26px] p-5 space-y-2.5">
-                <h3 className="font-bold text-sm">Recent Dispatch Assignment Logs</h3>
-                {(dispatchData.assignments || []).map((a) => (
-                  <div key={a._id} className="p-3 rounded-2xl text-xs flex justify-between" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                    <span>Order #{a.order?.orderNumber} • Status: <strong>{a.status}</strong> • Attempts: {a.attempts?.length || 0}</span>
-                    <span>Rider: {a.assignedPartner?.fullName || a.currentCandidate?.fullName || 'Unassigned'}</span>
-                  </div>
-                ))}
+              <div className="themed-card rounded-[26px] p-5 space-y-3">
+                <h3 className="font-bold text-sm">Dispatch Telemetry &amp; Audit Logs ({dispatchData.assignments?.length || 0})</h3>
+                {(dispatchData.assignments || []).map((a) => {
+                  const fmtCoords = (pt) =>
+                    Array.isArray(pt?.coordinates) && pt.coordinates.length === 2
+                      ? `${Number(pt.coordinates[1]).toFixed(5)}, ${Number(pt.coordinates[0]).toFixed(5)}`
+                      : 'Unavailable';
+                  const storeCoordsObj = a.storeLocation?.coordinates?.length === 2 ? a.storeLocation : a.store?.location;
+                  const custCoordsObj =
+                    a.customerLocation?.coordinates?.length === 2
+                      ? a.customerLocation
+                      : a.order?.deliveryAddress?.location;
+                  const latestAttempt = a.attempts?.[a.attempts.length - 1];
+                  const activePartnerObj = a.assignedPartner || a.currentCandidate;
+                  const matchedCheck = (a.candidateChecks || []).find(
+                    (c) => activePartnerObj && String(c.partner) === String(activePartnerObj._id)
+                  ) || (a.candidateChecks || [])[0];
+                  const partnerCoordsObj = activePartnerObj?.currentLocation?.coordinates?.length === 2
+                    ? activePartnerObj.currentLocation
+                    : matchedCheck?.partnerLocation;
+                  const partnerDistKm = latestAttempt?.distanceKm ?? matchedCheck?.distanceToStoreKm ?? null;
+                  const custDistKm = a.storeToCustomerKm ?? latestAttempt?.deliveryDistanceKm ?? matchedCheck?.storeToCustomerKm ?? null;
+                  const gpsAccuracy = activePartnerObj?.lastLocationAccuracy ?? matchedCheck?.accuracyMeters ?? null;
+                  const partnerOnline = activePartnerObj?.isOnline ?? matchedCheck?.isOnline ?? false;
+                  const kycBypass =
+                    matchedCheck?.kycTestModeBypass ??
+                    Boolean(a.kycTestModeActive && activePartnerObj && activePartnerObj.documents?.verified !== true);
+                  const eligible10Km = matchedCheck?.within10Km ?? (partnerDistKm !== null ? partnerDistKm <= (a.searchRadiusKm || 10) : false);
+
+                  return (
+                    <div key={a._id} className="p-4 rounded-2xl text-xs space-y-2 border" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-extrabold">Dispatch ID: {a.dispatchCode || String(a._id)}</span>
+                          <span className="opacity-70">Order: <strong>#{a.order?.orderNumber || '—'}</strong> ({String(a.order?._id || a.order || '—')})</span>
+                        </div>
+                        <span className="px-2.5 py-0.5 rounded-full font-extrabold bg-black text-white">{a.status}</span>
+                      </div>
+
+                      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                        <div><strong>Store Location:</strong> {fmtCoords(storeCoordsObj)}</div>
+                        <div><strong>Customer Location:</strong> {fmtCoords(custCoordsObj)}</div>
+                        <div><strong>Partner Location:</strong> {fmtCoords(partnerCoordsObj)}</div>
+                        <div><strong>Partner → Store Distance:</strong> {partnerDistKm !== null ? `${Number(partnerDistKm).toFixed(2)} km` : 'N/A'}</div>
+                        <div><strong>Store → Customer Distance:</strong> {custDistKm !== null ? `${Number(custDistKm).toFixed(2)} km` : 'N/A'}</div>
+                        <div><strong>GPS Accuracy:</strong> {gpsAccuracy !== null ? `${Math.round(gpsAccuracy)}m` : 'N/A'} (limit {a.gpsAccuracyThresholdMeters || 50}m)</div>
+                        <div><strong>Partner Online Status:</strong> {activePartnerObj ? `${activePartnerObj.fullName} (${partnerOnline ? 'ONLINE' : 'OFFLINE'})` : 'None matched'}</div>
+                        <div><strong>KYC Test-Mode Bypass:</strong> {a.kycTestModeActive ? (kycBypass ? 'ACTIVE (BYPASSED)' : 'DEV MODE (KYC VERIFIED)') : 'DISABLED (PROD STRICT)'}</div>
+                        <div><strong>10 KM Eligibility:</strong> {eligible10Km ? `ELIGIBLE (≤ ${a.searchRadiusKm || 10} KM)` : 'INELIGIBLE / NONE FOUND'}</div>
+                        <div><strong>Assignment Creation:</strong> {a.assignmentCreationResult || a.status}</div>
+                        <div><strong>Socket.IO Send Result:</strong> {a.socketSendResult || 'NOT_SENT'} ({a.socketRecipientCount || 0} sockets)</div>
+                        <div><strong>Request Received Result:</strong> {a.requestReceivedResult || 'PENDING'}{a.requestReceivedAt ? ` @ ${new Date(a.requestReceivedAt).toLocaleTimeString()}` : ''}</div>
+                      </div>
+
+                      {a.failureReason && (
+                        <div className="p-2 rounded-xl bg-red-100 text-red-900 font-semibold">
+                          <strong>Failure Reason:</strong> {a.failureReason}
+                        </div>
+                      )}
+
+                      {(a.candidateChecks || []).length > 0 && (
+                        <details className="pt-1">
+                          <summary className="cursor-pointer font-bold opacity-80">Candidate Evaluation Breakdown ({a.candidateChecks.length} partners checked)</summary>
+                          <div className="mt-2 space-y-1">
+                            {a.candidateChecks.map((c, idx) => (
+                              <div key={`${c.partner || idx}`} className="p-2 rounded-xl bg-white/60 flex flex-wrap justify-between gap-2 text-[11px]">
+                                <span>
+                                  <strong>{c.partnerName}</strong> ({c.partnerEmail}) · {c.isOnline ? 'ONLINE' : 'OFFLINE'} · Acc: {c.accuracyMeters ?? 'N/A'}m · Dist: {c.distanceToStoreKm != null ? `${Number(c.distanceToStoreKm).toFixed(2)}km` : 'N/A'} · KYC: {c.kycVerified ? 'VERIFIED' : c.kycTestModeBypass ? 'TEST_BYPASS' : 'MISSING'}
+                                </span>
+                                <span className={c.eligible ? 'text-emerald-700 font-bold' : 'text-red-700 font-semibold'}>
+                                  {c.eligible ? 'ELIGIBLE' : (c.rejectionReasons || []).join(', ')}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

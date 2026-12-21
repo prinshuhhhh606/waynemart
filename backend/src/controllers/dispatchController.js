@@ -1,17 +1,18 @@
 const DeliveryAssignment = require('../models/DeliveryAssignment');
 const DeliveryPartner = require('../models/DeliveryPartner');
 const QuickOrder = require('../models/QuickOrder');
+const env = require('../config/env');
 const { sendSuccess } = require('../views/apiResponseView');
-const { initiateAutoDispatch, manualAssignPartner } = require('../services/dispatchService');
+const { initiateAutoDispatch, manualAssignPartner, getDispatchRuntimeStatus } = require('../services/dispatchService');
 
 async function getDispatchMonitor(_req, res, next) {
   try {
     const [assignments, unassignedOrders, activePartners] = await Promise.all([
       DeliveryAssignment.find({})
-        .populate('order', 'orderNumber status dispatchStatus priceSnapshot deliveryAddress createdAt')
-        .populate('store', 'name address')
-        .populate('assignedPartner', 'fullName phone vehicleNumber currentLocation')
-        .populate('currentCandidate', 'fullName vehicleNumber')
+        .populate('order', 'orderNumber status dispatchStatus priceSnapshot deliveryAddress createdAt estimatedMinutes')
+        .populate('store', 'name address location cityZone')
+        .populate('assignedPartner', 'fullName phone vehicleNumber currentLocation lastLocationAccuracy isOnline status documents.verified')
+        .populate('currentCandidate', 'fullName vehicleNumber currentLocation lastLocationAccuracy isOnline status documents.verified')
         .sort({ updatedAt: -1 })
         .limit(60)
         .lean(),
@@ -19,17 +20,23 @@ async function getDispatchMonitor(_req, res, next) {
         status: { $in: ['READY_FOR_PICKUP', 'PACKED'] },
         deliveryPartner: null,
       })
-        .populate('store', 'name address')
+        .populate('store', 'name address location cityZone')
         .sort({ createdAt: 1 })
         .lean(),
       DeliveryPartner.find({ status: 'ACTIVE' })
-        .select('fullName phone vehicleType vehicleNumber isOnline activeOrderCount maxBatchCapacity currentLocation locationUpdatedAt metrics')
+        .select('fullName phone vehicleType vehicleNumber isOnline gpsPermissionGranted documents.verified status activeOrderCount maxBatchCapacity currentLocation locationUpdatedAt lastLocationAccuracy operatingZones metrics')
         .sort({ isOnline: -1 })
         .lean(),
     ]);
 
     return sendSuccess(res, {
       data: {
+        runtime: {
+          ...getDispatchRuntimeStatus(),
+          deliveryTestMode: env.deliveryTestMode,
+          gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
+          nodeEnv: env.nodeEnv,
+        },
         assignments,
         unassignedOrders,
         activePartners,

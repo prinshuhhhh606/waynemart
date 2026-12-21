@@ -21,6 +21,78 @@ let dispatchRecoveryTimer = null;
 let dispatchGeoIndexStatus = { status: 'NOT_CHECKED', name: null };
 const DEFAULT_DISPATCH_RADIUS_KM = 10;
 
+function hasVerifiedDeliveryKyc(partner) {
+  return partner?.documents?.verified === true;
+}
+
+function isPartnerKycEligible(partner) {
+  if (hasVerifiedDeliveryKyc(partner)) return true;
+  return Boolean(env.deliveryTestMode && partner?.status === 'ACTIVE');
+}
+
+function buildOfferPayload({
+  assignment,
+  order,
+  store,
+  distanceKm,
+  dropDistKm,
+  estimatedPickupMin,
+  roadDistanceKm,
+  expiresAt,
+  timeoutSeconds,
+  kycTestModeBypass = false,
+}) {
+  const deliveryAddress = order?.deliveryAddress
+    ? {
+        houseNumber: order.deliveryAddress.houseNumber,
+        street: order.deliveryAddress.street,
+        area: order.deliveryAddress.area,
+        line1: order.deliveryAddress.line1,
+        line2: order.deliveryAddress.line2,
+        landmark: order.deliveryAddress.landmark,
+        city: order.deliveryAddress.city,
+        state: order.deliveryAddress.state,
+        pincode: order.deliveryAddress.pincode,
+        location: order.deliveryAddress.location,
+      }
+    : null;
+  const earningEstimate = Number.isFinite(order?.priceSnapshot?.deliveryFeeEarning)
+    ? order.priceSnapshot.deliveryFeeEarning
+    : Number.isFinite(order?.priceSnapshot?.deliveryFee)
+    ? order.priceSnapshot.deliveryFee
+    : null;
+  const estimatedDeliveryMin = Number.isFinite(order?.estimatedMinutes)
+    ? order.estimatedMinutes
+    : Number.isFinite(estimatedPickupMin)
+    ? estimatedPickupMin + Math.max(4, Math.round((Number(dropDistKm) || 1) * 3))
+    : null;
+
+  return {
+    assignmentId: assignment?._id,
+    dispatchId: assignment?.dispatchCode || String(assignment?._id || ''),
+    orderId: order?._id,
+    orderNumber: order?.orderNumber,
+    storeName: store?.name,
+    pickupAddress: store?.address,
+    pickupCoordinates: store?.location?.coordinates || null,
+    pickupArea: `${store?.address?.city || 'City'} (${store?.address?.pincode || ''})`,
+    dropArea: `${order?.deliveryAddress?.city || 'City'} (${order?.deliveryAddress?.pincode || ''})`,
+    deliveryAddress,
+    distanceKm,
+    pickupDistanceKm: distanceKm,
+    deliveryDistanceKm: dropDistKm,
+    vehicleRequirement: order?.preferredVehicleType || 'ANY',
+    estimatedPickupMin,
+    estimatedMinutes: estimatedDeliveryMin,
+    roadDistanceKm,
+    earningEstimate,
+    deliveryFee: earningEstimate,
+    kycTestModeBypass: Boolean(kycTestModeBypass),
+    expiresAt,
+    timeoutSeconds,
+  };
+}
+
 function setDispatchSocketIo(io) {
   ioInstance = io;
 }
@@ -35,12 +107,14 @@ function scoreCandidate({ distanceKm, partner }) {
   return Number((distanceScore * 0.5 + workloadScore * 0.25 + reliabilityScore * 0.25).toFixed(2));
 }
 
-async function getDispatchSettings(city = '', state = '', storeRadiusKm = null) {
+async function getDispatchSettings(city = '', state = '') {
   const cfg = await PlatformConfig.findOne({ key: 'GLOBAL' }).lean();
-  const cityLaunch = city ? await findCityLaunch(city, state) : null;
-  const cityRadius = Number(cityLaunch?.maxDeliveryRadiusKm || cfg?.dispatchRadiusKm || DEFAULT_DISPATCH_RADIUS_KM);
+  if (city) await findCityLaunch(city, state);
+  const cfgRadius = Number(cfg?.dispatchRadiusKm || DEFAULT_DISPATCH_RADIUS_KM);
+  // Existing 10 KM pickup eligibility ceiling is preserved regardless of larger city radii.
+  const maxRadiusKm = Math.min(DEFAULT_DISPATCH_RADIUS_KM, Math.max(1, cfgRadius));
   return {
-    maxRadiusKm: storeRadiusKm ? Math.min(cityRadius, Number(storeRadiusKm)) : cityRadius,
+    maxRadiusKm,
     timeoutSeconds: Number(cfg?.dispatchTimeoutSeconds || env.dispatchAcceptTimeoutSeconds || 25),
   };
 }
@@ -64,23 +138,26 @@ async function findEligibleCandidates({
   if (!storeZoneId || !hasValidGeoPoint({ type: 'Point', coordinates: storeCoords })) return [];
   const strictRadiusKm = Number(radiusKm || DEFAULT_DISPATCH_RADIUS_KM);
   const freshnessCutoff = new Date(Date.now() - env.deliveryGpsGracePeriodMs);
+  const accuracyLimitMeters = env.deliveryGpsAccuracyThresholdMeters;
 
   const vehicleFilter =
     preferredVehicleType && preferredVehicleType !== 'ANY'
       ? { $or: [{ vehicleType: preferredVehicleType }, { supportedVehicles: preferredVehicleType }] }
       : {};
 
+  const kycFilter = env.deliveryTestMode ? {} : { 'documents.verified': true };
+
   const baseFilter = {
     status: 'ACTIVE',
     isOnline: true,
-    'documents.verified': true,
+    ...kycFilter,
     gpsPermissionGranted: true,
     _id: { $nin: excludedPartnerIds },
     activeOrderCount: 0,
     activeOrderIds: { $size: 0 },
     ...(storeZoneId ? { operatingZones: storeZoneId } : {}),
     locationUpdatedAt: { $gte: freshnessCutoff },
-    lastLocationAccuracy: { $lte: env.deliveryGpsAccuracyThresholdMeters },
+    lastLocationAccuracy: { $lte: accuracyLimitMeters },
     ...vehicleFilter,
   };
 
@@ -94,13 +171,19 @@ async function findEligibleCandidates({
     },
   })
     .select(
-      'user fullName vehicleType vehicleNumber maxBatchCapacity activeOrderCount metrics currentLocation locationUpdatedAt lastLocationAccuracy'
+      'user fullName email status isOnline documents.verified vehicleType vehicleNumber maxBatchCapacity activeOrderCount metrics currentLocation locationUpdatedAt lastLocationAccuracy operatingZones gpsPermissionGranted'
     )
     .limit(12)
     .lean();
 
   return partners
-    .filter((partner) => hasValidGeoPoint(partner.currentLocation) && Number(partner.lastLocationAccuracy) <= env.deliveryGpsAccuracyThresholdMeters)
+    .filter(
+      (partner) =>
+        isPartnerKycEligible(partner) &&
+        hasValidGeoPoint(partner.currentLocation) &&
+        Number.isFinite(Number(partner.lastLocationAccuracy)) &&
+        Number(partner.lastLocationAccuracy) <= accuracyLimitMeters
+    )
     .map((partner) => {
       const distanceKm = haversineDistanceKm(storeCoords, partner.currentLocation?.coordinates);
       const score = scoreCandidate({ distanceKm, partner });
@@ -108,6 +191,87 @@ async function findEligibleCandidates({
     })
     .filter((item) => item.distanceKm <= strictRadiusKm)
     .sort((a, b) => a.distanceKm - b.distanceKm || b.score - a.score);
+}
+
+async function evaluateAllPartnersForDiagnostic({
+  storeCoords,
+  storeZoneId,
+  activeStoreZone,
+  radiusKm = DEFAULT_DISPATCH_RADIUS_KM,
+  excludedPartnerIds = [],
+  preferredVehicleType = 'ANY',
+  dropDistKm = null,
+}) {
+  const accuracyLimit = env.deliveryGpsAccuracyThresholdMeters;
+  const freshnessCutoff = Date.now() - env.deliveryGpsGracePeriodMs;
+  const excludedSet = new Set((excludedPartnerIds || []).map(String));
+  const partners = await DeliveryPartner.find({})
+    .select(
+      'fullName email status isOnline gpsPermissionGranted documents.verified operatingZones vehicleType supportedVehicles currentLocation locationUpdatedAt lastLocationAccuracy activeOrderCount activeOrderIds'
+    )
+    .sort({ isOnline: -1, locationUpdatedAt: -1 })
+    .limit(20)
+    .lean();
+
+  return partners.map((p) => {
+    const reasons = [];
+    const hasCoords = hasValidGeoPoint(p.currentLocation);
+    const distanceToStoreKm =
+      hasCoords && hasValidGeoPoint({ type: 'Point', coordinates: storeCoords })
+        ? haversineDistanceKm(storeCoords, p.currentLocation.coordinates)
+        : null;
+    const acc = p.lastLocationAccuracy !== null && p.lastLocationAccuracy !== undefined ? Number(p.lastLocationAccuracy) : null;
+    const kycVerified = hasVerifiedDeliveryKyc(p);
+    const kycTestModeBypass = Boolean(env.deliveryTestMode && p.status === 'ACTIVE' && !kycVerified);
+    const kycOk = kycVerified || kycTestModeBypass;
+    const within10Km = distanceToStoreKm !== null && distanceToStoreKm <= radiusKm;
+    const gpsFresh = Boolean(p.locationUpdatedAt && new Date(p.locationUpdatedAt).getTime() >= freshnessCutoff);
+
+    if (p.status !== 'ACTIVE') reasons.push(`PARTNER_NOT_ACTIVE(${p.status})`);
+    if (!kycOk) reasons.push('KYC_NOT_VERIFIED');
+    if (!p.isOnline) reasons.push('PARTNER_OFFLINE');
+    if (!p.gpsPermissionGranted) reasons.push('GPS_PERMISSION_DENIED');
+    if (!hasCoords) reasons.push('GPS_COORDINATES_INVALID');
+    if (!gpsFresh) reasons.push('GPS_STALE');
+    if (acc === null || !Number.isFinite(acc) || acc > accuracyLimit) {
+      reasons.push(`GPS_ACCURACY_TOO_LOW(${acc ?? 'none'}m>${accuracyLimit}m)`);
+    }
+    if (Number(p.activeOrderCount || 0) > 0 || (p.activeOrderIds?.length || 0) > 0) reasons.push('PARTNER_BUSY');
+    if (!storeZoneId || !(p.operatingZones || []).some((z) => String(z) === String(storeZoneId))) {
+      reasons.push('WRONG_OPERATING_ZONE');
+    } else if (hasCoords && activeStoreZone && !zoneContainsCoordinates(activeStoreZone, p.currentLocation.coordinates)) {
+      reasons.push('OUTSIDE_SERVICE_ZONE_BOUNDARY');
+    }
+    if (distanceToStoreKm !== null && !within10Km) {
+      reasons.push(`OUTSIDE_${radiusKm}KM(${distanceToStoreKm.toFixed(2)}km)`);
+    }
+    if (
+      preferredVehicleType &&
+      preferredVehicleType !== 'ANY' &&
+      p.vehicleType !== preferredVehicleType &&
+      !(p.supportedVehicles || []).includes(preferredVehicleType)
+    ) {
+      reasons.push(`VEHICLE_MISMATCH(${p.vehicleType}!=${preferredVehicleType})`);
+    }
+    if (excludedSet.has(String(p._id))) reasons.push('ALREADY_ATTEMPTED_THIS_ROUND');
+
+    return {
+      partner: p._id,
+      partnerName: p.fullName,
+      partnerEmail: p.email,
+      ...(hasCoords ? { partnerLocation: { type: 'Point', coordinates: p.currentLocation.coordinates } } : {}),
+      distanceToStoreKm,
+      storeToCustomerKm: dropDistKm,
+      accuracyMeters: acc,
+      isOnline: Boolean(p.isOnline),
+      partnerStatus: p.status,
+      kycVerified,
+      kycTestModeBypass,
+      within10Km,
+      eligible: reasons.length === 0,
+      rejectionReasons: reasons,
+    };
+  });
 }
 
 async function offerToNextCandidate(assignmentId) {
@@ -140,6 +304,8 @@ async function offerToNextCandidate(assignmentId) {
 
     const store = order.store || (await Store.findById(assignment.store));
     const rawStoreCoords = store?.location?.coordinates;
+    const rawCustomerCoords =
+      hasValidGeoPoint(order.deliveryAddress?.location) ? order.deliveryAddress.location.coordinates : null;
     const storeZoneId = store?.cityZone?._id || store?.cityZone;
     const activeStoreZone = storeZoneId
       ? await CityZone.findOne({ _id: storeZoneId, isActive: true }).lean()
@@ -148,14 +314,32 @@ async function offerToNextCandidate(assignmentId) {
     let cityCoverage = null;
     try { cityCoverage = await getStoreDeliveryCoverage(store); } catch { cityCoverage = null; }
     const hasStoreCoords = !storeConfigError && cityCoverage && zoneContainsCoordinates(activeStoreZone, rawStoreCoords);
+    const dropDistKm =
+      rawStoreCoords && rawCustomerCoords && hasValidGeoPoint({ type: 'Point', coordinates: rawStoreCoords })
+        ? haversineDistanceKm(rawStoreCoords, rawCustomerCoords)
+        : null;
     const dispatchRound = assignment.dispatchRound || 1;
     const excludedIds = assignment.attempts
       .filter((attempt) => (attempt.round || dispatchRound) === dispatchRound)
       .map((attempt) => attempt.partner);
-    const { maxRadiusKm, timeoutSeconds } = await getDispatchSettings(store?.address?.city, store?.address?.state, store?.serviceRadiusKm);
+    const { maxRadiusKm, timeoutSeconds } = await getDispatchSettings(store?.address?.city, store?.address?.state);
 
     const radius = maxRadiusKm;
+    if (!assignment.dispatchCode) {
+      assignment.dispatchCode = `DSP-${String(order.orderNumber || assignment._id).slice(-6)}-${String(assignment._id).slice(-4).toUpperCase()}`;
+    }
     assignment.searchRadiusKm = maxRadiusKm;
+    assignment.kycTestModeActive = Boolean(env.deliveryTestMode);
+    assignment.gpsAccuracyThresholdMeters = env.deliveryGpsAccuracyThresholdMeters;
+    assignment.lastEvaluatedAt = new Date();
+    if (hasValidGeoPoint(store?.location)) {
+      assignment.storeLocation = { type: 'Point', coordinates: rawStoreCoords };
+    }
+    if (rawCustomerCoords) {
+      assignment.customerLocation = { type: 'Point', coordinates: rawCustomerCoords };
+    }
+    assignment.storeToCustomerKm = dropDistKm;
+
     let ranked = hasStoreCoords
       ? await findEligibleCandidates({
           storeCoords: rawStoreCoords,
@@ -167,10 +351,37 @@ async function offerToNextCandidate(assignmentId) {
       : [];
     ranked = ranked.filter(({ partner }) => zoneContainsCoordinates(activeStoreZone, partner.currentLocation?.coordinates));
 
+    const candidateChecks = await evaluateAllPartnersForDiagnostic({
+      storeCoords: rawStoreCoords,
+      storeZoneId,
+      activeStoreZone,
+      radiusKm: radius,
+      excludedPartnerIds: excludedIds,
+      preferredVehicleType: order.preferredVehicleType || 'ANY',
+      dropDistKm,
+    });
+    assignment.candidateChecks = candidateChecks;
+
     if (!ranked.length || assignment.retryCount >= assignment.maxRetries) {
+      const failureSummary = !hasStoreCoords
+        ? storeConfigError?.message || 'Store GPS is outside its assigned active service zone, or Quick Commerce is paused in this city.'
+        : assignment.retryCount >= assignment.maxRetries
+        ? `Max dispatch retries (${assignment.maxRetries}) reached without partner acceptance.`
+        : candidateChecks.length === 0
+        ? 'No delivery partner profiles registered in the system.'
+        : `No eligible ONLINE partner within ${maxRadiusKm} KM (${candidateChecks
+            .slice(0, 4)
+            .map((c) => `${c.partnerName}: ${c.rejectionReasons.join(', ')}`)
+            .join('; ')}).`;
+
       assignment.status = 'UNASSIGNED_QUEUE';
       assignment.currentCandidate = null;
       assignment.currentOfferExpiresAt = null;
+      assignment.assignmentCreationResult = 'NO_ELIGIBLE_PARTNER';
+      assignment.socketSendResult = 'NOT_SENT';
+      assignment.socketRecipientCount = 0;
+      assignment.requestReceivedResult = 'NOT_SENT';
+      assignment.failureReason = failureSummary;
       assignment.assignmentLock = false;
       assignment.assignmentLockAt = null;
       await assignment.save();
@@ -179,9 +390,7 @@ async function offerToNextCandidate(assignmentId) {
       if (order.trackingMeta) order.trackingMeta.trackingPhase = 'RIDER_SEARCH_PENDING';
       order.timeline.push({
         status: 'DISPATCH_UNASSIGNED',
-        note: hasStoreCoords
-          ? `No eligible delivery partner found within strict ${maxRadiusKm} KM radius; queued for retry / Admin dispatch`
-          : storeConfigError?.message || 'Store GPS is outside its assigned active service zone, or Quick Commerce is paused in this city.',
+        note: failureSummary,
         actorRole: 'SYSTEM',
       });
       await order.save();
@@ -190,8 +399,8 @@ async function offerToNextCandidate(assignmentId) {
         sendNotification({
           recipientId: store.owner,
           eventType: 'RIDER_SEARCH_PENDING',
-          title: `Searching nearby riders (#${order.orderNumber})`,
-          body: `No rider available within ${maxRadiusKm} km right now. You can retry dispatch anytime.`,
+          title: `No rider available right now (#${order.orderNumber})`,
+          body: failureSummary,
           metadata: { orderId: order._id },
         }).catch(() => {});
       }
@@ -203,7 +412,7 @@ async function offerToNextCandidate(assignmentId) {
           recipientId: adm._id,
           eventType: 'DISPATCH_UNASSIGNED_ALERT',
           title: `Unassigned Order #${order.orderNumber}`,
-          body: `Store ${store?.name} order needs manual delivery assignment (${maxRadiusKm} KM strict limit).`,
+          body: failureSummary,
           metadata: { orderId: order._id, assignmentId: assignment._id },
         }).catch(() => {});
       }
@@ -214,10 +423,18 @@ async function offerToNextCandidate(assignmentId) {
           orderId: order._id,
           orderNumber: order.orderNumber,
           storeName: store?.name,
+          failureReason: failureSummary,
+        });
+        ioInstance.to('admin:ops').emit('dispatch:monitor_update', {
+          assignmentId: assignment._id,
+          orderId: order._id,
+          status: 'UNASSIGNED_QUEUE',
+          failureReason: failureSummary,
         });
         ioInstance.to(`store:${store?._id || assignment.store}`).emit('order:updated', {
           orderId: order._id,
           dispatchStatus: 'UNASSIGNED_QUEUE',
+          failureReason: failureSummary,
           message: 'No Delivery Partner Available',
         });
       }
@@ -226,14 +443,39 @@ async function offerToNextCandidate(assignmentId) {
 
     const best = ranked[0];
     const pickupRoute = await computeRouteStats(best.partner.currentLocation.coordinates, rawStoreCoords).catch(() => null);
-    best.estimatedPickupMin = pickupRoute?.etaMinutes ?? null;
+    best.estimatedPickupMin = pickupRoute?.etaMinutes ?? Math.max(2, Math.round(best.distanceKm * 2.5));
     best.roadDistanceKm = pickupRoute?.distanceKm ?? null;
     const expiresAt = new Date(Date.now() + timeoutSeconds * 1000);
-    const dropDistKm =
-      Array.isArray(order.deliveryAddress?.location?.coordinates) &&
-      isValidCoordinates(order.deliveryAddress.location.coordinates)
-        ? haversineDistanceKm(rawStoreCoords, order.deliveryAddress.location.coordinates)
-        : null;
+    const kycBypassedForCandidate = Boolean(env.deliveryTestMode && !hasVerifiedDeliveryKyc(best.partner));
+
+    const offerPayload = buildOfferPayload({
+      assignment,
+      order,
+      store,
+      distanceKm: best.distanceKm,
+      dropDistKm,
+      estimatedPickupMin: best.estimatedPickupMin,
+      roadDistanceKm: best.roadDistanceKm,
+      expiresAt,
+      timeoutSeconds,
+      kycTestModeBypass: kycBypassedForCandidate,
+    });
+
+    let socketSendResult = 'SOCKET_SERVER_UNAVAILABLE';
+    let socketRecipientCount = 0;
+    if (ioInstance) {
+      const partnerRoom = `delivery:${best.partner._id}`;
+      const roomSockets = await ioInstance.in(partnerRoom).fetchSockets().catch(() => []);
+      socketRecipientCount = roomSockets.length;
+      ioInstance.to(partnerRoom).emit('delivery:request:new', offerPayload);
+      socketSendResult = socketRecipientCount > 0 ? 'SENT' : 'NO_ACTIVE_SOCKET';
+      ioInstance.to(`store:${store?._id || assignment.store}`).emit('order:updated', {
+        orderId: order._id,
+        orderNumber: order.orderNumber,
+        dispatchStatus: 'OFFERED',
+        currentOfferExpiresAt: expiresAt,
+      });
+    }
 
     assignment.attempts.push({
       partner: best.partner._id,
@@ -246,62 +488,37 @@ async function offerToNextCandidate(assignmentId) {
       status: 'OFFERED',
       offeredAt: new Date(),
       expiresAt,
+      socketSendResult,
+      socketRecipientCount,
     });
     assignment.status = 'OFFERED';
     assignment.currentCandidate = best.partner._id;
     assignment.currentOfferExpiresAt = expiresAt;
     assignment.retryCount += 1;
+    assignment.assignmentCreationResult = 'CREATED';
+    assignment.socketSendResult = socketSendResult;
+    assignment.socketRecipientCount = socketRecipientCount;
+    assignment.requestReceivedResult = 'PENDING';
+    assignment.requestReceivedAt = null;
+    assignment.failureReason = '';
     assignment.assignmentLock = false;
     assignment.assignmentLockAt = null;
     await assignment.save();
+
+    if (ioInstance) {
+      ioInstance.to('admin:ops').emit('dispatch:monitor_update', {
+        assignmentId: assignment._id,
+        orderId: order._id,
+        status: 'OFFERED',
+        socketSendResult,
+        socketRecipientCount,
+      });
+    }
 
     await DeliveryPartner.findByIdAndUpdate(best.partner._id, { $inc: { 'metrics.offeredCount': 1 } });
 
     order.dispatchStatus = 'OFFERED';
     await order.save();
-
-    if (ioInstance) {
-      const deliveryAddress = order.deliveryAddress
-        ? {
-            houseNumber: order.deliveryAddress.houseNumber,
-            street: order.deliveryAddress.street,
-            area: order.deliveryAddress.area,
-            line1: order.deliveryAddress.line1,
-            line2: order.deliveryAddress.line2,
-            landmark: order.deliveryAddress.landmark,
-            city: order.deliveryAddress.city,
-            state: order.deliveryAddress.state,
-            pincode: order.deliveryAddress.pincode,
-          }
-        : null;
-      const offerPayload = {
-        assignmentId: assignment._id,
-        orderId: order._id,
-        orderNumber: order.orderNumber,
-        storeName: store?.name,
-        pickupAddress: store?.address,
-        pickupArea: `${store?.address?.city || 'City'} (${store?.address?.pincode || ''})`,
-        dropArea: `${order.deliveryAddress?.city || 'City'} (${order.deliveryAddress?.pincode || ''})`,
-        deliveryAddress,
-        distanceKm: best.distanceKm,
-        deliveryDistanceKm: dropDistKm,
-        vehicleRequirement: order.preferredVehicleType || 'ANY',
-        estimatedPickupMin: best.estimatedPickupMin,
-        roadDistanceKm: best.roadDistanceKm,
-        earningEstimate: Number.isFinite(order.priceSnapshot?.deliveryFeeEarning)
-          ? order.priceSnapshot.deliveryFeeEarning
-          : null,
-        expiresAt,
-        timeoutSeconds,
-      };
-      ioInstance.to(`delivery:${best.partner._id}`).emit('delivery:request:new', offerPayload);
-      ioInstance.to(`store:${store?._id || assignment.store}`).emit('order:updated', {
-        orderId: order._id,
-        orderNumber: order.orderNumber,
-        dispatchStatus: 'OFFERED',
-        currentOfferExpiresAt: expiresAt,
-      });
-    }
 
     sendNotification({
       recipientId: best.partner.user,
@@ -360,7 +577,7 @@ async function initiateAutoDispatch(orderId) {
   }
 
   let assignment;
-  const { maxRadiusKm } = await getDispatchSettings(store.address?.city, store.address?.state, store.serviceRadiusKm);
+  const { maxRadiusKm } = await getDispatchSettings(store.address?.city, store.address?.state);
   try {
     assignment = await DeliveryAssignment.findOneAndUpdate(
       { order: order._id },
@@ -732,10 +949,10 @@ async function respondToAssignment({ assignmentId, partnerId, decision, rejectio
 async function manualAssignPartner({ orderId, partnerId, adminUserId }) {
   const partner = await DeliveryPartner.findById(partnerId);
   const freshCutoff = new Date(Date.now() - env.deliveryGpsGracePeriodMs);
-  if (!partner || partner.status !== 'ACTIVE' || !partner.isOnline || partner.documents?.verified !== true || partner.gpsPermissionGranted !== true ||
+  if (!partner || partner.status !== 'ACTIVE' || !partner.isOnline || !isPartnerKycEligible(partner) || partner.gpsPermissionGranted !== true ||
       !hasValidGeoPoint(partner.currentLocation) || !partner.locationUpdatedAt || partner.locationUpdatedAt < freshCutoff ||
       !Number.isFinite(Number(partner.lastLocationAccuracy)) || Number(partner.lastLocationAccuracy) > env.deliveryGpsAccuracyThresholdMeters) {
-    const err = new Error('Selected delivery partner must be verified, active, online, and sharing fresh GPS');
+    const err = new Error('Selected delivery partner must be verified (or active in test mode), online, and sharing fresh GPS');
     err.status = 400;
     err.code = 'PARTNER_UNAVAILABLE';
     throw err;
@@ -759,7 +976,7 @@ async function manualAssignPartner({ orderId, partnerId, adminUserId }) {
   const zoneId = storeCoverage.zone?._id;
   const partnerCoordinates = partner.currentLocation?.coordinates;
   const distanceKm = haversineDistanceKm(store.location.coordinates, partnerCoordinates);
-  const { maxRadiusKm } = await getDispatchSettings(store.address?.city, store.address?.state, store.serviceRadiusKm);
+  const { maxRadiusKm } = await getDispatchSettings(store.address?.city, store.address?.state);
   if (!zoneContainsCoordinates(storeCoverage.zone, partnerCoordinates) || !partner.operatingZones?.some((id) => String(id) === String(zoneId)) || distanceKm > maxRadiusKm) {
     const err = new Error('Selected delivery partner is outside the store service zone or configured city radius');
     err.status = 409;
@@ -775,7 +992,7 @@ async function manualAssignPartner({ orderId, partnerId, adminUserId }) {
 
   const alreadyAssignedToSelectedPartner = String(order.deliveryPartner || '') === String(partnerId);
   const reservedPartner = alreadyAssignedToSelectedPartner ? partner : await DeliveryPartner.findOneAndUpdate({
-    _id: partnerId, status: 'ACTIVE', isOnline: true, 'documents.verified': true,
+    _id: partnerId, status: 'ACTIVE', isOnline: true, ...(env.deliveryTestMode ? {} : { 'documents.verified': true }),
     gpsPermissionGranted: true, activeOrderCount: { $lt: 1 }, activeOrderIds: { $size: 0 },
     locationUpdatedAt: { $gte: freshCutoff }, lastLocationAccuracy: { $lte: env.deliveryGpsAccuracyThresholdMeters }, operatingZones: zoneId,
   }, {
@@ -900,7 +1117,7 @@ async function recoverDispatchOffers() {
       .select('store order currentCandidate currentOfferExpiresAt attempts assignmentLock assignmentLockAt status')
       .populate(
         'currentCandidate',
-        'status isOnline documents.verified gpsPermissionGranted locationUpdatedAt activeOrderCount activeOrderIds'
+        'status isOnline documents.verified gpsPermissionGranted locationUpdatedAt lastLocationAccuracy activeOrderCount activeOrderIds'
       )
       .sort({ currentOfferExpiresAt: 1 })
       .limit(100)
@@ -919,13 +1136,17 @@ async function recoverDispatchOffers() {
         const partner = assignment.currentCandidate;
         const locationIsFresh =
           partner?.locationUpdatedAt && now.getTime() - new Date(partner.locationUpdatedAt).getTime() <= env.deliveryGpsGracePeriodMs;
+        const accuracyOk =
+          Number.isFinite(Number(partner?.lastLocationAccuracy)) &&
+          Number(partner.lastLocationAccuracy) <= env.deliveryGpsAccuracyThresholdMeters;
         const unavailable =
           !partner ||
           partner.status !== 'ACTIVE' ||
           !partner.isOnline ||
-          !partner.documents?.verified ||
+          !isPartnerKycEligible(partner) ||
           !partner.gpsPermissionGranted ||
           !locationIsFresh ||
+          !accuracyOk ||
           partner.activeOrderCount !== 0 ||
           (partner.activeOrderIds?.length || 0) !== 0;
 
@@ -995,6 +1216,9 @@ module.exports = {
   respondToAssignment,
   manualAssignPartner,
   findEligibleCandidates,
+  buildOfferPayload,
+  hasVerifiedDeliveryKyc,
+  isPartnerKycEligible,
   ensureDispatchGeoIndex,
   startDispatchRecovery,
   stopDispatchRecovery,
