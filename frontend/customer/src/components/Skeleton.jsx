@@ -49,20 +49,14 @@ export function ApiErrorBanner({ message, onRetry, compact = false }) {
 
 export function StoreStripSkeleton({ count = 4 }) {
   return (
-    <div className="flex gap-4 overflow-hidden">
+    <div className="flex gap-6 overflow-hidden">
       {Array.from({ length: count }).map((_, i) => (
-        <div
-          key={i}
-          className="rounded-[18px] overflow-hidden border shrink-0 w-[228px] sm:w-[275px]"
-          style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
-        >
-          <SkeletonBox className="h-24 w-full rounded-none" />
-          <div className="p-3 flex items-start gap-2.5">
-            <SkeletonBox className="w-10 h-6 rounded-lg shrink-0" />
-            <div className="flex-1 space-y-2">
-              <SkeletonBox className="h-3.5 w-3/4 rounded-md" />
-              <SkeletonBox className="h-3 w-1/2 rounded-md" />
-            </div>
+        <div key={i} className="shrink-0 w-[240px] sm:w-[272px] space-y-2.5">
+          <SkeletonBox className="h-40 w-full rounded-2xl" />
+          <div className="px-1 space-y-2">
+            <SkeletonBox className="h-4 w-3/4 rounded-md" />
+            <SkeletonBox className="h-3.5 w-1/2 rounded-md" />
+            <SkeletonBox className="h-3 w-2/3 rounded-md" />
           </div>
         </div>
       ))}
@@ -72,11 +66,11 @@ export function StoreStripSkeleton({ count = 4 }) {
 
 export function CategoryStripSkeleton({ count = 8 }) {
   return (
-    <div className="flex items-start justify-between gap-4 overflow-hidden">
+    <div className="flex items-start gap-6 sm:gap-8 overflow-hidden">
       {Array.from({ length: count }).map((_, i) => (
-        <div key={i} className="flex flex-col items-center gap-2 min-w-[78px] sm:min-w-[92px] shrink-0">
-          <SkeletonBox className="w-14 h-14 sm:w-16 sm:h-16 rounded-full" />
-          <SkeletonBox className="h-3 w-14 rounded-md" />
+        <div key={i} className="flex flex-col items-center gap-2.5 min-w-[84px] sm:min-w-[110px] shrink-0">
+          <SkeletonBox className="w-20 h-20 sm:w-24 sm:h-24 rounded-full" />
+          <SkeletonBox className="h-3.5 w-16 rounded-md" />
         </div>
       ))}
     </div>
@@ -85,19 +79,17 @@ export function CategoryStripSkeleton({ count = 8 }) {
 
 export function ProductGridSkeleton({ count = 8 }) {
   return (
-    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-4 gap-y-7 sm:gap-x-7 sm:gap-y-9">
       {Array.from({ length: count }).map((_, i) => (
-        <div key={i} className="themed-card rounded-[24px] sm:rounded-[28px] overflow-hidden flex flex-col justify-between">
-          <SkeletonBox className="w-full h-36 sm:h-44 rounded-none" />
-          <div className="p-3 sm:p-4 space-y-3">
-            <div className="space-y-2">
-              <SkeletonBox className="h-2.5 w-1/2 rounded-md" />
-              <SkeletonBox className="h-4 w-5/6 rounded-md" />
-              <SkeletonBox className="h-3 w-1/3 rounded-md" />
-            </div>
-            <div className="pt-2.5 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
-              <SkeletonBox className="h-5 w-16 rounded-md" />
-              <SkeletonBox className="h-9 w-full sm:w-28 rounded-full" />
+        <div key={i} className="flex flex-col justify-between space-y-2.5">
+          <SkeletonBox className="w-full aspect-[4/3] rounded-2xl" />
+          <div className="px-1 space-y-2">
+            <SkeletonBox className="h-4 w-5/6 rounded-md" />
+            <SkeletonBox className="h-3.5 w-1/2 rounded-md" />
+            <SkeletonBox className="h-3 w-2/3 rounded-md" />
+            <div className="pt-2 flex items-center justify-between gap-2">
+              <SkeletonBox className="h-5 w-14 rounded-md" />
+              <SkeletonBox className="h-9 w-24 rounded-lg" />
             </div>
           </div>
         </div>

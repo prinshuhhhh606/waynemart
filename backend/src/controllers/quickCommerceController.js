@@ -10,33 +10,34 @@ const { PUBLIC_PRODUCT_FILTER, isProductPubliclyVisible, addProductAvailability,
 const { cacheGet, cacheSet } = require('../config/redis');
 const { getCustomerDeliveryCoverage, getStoreDeliveryCoverage } = require('../services/cityLaunchService');
 const { computeRouteStats } = require('../services/trackingService');
+const { QUICK_COMMERCE_IMAGES } = require('../seed/quickCommerceCatalog');
 
 const QUICK_CATEGORIES = [
-  { id: 'Fruits & Vegetables', name: 'Fruits & Vegetables', tagline: 'Fresh apples, bananas & daily farm harvest', icon: 'apple' },
-  { id: 'Dairy, Bread & Eggs', name: 'Dairy, Bread & Eggs', tagline: 'Morning milk, brown bread & farm eggs', icon: 'milk' },
-  { id: 'Atta, Rice & Dal', name: 'Atta, Rice & Dal', tagline: 'Whole wheat atta, aged basmati & dals', icon: 'wheat' },
-  { id: 'Masala & Cooking Essentials', name: 'Masala & Cooking Essentials', tagline: 'Spices, haldi, iodised salt & pantry basics', icon: 'flame' },
-  { id: 'Snacks & Munchies', name: 'Snacks & Munchies', tagline: 'Chips, namkeen & crunchy bites', icon: 'popcorn' },
-  { id: 'Biscuits, Chocolates & Sweets', name: 'Biscuits, Chocolates & Sweets', tagline: 'Tea biscuits, chocolates & sweet treats', icon: 'cookie' },
-  { id: 'Cold Drinks & Beverages', name: 'Cold Drinks & Beverages', tagline: 'Chilled colas, fizz & fruit juices', icon: 'cup-soda' },
-  { id: 'Breakfast & Instant Food', name: 'Breakfast & Instant Food', tagline: 'Noodles, corn flakes & rolled oats', icon: 'utensils-crossed' },
-  { id: 'Personal Care', name: 'Personal Care', tagline: 'Soap bars, hair wash & oral care', icon: 'sparkles' },
-  { id: 'Beauty & Cosmetics', name: 'Beauty & Cosmetics', tagline: 'Lipstick, kajal & daily skin care', icon: 'palette' },
-  { id: 'Baby Care & Kids', name: 'Baby Care & Kids', tagline: 'Diapers, baby lotion & gentle wipes', icon: 'baby' },
-  { id: 'Cleaning & Household', name: 'Cleaning & Household', tagline: 'Detergents, toilet & floor disinfectants', icon: 'spray-can' },
-  { id: 'Home & Kitchen', name: 'Home & Kitchen', tagline: 'Bottles, containers & cookware', icon: 'cooking-pot' },
-  { id: 'Pooja & Religious', name: 'Pooja & Religious', tagline: 'Agarbatti, camphor & prayer essentials', icon: 'sun' },
-  { id: 'Stationery & Office', name: 'Stationery & Office', tagline: 'Notebooks, pens & office supplies', icon: 'book-open' },
-  { id: 'Electronics & Accessories', name: 'Electronics & Accessories', tagline: 'Earphones, fast chargers & power banks', icon: 'headphones' },
-  { id: 'Health & Wellness', name: 'Health & Wellness', tagline: 'Thermometers, ORS & first aid kits', icon: 'heart-pulse' },
-  { id: 'Pet Supplies', name: 'Pet Supplies', tagline: 'Dog food, cat meals & pet litter', icon: 'paw-print' },
-  { id: 'Meat, Fish & Seafood', name: 'Meat, Fish & Seafood', tagline: 'Fresh curry-cut chicken, rohu & prawns', icon: 'drumstick' },
-  { id: 'Frozen Foods', name: 'Frozen Foods', tagline: 'Crispy fries, green peas & veg momos', icon: 'snowflake' },
-  { id: 'Clothing & Fashion', name: 'Clothing & Fashion', tagline: 'Cotton tees, leggings & everyday socks', icon: 'shirt' },
-  { id: 'Home Improvement & Hardware', name: 'Home Improvement & Hardware', tagline: 'LED bulbs, tools & extension boards', icon: 'lightbulb' },
-  { id: 'Sports & Fitness', name: 'Sports & Fitness', tagline: 'Yoga mats, resistance bands & jump ropes', icon: 'dumbbell' },
-  { id: 'Toys & Games', name: 'Toys & Games', tagline: 'Building blocks, RC cars & soft plush toys', icon: 'gamepad-2' },
-  { id: 'Automobile Essentials', name: 'Automobile Essentials', tagline: 'Air fresheners, cloths & bike phone mounts', icon: 'car' },
+  { id: 'Fruits & Vegetables', name: 'Fruits & Vegetables', tagline: 'Fresh apples, bananas & daily farm harvest', icon: 'apple', image: QUICK_COMMERCE_IMAGES.apple },
+  { id: 'Dairy, Bread & Eggs', name: 'Dairy, Bread & Eggs', tagline: 'Morning milk, brown bread & farm eggs', icon: 'milk', image: QUICK_COMMERCE_IMAGES.amul_milk },
+  { id: 'Atta, Rice & Dal', name: 'Atta, Rice & Dal', tagline: 'Whole wheat atta, aged basmati & dals', icon: 'wheat', image: QUICK_COMMERCE_IMAGES.basmati_rice },
+  { id: 'Masala & Cooking Essentials', name: 'Masala & Cooking Essentials', tagline: 'Spices, haldi, iodised salt & pantry basics', icon: 'flame', image: QUICK_COMMERCE_IMAGES.garam_masala },
+  { id: 'Snacks & Munchies', name: 'Snacks & Munchies', tagline: 'Chips, namkeen & crunchy bites', icon: 'popcorn', image: QUICK_COMMERCE_IMAGES.lays_chips },
+  { id: 'Biscuits, Chocolates & Sweets', name: 'Biscuits, Chocolates & Sweets', tagline: 'Tea biscuits, chocolates & sweet treats', icon: 'cookie', image: QUICK_COMMERCE_IMAGES.dairy_milk },
+  { id: 'Cold Drinks & Beverages', name: 'Cold Drinks & Beverages', tagline: 'Chilled colas, fizz & fruit juices', icon: 'cup-soda', image: QUICK_COMMERCE_IMAGES.coca_cola },
+  { id: 'Breakfast & Instant Food', name: 'Breakfast & Instant Food', tagline: 'Noodles, corn flakes & rolled oats', icon: 'utensils-crossed', image: QUICK_COMMERCE_IMAGES.maggi },
+  { id: 'Personal Care', name: 'Personal Care', tagline: 'Soap bars, hair wash & oral care', icon: 'sparkles', image: QUICK_COMMERCE_IMAGES.dove_soap },
+  { id: 'Beauty & Cosmetics', name: 'Beauty & Cosmetics', tagline: 'Lipstick, kajal & daily skin care', icon: 'palette', image: QUICK_COMMERCE_IMAGES.lakme_lipstick },
+  { id: 'Baby Care & Kids', name: 'Baby Care & Kids', tagline: 'Diapers, baby lotion & gentle wipes', icon: 'baby', image: QUICK_COMMERCE_IMAGES.diapers },
+  { id: 'Cleaning & Household', name: 'Cleaning & Household', tagline: 'Detergents, toilet & floor disinfectants', icon: 'spray-can', image: QUICK_COMMERCE_IMAGES.surf_excel },
+  { id: 'Home & Kitchen', name: 'Home & Kitchen', tagline: 'Bottles, containers & cookware', icon: 'cooking-pot', image: QUICK_COMMERCE_IMAGES.pressure_cooker },
+  { id: 'Pooja & Religious', name: 'Pooja & Religious', tagline: 'Agarbatti, camphor & prayer essentials', icon: 'sun', image: QUICK_COMMERCE_IMAGES.agarbatti },
+  { id: 'Stationery & Office', name: 'Stationery & Office', tagline: 'Notebooks, pens & office supplies', icon: 'book-open', image: QUICK_COMMERCE_IMAGES.notebook },
+  { id: 'Electronics & Accessories', name: 'Electronics & Accessories', tagline: 'Earphones, fast chargers & power banks', icon: 'headphones', image: QUICK_COMMERCE_IMAGES.earphones },
+  { id: 'Health & Wellness', name: 'Health & Wellness', tagline: 'Thermometers, ORS & first aid kits', icon: 'heart-pulse', image: QUICK_COMMERCE_IMAGES.first_aid },
+  { id: 'Pet Supplies', name: 'Pet Supplies', tagline: 'Dog food, cat meals & pet litter', icon: 'paw-print', image: QUICK_COMMERCE_IMAGES.dog_food },
+  { id: 'Meat, Fish & Seafood', name: 'Meat, Fish & Seafood', tagline: 'Fresh curry-cut chicken, rohu & prawns', icon: 'drumstick', image: QUICK_COMMERCE_IMAGES.chicken },
+  { id: 'Frozen Foods', name: 'Frozen Foods', tagline: 'Crispy fries, green peas & veg momos', icon: 'snowflake', image: QUICK_COMMERCE_IMAGES.french_fries },
+  { id: 'Clothing & Fashion', name: 'Clothing & Fashion', tagline: 'Cotton tees, leggings & everyday socks', icon: 'shirt', image: QUICK_COMMERCE_IMAGES.tshirt },
+  { id: 'Home Improvement & Hardware', name: 'Home Improvement & Hardware', tagline: 'LED bulbs, tools & extension boards', icon: 'lightbulb', image: QUICK_COMMERCE_IMAGES.led_bulb },
+  { id: 'Sports & Fitness', name: 'Sports & Fitness', tagline: 'Yoga mats, resistance bands & jump ropes', icon: 'dumbbell', image: QUICK_COMMERCE_IMAGES.yoga_mat },
+  { id: 'Toys & Games', name: 'Toys & Games', tagline: 'Building blocks, RC cars & soft plush toys', icon: 'gamepad-2', image: QUICK_COMMERCE_IMAGES.rc_car },
+  { id: 'Automobile Essentials', name: 'Automobile Essentials', tagline: 'Air fresheners, cloths & bike phone mounts', icon: 'car', image: QUICK_COMMERCE_IMAGES.car_freshener },
 ];
 
 const LIST_PRODUCT_PROJECTION =
@@ -44,14 +45,14 @@ const LIST_PRODUCT_PROJECTION =
 
 async function getCategories(_req, res) {
   res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
-  const cached = await cacheGet('categories:v2');
+  const cached = await cacheGet('categories:v3');
   if (cached) {
     return sendSuccess(res, { data: cached });
   }
   const cfg = await PlatformConfig.findOne({ key: 'GLOBAL' }).select('featureFlags.medicinesEnabled').lean();
   const medicinesEnabled = cfg?.featureFlags?.medicinesEnabled !== false;
   const list = medicinesEnabled ? QUICK_CATEGORIES : QUICK_CATEGORIES.filter((c) => c.id !== 'Medicines');
-  await cacheSet('categories:v2', list, 60);
+  await cacheSet('categories:v3', list, 60);
   return sendSuccess(res, { data: list });
 }
 
@@ -132,6 +133,8 @@ async function getProducts(req, res, next) {
       category,
       search,
       inStockOnly,
+      onlyOffers,
+      minRating,
       minPrice,
       maxPrice,
       sort = 'popular',
@@ -144,7 +147,7 @@ async function getProducts(req, res, next) {
     const condition = req.query.condition || 'ALL';
     const cacheKey = `products:${storeId || 'all'}:${category || 'ALL'}:${
       search ? encodeURIComponent(search.trim().toLowerCase()) : ''
-    }:${inStockOnly || ''}:${minPrice || ''}:${maxPrice || ''}:${condition}:${sort}:${pageNum}:${limitNum}`;
+    }:${inStockOnly || ''}:${onlyOffers || ''}:${minRating || ''}:${minPrice || ''}:${maxPrice || ''}:${condition}:${sort}:${pageNum}:${limitNum}`;
 
     res.set('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
     const cached = await cacheGet(cacheKey);
@@ -170,6 +173,10 @@ async function getProducts(req, res, next) {
     }
     if (category && category !== 'ALL') filter.category = category;
     if (inStockOnly === 'true') filter.availableStock = { $gt: 0 };
+    if (onlyOffers === 'true') filter.discountPercent = { $gt: 0 };
+    if (minRating && Number.isFinite(Number(minRating)) && Number(minRating) > 0) {
+      filter.ratingAverage = { $gte: Number(minRating) };
+    }
     if (minPrice || maxPrice) {
       filter.sellingPrice = {};
       if (minPrice) filter.sellingPrice.$gte = Number(minPrice);

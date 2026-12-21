@@ -1,7 +1,7 @@
 const memoryCache = new Map();
 const inFlightRequests = new Map();
 
-const STORAGE_PREFIX = 'wm_swr_v2_';
+const STORAGE_PREFIX = 'wm_swr_v3_';
 export const DEFAULT_STALE_MS = 30 * 1000;
 export const DEFAULT_GC_MS = 30 * 60 * 1000;
 
