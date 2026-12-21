@@ -66,8 +66,19 @@ async function findLaunchedCityForCoordinates(coordinates) {
   return city?.isQuickCommerceActive ? city : null;
 }
 
-async function getCustomerDeliveryCoverage({ coordinates, city = '', state = '' }) {
+async function getCustomerDeliveryCoverage({ coordinates, city = '', state = '', pincode = '' }) {
   if (!Array.isArray(coordinates) || coordinates.length !== 2) {
+    if (String(city).trim() && /^\d{6}$/.test(String(pincode))) {
+      const cityLaunch = await findCityLaunch(city, state);
+      if (!cityLaunch?.isQuickCommerceActive) {
+        const cityName = cityLaunch?.city || city;
+        throw createCoverageError(400, 'CITY_NOT_LAUNCHED', `Quick Commerce has not launched in ${cityName}${cityLaunch?.state ? `, ${cityLaunch.state}` : ''}.`);
+      }
+      const cityZones = await CityZone.find({ isActive: true, pincodes: pincode }).lean();
+      const zone = cityZones.find((candidate) => cityKey(candidate.city, candidate.state) === cityKey(cityLaunch.city, cityLaunch.state));
+      if (zone) return { launch: cityLaunch, zone, locationSource: 'PINCODE' };
+      throw createCoverageError(400, 'CUSTOMER_OUTSIDE_SERVICE_ZONE', 'This pincode is outside active delivery coverage. Choose an in-service pincode.');
+    }
     throw createCoverageError(400, 'CUSTOMER_GPS_REQUIRED', 'Choose your delivery location on the map or allow location access before checkout.');
   }
   let launch = await findCityForCoordinates(coordinates);

@@ -460,6 +460,8 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
       const targetLat = overrideLat !== undefined ? overrideLat : coords.lat;
       const targetLng = overrideLng !== undefined ? overrideLng : coords.lng;
       const targetCity = overrideCity !== undefined ? overrideCity : selectedAddress?.city || '';
+      const targetState = selectedAddress?.state || '';
+      const targetPincode = selectedAddress?.pincode || '';
       const hasCoords = targetLat !== null && targetLat !== undefined && targetLng !== null && targetLng !== undefined;
       const cartParams = new URLSearchParams();
       if (hasCoords) {
@@ -469,6 +471,8 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
       if (targetCity) {
         cartParams.set('city', String(targetCity));
       }
+      if (targetState) cartParams.set('state', String(targetState));
+      if (targetPincode) cartParams.set('pincode', String(targetPincode));
       const qs = cartParams.toString();
       const res = await api.get(qs ? `/cart?${qs}` : '/cart');
       setCart(res.data.data);
@@ -709,11 +713,18 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
     prefetchProductDetail(api, productId);
   }, []);
 
-  const detectGpsLocation = () => {
+  const detectGpsLocation = async () => {
     if (!navigator.geolocation) {
-      showToast('GPS is unavailable in this browser. Add or select an address manually.');
+      showToast('GPS is unavailable. Enter a delivery address and supported pincode manually.');
       return;
     }
+    try {
+      const permission = await navigator.permissions?.query({ name: 'geolocation' });
+      if (permission?.state === 'denied') {
+        showToast('GPS is blocked by browser settings. Allow Location in Page Info, or continue with a manual delivery address.');
+        return;
+      }
+    } catch { /* Permissions API is optional; the GPS request can still proceed. */ }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setCoords({
@@ -724,7 +735,7 @@ function CustomerExperience({ onSwitchPortal, portalBar }) {
         showToast('Updated nearby stores for your current GPS location');
       },
       () => {
-        showToast('Location permission denied. You can add or select your address manually.');
+        showToast('GPS permission is unavailable. Use a manual delivery address with a supported pincode.');
       },
       { enableHighAccuracy: true, timeout: 8000 }
     );

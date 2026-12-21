@@ -8,6 +8,7 @@ const { createApp } = require('../src/app');
 const { seedIfEmpty } = require('../src/seed/seedData');
 const { initQueueInfrastructure, shutdownQueue } = require('../src/services/queueService');
 const Product = require('../src/models/Product');
+const Store = require('../src/models/Store');
 const QuickOrder = require('../src/models/QuickOrder');
 const DeliveryPartner = require('../src/models/DeliveryPartner');
 
@@ -138,6 +139,49 @@ test('2. Customer geospatial store discovery & multi-store cart checkout split',
     .send({ gatewayOrderId, gatewayPaymentId, signature });
   assert.equal(verifyRes.status, 200);
   assert.equal(verifyRes.body.data.status, 'CAPTURED');
+
+  // Manual delivery to another person works without browser GPS when the
+  // address pincode belongs to the selected store's active service zone.
+  const manualStore = await Store.findById(pStore1.store).populate('cityZone').lean();
+  assert.ok(manualStore.cityZone?.pincodes?.length);
+  const manualAddressRes = await request(app)
+    .post('/api/v1/customer/addresses')
+    .set('Authorization', `Bearer ${customerToken}`)
+    .send({
+      label: 'OTHER',
+      recipientName: 'Delivery Recipient',
+      phone: '9800000002',
+      houseNumber: '8',
+      street: 'Manual Delivery Road',
+      area: 'Service Zone',
+      city: manualStore.address.city,
+      state: manualStore.address.state,
+      pincode: manualStore.cityZone.pincodes[0],
+      isDefault: false,
+    });
+  assert.equal(manualAddressRes.status, 201);
+  const manualAddress = manualAddressRes.body.data.at(-1);
+  const refreshedManualProduct = await Product.findById(pStore1._id).lean();
+  const manualQuantity = Math.ceil(Math.max(99, manualStore.minOrderValue || 0) / refreshedManualProduct.sellingPrice);
+  assert.ok(refreshedManualProduct.availableStock >= manualQuantity);
+  await request(app)
+    .post('/api/v1/cart/items')
+    .set('Authorization', `Bearer ${customerToken}`)
+    .send({ productId: String(pStore1._id), quantity: manualQuantity })
+    .expect(200);
+  const manualCart = await request(app)
+    .get(`/api/v1/cart?city=${encodeURIComponent(manualAddress.city)}&state=${encodeURIComponent(manualAddress.state)}&pincode=${manualAddress.pincode}`)
+    .set('Authorization', `Bearer ${customerToken}`)
+    .expect(200);
+  assert.equal(manualCart.body.data.manualPincodeDelivery, true);
+  assert.equal(manualCart.body.data.canCheckout, true);
+  const manualCheckout = await request(app)
+    .post('/api/v1/orders/checkout')
+    .set('Authorization', `Bearer ${customerToken}`)
+    .send({ addressId: manualAddress._id, paymentMethod: 'COD', idempotencyKey: `MANUAL-${Date.now()}` });
+  assert.equal(manualCheckout.status, 201);
+  assert.equal(manualCheckout.body.data.orders[0].deliveryAddress.pincode, manualAddress.pincode);
+  assert.equal(manualCheckout.body.data.orders[0].deliveryAddress.location, undefined);
 });
 
 test('3. Concurrent inventory race condition protection (stock never goes negative)', async () => {

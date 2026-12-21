@@ -139,11 +139,18 @@ export function AddressMapPicker({
     }
   }, [lat, lng, hasCoords]);
 
-  const handleUseCurrentLocation = () => {
+  const handleUseCurrentLocation = async () => {
     if (!navigator.geolocation) {
-      setGeoNote('GPS is unavailable in this browser. Click on the map or enter your address manually.');
+      setGeoNote('GPS is unavailable in this browser. Click on the map or enter a manual delivery address with a supported pincode.');
       return;
     }
+    try {
+      const permission = await navigator.permissions?.query({ name: 'geolocation' });
+      if (permission?.state === 'denied') {
+        setGeoNote('Browser GPS is blocked. Allow Location from Page Info, or continue with the manual address and pincode.');
+        return;
+      }
+    } catch { /* Permissions API is optional. */ }
     setLocating(true);
     setGeoNote('');
     navigator.geolocation.getCurrentPosition(
@@ -156,7 +163,7 @@ export function AddressMapPicker({
       },
       () => {
         setLocating(false);
-        setGeoNote('Location permission denied. You can still pin manually on the map or fill fields below.');
+        setGeoNote('GPS unavailable. You can pin manually on the map or use a manual address with a supported pincode.');
       },
       { enableHighAccuracy: true, timeout: 8000 }
     );
@@ -205,7 +212,7 @@ export function AddressMapPicker({
 
       {!compact && !geoNote && (
         <p className="text-[10px] opacity-65">
-          Click anywhere on the map or drag the pin to adjust exact coordinates. GPS permission is optional.
+          GPS is optional. Enter a full delivery address and supported pincode, or click the map to pin an exact location.
         </p>
       )}
       {geoNote && <p className="text-[11px] font-medium text-amber-800 bg-amber-50 px-2.5 py-1.5 rounded-xl">{geoNote}</p>}

@@ -719,7 +719,9 @@ export function CartDrawer({
                       <div className="pt-2.5 border-t text-xs space-y-1" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
                         {cart.priceEstimateOnly && (
                           <p className="text-amber-800 font-semibold">
-                            Delivery fee is an estimate. Pin your delivery location to check exact coverage and charges.
+                            {cart.manualPincodeDelivery
+                              ? 'GPS is not required for this supported pincode. Delivery fee uses the service-zone rate.'
+                              : 'Delivery fee is an estimate. Pin your delivery location or enter an in-service pincode to check coverage.'}
                           </p>
                         )}
                         <div className="flex flex-wrap justify-between gap-1">

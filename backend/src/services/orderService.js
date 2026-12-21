@@ -119,16 +119,11 @@ async function checkoutMultiStoreCart({
     : null;
   const deliveryCoords =
     (hasValidGeoPoint(deliveryAddress.location) ? deliveryAddress.location.coordinates : null) || orderTimeGpsCoords;
-  if (!deliveryCoords) {
-    const err = new Error('Choose your delivery location on the map or allow GPS before checkout.');
-    err.status = 400;
-    err.code = 'CUSTOMER_GPS_REQUIRED';
-    throw err;
-  }
   const customerCoverage = await getCustomerDeliveryCoverage({
     coordinates: deliveryCoords,
     city: deliveryAddress.city,
     state: deliveryAddress.state || '',
+    pincode: deliveryAddress.pincode || '',
   });
   deliveryAddress.city = customerCoverage.launch.city;
   deliveryAddress.state = customerCoverage.launch.state;
@@ -145,6 +140,7 @@ async function checkoutMultiStoreCart({
   // preserve null and let live tracking supply an ETA when a rider is assigned.
   const roadRoutes = new Map();
   await Promise.all(Array.from(storeGroups.keys()).map(async (storeId) => {
+    if (!deliveryCoords) return;
     const routeStore = await Store.findById(storeId).select('location').lean();
     if (!hasValidGeoPoint(routeStore?.location)) return;
     const route = await computeRouteStats(routeStore.location.coordinates, deliveryCoords).catch(() => null);
@@ -189,12 +185,19 @@ async function checkoutMultiStoreCart({
         err.code = 'STORE_GPS_REQUIRED';
         throw err;
       }
-      const distanceKm = haversineDistanceKm(store.location.coordinates, deliveryCoords);
+      const manualPincodeDelivery = customerCoverage.locationSource === 'PINCODE';
+      if (manualPincodeDelivery && String(storeCoverage.zone._id) !== String(customerCoverage.zone._id)) {
+        const err = new Error(`${store.name} does not serve this delivery pincode.`);
+        err.status = 400;
+        err.code = 'CUSTOMER_OUTSIDE_SERVICE_ZONE';
+        throw err;
+      }
+      const distanceKm = deliveryCoords ? haversineDistanceKm(store.location.coordinates, deliveryCoords) : null;
       const maxDistanceKm = Math.min(
         Number(customerCoverage.launch.maxDeliveryRadiusKm || 10),
         Number(store.serviceRadiusKm || customerCoverage.launch.maxDeliveryRadiusKm || 10)
       );
-      if (distanceKm > maxDistanceKm) {
+      if (distanceKm !== null && distanceKm > maxDistanceKm) {
         const err = new Error(`${store.name} is ${distanceKm} km away; the maximum Quick Commerce distance for this city is ${maxDistanceKm} km.`);
         err.status = 400;
         err.code = 'MAX_DELIVERY_RADIUS_EXCEEDED';
@@ -234,6 +237,7 @@ async function checkoutMultiStoreCart({
         couponCode: couponCode || cart.couponCode,
         user,
         walletToUse: remainingWallet,
+        allowMissingDeliveryCoords: manualPincodeDelivery,
       });
 
       const minOrderValue = Math.max(Number(store.minOrderValue || 0), Number(customerCoverage.launch.minOrderValue || 0));

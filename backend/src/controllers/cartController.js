@@ -17,7 +17,7 @@ function resolveDeliveryCoordinates({ queryCoordinates, selectedCity, defaultAdd
   return hasValidGeoPoint(defaultAddress?.location) ? defaultAddress.location.coordinates : null;
 }
 
-async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
+async function buildEnrichedCart(user, lat, lng, selectedCity = '', selectedState = '', selectedPincode = '') {
   let cart = await Cart.findOne({ user: user._id });
   if (!cart) {
     cart = await Cart.create({ user: user._id, items: [] });
@@ -28,9 +28,17 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
   const deliveryCoords = resolveDeliveryCoordinates({ queryCoordinates: queryCoords, selectedCity, defaultAddress: defaultAddr });
   let customerCoverage = null;
   let customerCoverageError = null;
-  if (deliveryCoords) {
+  const coverageCity = selectedCity || defaultAddr?.city || '';
+  const coverageState = selectedState || (!selectedCity ? defaultAddr?.state : '') || '';
+  const coveragePincode = selectedPincode || (!selectedCity ? defaultAddr?.pincode : '') || '';
+  if (deliveryCoords || (coverageCity && coveragePincode)) {
     try {
-      customerCoverage = await getCustomerDeliveryCoverage({ coordinates: deliveryCoords, city: selectedCity || defaultAddr?.city || '', state: defaultAddr?.state || '' });
+      customerCoverage = await getCustomerDeliveryCoverage({
+        coordinates: deliveryCoords,
+        city: coverageCity,
+        state: coverageState,
+        pincode: coveragePincode,
+      });
     } catch (err) { customerCoverageError = err; }
   }
 
@@ -74,11 +82,14 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
       try { storeCoverage = await getStoreDeliveryCoverage(store); } catch { storeCoverage = null; }
     }
     const sameCity = Boolean(customerCoverage && storeCoverage && String(customerCoverage.launch._id) === String(storeCoverage.launch._id));
+    const sameServiceZone = Boolean(customerCoverage?.zone && storeCoverage?.zone && String(customerCoverage.zone._id) === String(storeCoverage.zone._id));
     const maxDistanceKm = sameCity ? Math.min(Number(customerCoverage.launch.maxDeliveryRadiusKm || 10), Number(store.serviceRadiusKm || 10)) : 0;
     const distanceKm = deliveryCoords && Array.isArray(store.location?.coordinates) && store.location.coordinates.length === 2
       ? Number(haversineDistanceKm(store.location.coordinates, deliveryCoords).toFixed(2))
       : null;
-    const withinRadius = Number.isFinite(distanceKm) && distanceKm <= maxDistanceKm;
+    const withinRadius = deliveryCoords
+      ? Number.isFinite(distanceKm) && distanceKm <= maxDistanceKm
+      : Boolean(customerCoverage?.locationSource === 'PINCODE' && sameCity && sameServiceZone);
     const effectiveMinOrderValue = Math.max(Number(store.minOrderValue || 0), Number(customerCoverage?.launch?.minOrderValue || 0));
 
     const validItems = [];
@@ -136,9 +147,10 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
       ...(() => {
         const isServiceable = sameCity && withinRadius;
         let serviceabilityReason = '';
-        if (!deliveryCoords) serviceabilityReason = 'Choose a delivery location with GPS to check Quick Commerce coverage.';
-        else if (customerCoverageError) serviceabilityReason = customerCoverageError.message;
+        if (customerCoverageError) serviceabilityReason = customerCoverageError.message;
+        else if (!deliveryCoords && customerCoverage?.locationSource !== 'PINCODE') serviceabilityReason = 'Choose a delivery location with GPS or enter an in-service pincode to check Quick Commerce coverage.';
         else if (!sameCity) serviceabilityReason = 'Store and delivery location are not in the same launched Quick Commerce city.';
+        else if (customerCoverage?.locationSource === 'PINCODE' && !sameServiceZone) serviceabilityReason = 'This pincode is not covered by this store service zone.';
         else if (!withinRadius) serviceabilityReason = `${store.name} is ${distanceKm} km away; city limit is ${maxDistanceKm} km.`;
         return {
           distanceKm,
@@ -218,6 +230,7 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
     deliveryInstructions: cart.deliveryInstructions,
     useWalletBalance: cart.useWalletBalance,
     priceEstimateOnly: !deliveryCoords,
+    manualPincodeDelivery: customerCoverage?.locationSource === 'PINCODE',
     combinedGrandTotal: Number(combinedGrandTotal.toFixed(2)),
     combinedSavings: Number(combinedSavings.toFixed(2)),
     allStoresMeetMinOrder: storeBuckets.every((b) => b.meetsMinOrder),
@@ -231,7 +244,7 @@ async function buildEnrichedCart(user, lat, lng, selectedCity = '') {
 
 async function getCart(req, res, next) {
   try {
-    const data = await buildEnrichedCart(req.user, req.query.lat, req.query.lng, req.query.city);
+    const data = await buildEnrichedCart(req.user, req.query.lat, req.query.lng, req.query.city, req.query.state, req.query.pincode);
     return sendSuccess(res, { data });
   } catch (err) {
     return next(err);
