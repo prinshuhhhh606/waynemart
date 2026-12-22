@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { MAX_GPS_ACCURACY_METERS } = require('../config/env');
 
 const candidateAttemptSchema = new mongoose.Schema(
   {
@@ -83,7 +84,7 @@ const deliveryAssignmentSchema = new mongoose.Schema(
     },
     storeToCustomerKm: { type: Number, default: null },
     kycTestModeActive: { type: Boolean, default: false },
-    gpsAccuracyThresholdMeters: { type: Number, default: 50 },
+    gpsAccuracyThresholdMeters: { type: Number, default: MAX_GPS_ACCURACY_METERS },
     assignmentCreationResult: { type: String, default: 'PENDING' },
     socketSendResult: { type: String, default: 'NOT_SENT' },
     socketRecipientCount: { type: Number, default: 0 },

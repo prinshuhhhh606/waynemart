@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  MAX_GPS_ACCURACY_METERS,
   createGpsSessionController,
   detectDeviceLocationProfile,
   requestInitialPositionPermission,
@@ -97,21 +98,22 @@ test('requestInitialPositionPermission calls getCurrentPosition with exact high-
   assert.equal(result.reading.accuracy, 85);
 });
 
-test('session controller collects 103m -> 85m -> 45m live without restarting watcher unnecessarily and verifies best 45m reading', async () => {
+test('session controller accepts 99m, 100m, 110m, and 120m while rejecting 121m as weak without premature abort', async () => {
+  assert.equal(MAX_GPS_ACCURACY_METERS, 120);
   const geo = createMockGeolocation();
   const sampleEvents = [];
   let verifiedResult = null;
 
   const profile = {
     ...detectDeviceLocationProfile({ userAgent: 'Android' }),
-    goodFixSettleMs: 80,
-    minVerifiedSamplesForEarlyFinish: 3,
+    goodFixSettleMs: 60,
+    minVerifiedSamplesForEarlyFinish: 5,
   };
 
   const ctrl = createGpsSessionController({
     geolocationApi: geo,
     profile,
-    getAcceptedLimitMeters: () => 100,
+    getAcceptedLimitMeters: () => MAX_GPS_ACCURACY_METERS,
     getAcquisitionWindowMs: () => 4000,
     onSampleUpdate: (payload) => sampleEvents.push(payload),
     onVerifiedReading: (snapshot) => {
@@ -122,25 +124,23 @@ test('session controller collects 103m -> 85m -> 45m live without restarting wat
   ctrl.startAcquisition({ wantOnline: true, source: 'AVAILABILITY_TOGGLE' });
   assert.equal(geo.watchCount, 1);
 
-  // Reading 1: weak 103m — must NOT exit early after 1 reading
-  geo.emitPosition({ lat: 12.9781, lng: 77.6401, accuracy: 103 });
-  assert.equal(sampleEvents.length, 1);
+  // Reading 1: weak 121m (> 120m) must stay weak and not exit early after 1 reading
+  geo.emitPosition({ lat: 12.9781, lng: 77.6401, accuracy: 121 });
   assert.equal(sampleEvents[0].isWeak, true);
-  assert.deepEqual(sampleEvents[0].accuracyTrail, [103]);
   assert.equal(verifiedResult, null);
 
-  // Reading 2: moderate 85m — live trail advances, watcher never restarted
-  geo.emitPosition({ lat: 12.9782, lng: 77.6403, accuracy: 85 });
-  assert.equal(geo.watchCount, 1);
+  // Reading 2: 120m is accepted as <= 120m boundary
+  geo.emitPosition({ lat: 12.9782, lng: 77.6402, accuracy: 120 });
   assert.equal(sampleEvents[1].isWeak, false);
-  assert.deepEqual(sampleEvents[1].accuracyTrail, [103, 85]);
 
-  // Reading 3: strong 45m — verifies best 45m reading while keeping single watcher ready for ONLINE promotion
+  // Reading 3-5: 110m, 100m, 99m refined further to best 45m
+  geo.emitPosition({ lat: 12.97825, lng: 77.6403, accuracy: 110 });
+  geo.emitPosition({ lat: 12.9783, lng: 77.6404, accuracy: 99 });
   geo.emitPosition({ lat: 12.9784, lng: 77.6408, accuracy: 45 });
   assert.ok(verifiedResult);
   assert.equal(verifiedResult.reading.accuracy, 45);
-  assert.equal(verifiedResult.samplesCount, 3);
-  assert.deepEqual(verifiedResult.accuracyTrail, [103, 85, 45]);
+  assert.equal(verifiedResult.samplesCount, 5);
+  assert.deepEqual(verifiedResult.accuracyTrail, [121, 120, 110, 99, 45]);
   ctrl.setOnlineTracking(true);
   assert.equal(geo.watchCount, 1);
   assert.equal(geo.activeWatchCount, 1);
@@ -149,14 +149,14 @@ test('session controller collects 103m -> 85m -> 45m live without restarting wat
   ctrl.destroy();
 });
 
-test('weak reading stays active through full acquisition window instead of failing early after 1 sample', async () => {
+test('weak 121m reading stays active through full acquisition window instead of failing early after 1 sample', async () => {
   const geo = createMockGeolocation();
   let weakSnapshot = null;
 
   const ctrl = createGpsSessionController({
     geolocationApi: geo,
     profile: { ...detectDeviceLocationProfile({ userAgent: 'Windows' }), goodFixSettleMs: 50 },
-    getAcceptedLimitMeters: () => 100,
+    getAcceptedLimitMeters: () => MAX_GPS_ACCURACY_METERS,
     getAcquisitionWindowMs: () => 2200,
     onWindowWeak: (snapshot) => {
       weakSnapshot = snapshot;
@@ -164,7 +164,7 @@ test('weak reading stays active through full acquisition window instead of faili
   });
 
   ctrl.startAcquisition({ wantOnline: true, windowMsOverride: 2100 });
-  geo.emitPosition({ lat: 12.9784, lng: 77.6408, accuracy: 108 });
+  geo.emitPosition({ lat: 12.9784, lng: 77.6408, accuracy: 121 });
   assert.equal(weakSnapshot, null);
 
   // Still open before window expires

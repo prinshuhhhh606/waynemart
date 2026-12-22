@@ -1,5 +1,7 @@
+const { MAX_GPS_ACCURACY_METERS } = require('../config/env');
+
 const PREFERRED_GPS_ACCURACY_METERS = 50;
-const MODERATE_GPS_ACCURACY_METERS = 100;
+const MODERATE_GPS_ACCURACY_METERS = MAX_GPS_ACCURACY_METERS;
 const MAX_REPORTED_ACCURACY_METERS = 50000;
 const ALLOWED_LOCATION_SOURCES = new Set([
   'BROWSER_WATCH',
@@ -146,8 +148,8 @@ function classifyGpsAccuracy(accuracyMeters, acceptedLimitMeters = MODERATE_GPS_
     confidence === 'GOOD'
       ? 'GPS Accuracy Good (0-50m)'
       : confidence === 'MODERATE'
-      ? 'GPS Accuracy Moderate (51-100m)'
-      : 'GPS Accuracy Weak (above 100m)';
+      ? `GPS Accuracy Moderate (51-${MODERATE_GPS_ACCURACY_METERS}m)`
+      : `GPS Accuracy Weak (above ${MODERATE_GPS_ACCURACY_METERS}m)`;
 
   return {
     valid: true,
@@ -281,6 +283,7 @@ function buildPartnerLocationState(partner, gracePeriodMs = 120000, acceptedLimi
 module.exports = {
   PREFERRED_GPS_ACCURACY_METERS,
   MODERATE_GPS_ACCURACY_METERS,
+  MAX_GPS_ACCURACY_METERS,
   normalizeLocationSource,
   normalizeDeviceType,
   validateLiveGpsInput,

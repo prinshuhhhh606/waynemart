@@ -109,7 +109,7 @@ function setDispatchSocketIo(io) {
 
 function scoreCandidate({ distanceKm, partner }) {
   // Composite weighted score: lower distance (50%), lower workload (25%), higher reliability (25%),
-  // with a subtle preference for GOOD (0-50m) over MODERATE (51-100m) accuracy.
+  // with a subtle preference for GOOD (0-50m) over MODERATE (51-120m) accuracy.
   const distanceScore = Math.max(0, 100 - distanceKm * 10);
   const capacity = Number(partner.maxBatchCapacity) > 0 ? Number(partner.maxBatchCapacity) : 1;
   const freeCapacityRatio = Math.max(0, (capacity - Number(partner.activeOrderCount || 0)) / capacity);

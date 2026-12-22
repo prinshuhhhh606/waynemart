@@ -10,6 +10,7 @@
  *   to avoid restarting GNSS / Wi-Fi fusion unnecessarily.
  */
 
+export const MAX_GPS_ACCURACY_METERS = 120;
 export const DEFAULT_ACQUISITION_WINDOW_MS = 30000;
 export const MAX_ACQUISITION_WINDOW_MS = 30000;
 export const GEOLOCATION_REQUEST_TIMEOUT_MS = 20000;
@@ -37,7 +38,7 @@ export function detectDeviceLocationProfile(nav = typeof navigator !== 'undefine
       retryDelayMs: 6000,
       maxAutoRetries: 3,
       guidance:
-        'Android GPS (GNSS) active: move to an open area away from thick concrete roofs so GPS locks at <= 100 m (<= 50 m preferred).',
+        `Android GPS (GNSS) active: move to an open area away from thick concrete roofs so GPS locks at <= ${MAX_GPS_ACCURACY_METERS} m (<= 50 m preferred).`,
     };
   }
 
@@ -58,7 +59,7 @@ export function detectDeviceLocationProfile(nav = typeof navigator !== 'undefine
     retryDelayMs: 7000,
     maxAutoRetries: 3,
     guidance:
-      'Desktop/Laptop browsers estimate location via Wi-Fi / OS Location Services (no dedicated GPS hardware). Keep Wi-Fi & OS Location ON, or open WayneMart Rider on Android Chrome if production Wi-Fi exceeds 100 m.',
+      `Desktop/Laptop browsers estimate location via Wi-Fi / OS Location Services (no dedicated GPS hardware). Keep Wi-Fi & OS Location ON, or open WayneMart Rider on Android Chrome if production Wi-Fi exceeds ${MAX_GPS_ACCURACY_METERS} m.`,
   };
 }
 
@@ -217,7 +218,7 @@ export function clampAcquisitionWindowMs(value, fallback = DEFAULT_ACQUISITION_W
 export function createGpsSessionController({
   geolocationApi = typeof navigator !== 'undefined' ? navigator.geolocation : null,
   profile = detectDeviceLocationProfile(),
-  getAcceptedLimitMeters = () => 100,
+  getAcceptedLimitMeters = () => MAX_GPS_ACCURACY_METERS,
   getAcquisitionWindowMs = () => profile.acquisitionWindowMs || DEFAULT_ACQUISITION_WINDOW_MS,
   onSampleUpdate,
   onVerifiedReading,
@@ -265,7 +266,7 @@ export function createGpsSessionController({
 
   const handlePositionEvent = (reading) => {
     if (destroyed || !isValidBrowserReading(reading)) return;
-    const limitMeters = Math.max(100, Number(getAcceptedLimitMeters?.() || 100));
+    const limitMeters = Math.max(MAX_GPS_ACCURACY_METERS, Number(getAcceptedLimitMeters?.() || MAX_GPS_ACCURACY_METERS));
 
     if (acquisition && !acquisition.settled) {
       const acq = acquisition;
@@ -306,7 +307,7 @@ export function createGpsSessionController({
           acq.settleTimerId = setTimeout(() => {
             if (!acquisition || acquisition !== acq || acq.settled || destroyed) return;
             const finalBest = selectBestGpsSample(acq.samples);
-            if (finalBest && finalBest.accuracy <= Math.max(100, Number(getAcceptedLimitMeters?.() || 100))) {
+            if (finalBest && finalBest.accuracy <= Math.max(MAX_GPS_ACCURACY_METERS, Number(getAcceptedLimitMeters?.() || MAX_GPS_ACCURACY_METERS))) {
               completeAcquisitionVerified(finalBest);
             }
           }, settleDelay);
@@ -353,7 +354,7 @@ export function createGpsSessionController({
       accuracyTrail: [...acq.accuracyTrail],
       elapsedMs: Date.now() - acq.startedAt,
       windowMs: acq.windowMs,
-      limitMeters: Math.max(100, Number(getAcceptedLimitMeters?.() || 100)),
+      limitMeters: Math.max(MAX_GPS_ACCURACY_METERS, Number(getAcceptedLimitMeters?.() || MAX_GPS_ACCURACY_METERS)),
       wantOnline: acq.wantOnline,
       source: acq.source,
     };
@@ -511,7 +512,7 @@ export function createGpsSessionController({
 export function acquireBestGpsReading({
   profile = detectDeviceLocationProfile(),
   geolocationApi = typeof navigator !== 'undefined' ? navigator.geolocation : null,
-  acceptedLimitMeters = 100,
+  acceptedLimitMeters = MAX_GPS_ACCURACY_METERS,
   acquisitionWindowMs = profile.acquisitionWindowMs || DEFAULT_ACQUISITION_WINDOW_MS,
   initialReading = null,
   onSample,

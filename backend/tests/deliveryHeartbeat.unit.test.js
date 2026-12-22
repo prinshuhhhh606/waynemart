@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { toggleOnlineAndHeartbeat } = require('../src/controllers/deliveryController');
+const { classifyGpsAccuracy } = require('../src/services/gpsTelemetryHelper');
 const env = require('../src/config/env');
 
 function responseRecorder() {
@@ -80,8 +81,8 @@ for (const accuracy of [20, 45]) {
   }));
 }
 
-for (const accuracy of [75, 99, 100]) {
-  test(`GPS accuracy ${accuracy}m is classified MODERATE (51-100m), accepted, and allows ONLINE in production`, withEnv({ NODE_ENV: 'production' }, async () => {
+for (const accuracy of [75, 99, 100, 110, 120]) {
+  test(`GPS accuracy ${accuracy}m is classified MODERATE (51-120m), accepted, and allows ONLINE in production`, withEnv({ NODE_ENV: 'production' }, async () => {
     const partner = { status: 'ACTIVE', documents: { verified: true }, isOnline: false, activeOrderIds: [], async save() {} };
     const res = responseRecorder();
     await toggleOnlineAndHeartbeat(
@@ -101,7 +102,46 @@ for (const accuracy of [75, 99, 100]) {
   }));
 }
 
-test('GPS accuracy 150m is classified WEAK (>100m), stores latest reading only, and preserves previous verified timestamp without promoting stale fix as live', withEnv({ NODE_ENV: 'production' }, async () => {
+test('GPS accuracy 121m is rejected as WEAK (>120m) in production, refuses ONLINE, and preserves previous verified location', withEnv({ NODE_ENV: 'production' }, async () => {
+  const prevVerifiedAt = new Date(Date.now() - 8 * 60 * 1000);
+  const partner = {
+    status: 'ACTIVE',
+    documents: { verified: true },
+    isOnline: false,
+    gpsPermissionGranted: true,
+    currentLocation: { type: 'Point', coordinates: [77.6, 12.9] },
+    locationUpdatedAt: prevVerifiedAt,
+    lastLocationAccuracy: 30,
+    lastVerifiedLocation: {
+      coordinates: [77.6, 12.9],
+      accuracy: 30,
+      confidence: 'GOOD',
+      source: 'BROWSER_WATCH',
+      verifiedAt: prevVerifiedAt,
+    },
+    activeOrderIds: [],
+    async save() {},
+  };
+  const cls121 = classifyGpsAccuracy(121);
+  assert.equal(cls121.confidence, 'WEAK');
+  assert.equal(cls121.isDispatchEligible, false);
+
+  const res = responseRecorder();
+  await toggleOnlineAndHeartbeat(
+    { deliveryPartner: partner, body: { isOnline: true, lat: 22.72, lng: 75.88, accuracy: 121, source: 'AVAILABILITY_TOGGLE', gpsPermissionGranted: true } },
+    res,
+    (err) => { throw err; }
+  );
+  assert.equal(res.statusCode, 200);
+  assert.equal(partner.isOnline, false);
+  assert.equal(res.body.data.gpsDispatchEligible, false);
+  assert.equal(partner.gpsConfidenceLevel, 'WEAK');
+  assert.equal(partner.latestGpsReading.accuracy, 121);
+  assert.deepEqual(partner.lastVerifiedLocation.coordinates, [77.6, 12.9]);
+  assert.equal(partner.lastLocationAccuracy, 30);
+}));
+
+test('GPS accuracy 150m is classified WEAK (>120m), stores latest reading only, and preserves previous verified timestamp without promoting stale fix as live', withEnv({ NODE_ENV: 'production' }, async () => {
   const prevVerifiedAt = new Date(Date.now() - 10 * 60 * 1000);
   const partner = {
     status: 'ACTIVE',
@@ -141,13 +181,14 @@ test('GPS accuracy 150m is classified WEAK (>100m), stores latest reading only, 
   assert.match(res.body.message, /Weak/i);
 }));
 
-test('production never allows DELIVERY_TEST_MODE KYC bypass or >100m GPS accuracy', withEnv({
+test('production never allows DELIVERY_TEST_MODE KYC bypass or >120m GPS accuracy', withEnv({
   NODE_ENV: 'production',
   DELIVERY_TEST_MODE: 'true',
   DELIVERY_DEV_GPS_ACCURACY_THRESHOLD_METERS: '5000',
 }, async () => {
   assert.equal(env.deliveryTestMode, false);
-  assert.equal(env.deliveryGpsAccuracyThresholdMeters, 100);
+  assert.equal(env.MAX_GPS_ACCURACY_METERS, 120);
+  assert.equal(env.deliveryGpsAccuracyThresholdMeters, 120);
   const partner = { status: 'ACTIVE', documents: { verified: false }, isOnline: false, activeOrderIds: [], async save() {} };
   const res = responseRecorder();
   await toggleOnlineAndHeartbeat(
@@ -179,7 +220,7 @@ test('development DELIVERY_TEST_MODE allows active partner without KYC and honor
   assert.equal(res.body.data.kycTestModeBypass, true);
 }));
 
-test('backend independently rejects partial coords, empty strings, zero accuracy, stale capturedAt, and forged client confidence on 108m reading in production', withEnv({ NODE_ENV: 'production' }, async () => {
+test('backend independently rejects partial coords, empty strings, zero accuracy, stale capturedAt, and forged client confidence on 125m reading in production', withEnv({ NODE_ENV: 'production' }, async () => {
   const prevVerifiedAt = new Date(Date.now() - 60000);
   const partner = {
     status: 'ACTIVE',
@@ -243,8 +284,8 @@ test('backend independently rejects partial coords, empty strings, zero accuracy
   assert.equal(staleRes.statusCode, 400);
   assert.equal(staleRes.body.code, 'STALE_GPS_READING');
 
-  // 108m weak reading with forged client confidence & gpsDispatchEligible flags cannot bypass 100m server verification
-  const weak108Res = responseRecorder();
+  // 125m weak reading with forged client confidence & gpsDispatchEligible flags cannot bypass 120m server verification
+  const weak125Res = responseRecorder();
   await toggleOnlineAndHeartbeat(
     {
       deliveryPartner: partner,
@@ -252,21 +293,21 @@ test('backend independently rejects partial coords, empty strings, zero accuracy
         isOnline: true,
         lat: 22.75,
         lng: 75.9,
-        accuracy: 108,
+        accuracy: 125,
         gpsConfidenceLevel: 'GOOD',
         gpsDispatchEligible: true,
         deviceType: 'LAPTOP_WIFI',
         gpsPermissionGranted: true,
       },
     },
-    weak108Res,
+    weak125Res,
     (err) => { throw err; }
   );
-  assert.equal(weak108Res.statusCode, 200);
+  assert.equal(weak125Res.statusCode, 200);
   assert.equal(partner.isOnline, false);
-  assert.equal(weak108Res.body.data.gpsDispatchEligible, false);
+  assert.equal(weak125Res.body.data.gpsDispatchEligible, false);
   assert.equal(partner.gpsConfidenceLevel, 'WEAK');
-  assert.equal(partner.latestGpsReading.accuracy, 108);
+  assert.equal(partner.latestGpsReading.accuracy, 125);
   assert.deepEqual(partner.lastVerifiedLocation.coordinates, [77.64, 12.97]);
   assert.equal(partner.lastVerifiedLocation.accuracy, 35);
   assert.equal(partner.locationUpdatedAt.getTime(), prevVerifiedAt.getTime());

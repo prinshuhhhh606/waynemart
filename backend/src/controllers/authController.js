@@ -14,6 +14,10 @@ const {
   normalizePhoneNumber,
   parseOptionalCoordinates,
 } = require('../services/addressValidationService');
+const {
+  validateLiveGpsInput,
+  applyPartnerGpsReading,
+} = require('../services/gpsTelemetryHelper');
 
 const REFRESH_COOKIE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -308,6 +312,7 @@ async function registerDelivery(req, res, next) {
       bankDetails,
       lat,
       lng,
+      accuracy,
     } = req.body;
     const cleanEmail = String(email || '').toLowerCase().trim();
     const cleanPhone = String(phone || '').trim();
@@ -316,9 +321,30 @@ async function registerDelivery(req, res, next) {
     const cleanLicence = String(drivingLicenceNumber || '').trim();
     const acct = String(bankDetails?.accountNumber || '').trim();
 
+    const accuracyThreshold = env.deliveryGpsAccuracyThresholdMeters;
+    const hasInitialAccuracy = accuracy !== undefined && accuracy !== null && accuracy !== '';
+    let initialGpsCheck = null;
     let validCoords = null;
     if (lat !== undefined && lng !== undefined && lat !== null && lng !== null) {
-      validCoords = parseOptionalCoordinates(lat, lng);
+      if (hasInitialAccuracy) {
+        initialGpsCheck = validateLiveGpsInput({
+          lat,
+          lng,
+          accuracy,
+          capturedAt: req.body?.capturedAt ?? req.body?.timestamp,
+          gracePeriodMs: env.deliveryGpsGracePeriodMs,
+          acceptedLimitMeters: accuracyThreshold,
+        });
+        if (!initialGpsCheck.ok) {
+          return sendError(res, {
+            status: 400,
+            message: initialGpsCheck.message,
+            code: initialGpsCheck.code,
+          });
+        }
+      } else {
+        validCoords = parseOptionalCoordinates(lat, lng);
+      }
     }
 
     const [emailUser, phoneUser] = await Promise.all([
@@ -426,7 +452,7 @@ async function registerDelivery(req, res, next) {
         return sendError(res, { status: 409, message: conflictMsg, code: 'PARTNER_DUPLICATE_CONFLICT' });
       }
 
-      partner = await DeliveryPartner.create({
+      partner = new DeliveryPartner({
         user: user._id,
         fullName: user.name,
         phone: cleanPhone,
@@ -451,6 +477,16 @@ async function registerDelivery(req, res, next) {
         isOnline: false,
         status: 'PENDING_VERIFICATION',
       });
+      if (initialGpsCheck?.ok) {
+        applyPartnerGpsReading({
+          partner,
+          coords: initialGpsCheck.coords,
+          accuracyMeters: initialGpsCheck.accuracy,
+          source: 'REGISTRATION',
+          acceptedLimitMeters: accuracyThreshold,
+        });
+      }
+      await partner.save();
     }
 
     const tokens = await issueAuthTokens(user, req);

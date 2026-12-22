@@ -475,7 +475,7 @@ test('Dispatch Flow 3: Socket.IO disconnected during dispatch -> reconnected imm
   process.env.NODE_ENV = 'production';
   try {
     assert.equal(env.deliveryTestMode, false);
-    assert.equal(env.deliveryGpsAccuracyThresholdMeters, 100);
+    assert.equal(env.deliveryGpsAccuracyThresholdMeters, 120);
 
     const prodHb = await request(app)
       .post('/api/v1/delivery/heartbeat')

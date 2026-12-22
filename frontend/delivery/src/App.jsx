@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { api, SOCKET_URL, CUSTOMER_PORTAL_URL } from './lib/api.js';
 import {
+  MAX_GPS_ACCURACY_METERS,
   createGpsSessionController,
   detectDeviceLocationProfile,
   formatGeolocationError,
@@ -172,7 +173,7 @@ function DeliveryPartnerApp() {
     deliveryTestMode: false,
     kycBypassActive: false,
     preferredAccuracyMeters: 50,
-    gpsAccuracyThresholdMeters: 100,
+    gpsAccuracyThresholdMeters: MAX_GPS_ACCURACY_METERS,
     gpsAcquisitionWindowMs: 30000,
     gpsGracePeriodMs: 120000,
     mapboxConfigured: false,
@@ -188,7 +189,7 @@ function DeliveryPartnerApp() {
   const gpsPingInFlightRef = useRef(false);
   const lastSentFixRef = useRef({ key: '', sentAt: 0 });
   const manualOfflineRef = useRef(false);
-  const gpsAccuracyThresholdRef = useRef(100);
+  const gpsAccuracyThresholdRef = useRef(MAX_GPS_ACCURACY_METERS);
   const gpsAcquisitionWindowRef = useRef(30000);
   const runtimeConfigRef = useRef(runtimeConfig);
   const soundEnabledRef = useRef(soundEnabled);
@@ -306,7 +307,7 @@ function DeliveryPartnerApp() {
       if (d.runtime) {
         setRuntimeConfig(d.runtime);
         if (Number.isFinite(Number(d.runtime.gpsAccuracyThresholdMeters))) {
-          gpsAccuracyThresholdRef.current = Math.max(100, Number(d.runtime.gpsAccuracyThresholdMeters));
+          gpsAccuracyThresholdRef.current = Math.max(MAX_GPS_ACCURACY_METERS, Number(d.runtime.gpsAccuracyThresholdMeters));
         }
         if (Number.isFinite(Number(d.runtime.gpsAcquisitionWindowMs))) {
           gpsAcquisitionWindowRef.current = Math.min(30000, Math.max(2000, Number(d.runtime.gpsAcquisitionWindowMs)));
@@ -708,25 +709,25 @@ function DeliveryPartnerApp() {
 
   const classifyClientGpsConfidence = (accuracyMeters) => {
     const acc = Number(accuracyMeters);
-    const maxAccepted = Math.max(100, Number(gpsAccuracyThresholdRef.current) || 100);
+    const maxAccepted = Math.max(MAX_GPS_ACCURACY_METERS, Number(gpsAccuracyThresholdRef.current) || MAX_GPS_ACCURACY_METERS);
     if (!Number.isFinite(acc) || acc < 0) {
       return { confidence: 'UNKNOWN', label: 'GPS Unavailable', accepted: false };
     }
     if (acc <= 50) {
       return { confidence: 'GOOD', label: 'GPS Accuracy Good (0-50m)', accepted: true };
     }
-    if (acc <= 100) {
-      return { confidence: 'MODERATE', label: 'GPS Accuracy Moderate (51-100m)', accepted: true };
+    if (acc <= MAX_GPS_ACCURACY_METERS) {
+      return { confidence: 'MODERATE', label: `GPS Accuracy Moderate (51-${MAX_GPS_ACCURACY_METERS}m)`, accepted: true };
     }
     if (Number.isFinite(acc) && acc <= maxAccepted) {
-      const confidence = acc <= 50 ? 'GOOD' : acc <= 100 ? 'MODERATE' : 'WEAK';
+      const confidence = acc <= 50 ? 'GOOD' : acc <= MAX_GPS_ACCURACY_METERS ? 'MODERATE' : 'WEAK';
       return {
         confidence,
         label:
           confidence === 'GOOD'
             ? 'GPS Accuracy Good (0-50m)'
             : confidence === 'MODERATE'
-            ? 'GPS Accuracy Moderate (51-100m)'
+            ? `GPS Accuracy Moderate (51-${MAX_GPS_ACCURACY_METERS}m)`
             : `GPS Dev Accepted (${Math.round(acc)}m <= ${maxAccepted}m)`,
         accepted: true,
       };
@@ -814,7 +815,7 @@ function DeliveryPartnerApp() {
             }
             lastSentFixRef.current = { key: fixKey, sentAt: Date.now() };
             if (Number.isFinite(Number(response.accuracyThresholdMeters))) {
-              gpsAccuracyThresholdRef.current = Math.max(100, Number(response.accuracyThresholdMeters));
+              gpsAccuracyThresholdRef.current = Math.max(MAX_GPS_ACCURACY_METERS, Number(response.accuracyThresholdMeters));
             }
             syncTelemetryFromPayload(coordsData, response);
             const limitMeters = gpsAccuracyThresholdRef.current;
@@ -854,7 +855,7 @@ function DeliveryPartnerApp() {
       const d = response.data?.data || {};
       lastSentFixRef.current = { key: fixKey, sentAt: Date.now() };
       if (Number.isFinite(Number(d.accuracyThresholdMeters))) {
-        gpsAccuracyThresholdRef.current = Math.max(100, Number(d.accuracyThresholdMeters));
+        gpsAccuracyThresholdRef.current = Math.max(MAX_GPS_ACCURACY_METERS, Number(d.accuracyThresholdMeters));
       }
       syncTelemetryFromPayload(coordsData, d);
       if (d.gpsDispatchEligible === false) {
@@ -905,7 +906,7 @@ function DeliveryPartnerApp() {
     const ctrl = createGpsSessionController({
       geolocationApi: typeof navigator !== 'undefined' ? navigator.geolocation : null,
       profile: deviceProfile,
-      getAcceptedLimitMeters: () => Math.max(100, Number(gpsAccuracyThresholdRef.current) || 100),
+      getAcceptedLimitMeters: () => Math.max(MAX_GPS_ACCURACY_METERS, Number(gpsAccuracyThresholdRef.current) || MAX_GPS_ACCURACY_METERS),
       getAcquisitionWindowMs: () => gpsAcquisitionWindowRef.current || 30000,
       onSampleUpdate: ({ best, latest, samplesCount, accuracyTrail, isWeak }) => {
         if (unmountedRef.current) return;
@@ -940,7 +941,7 @@ function DeliveryPartnerApp() {
           const serverResult = await pushGpsUpdate(reading, shouldGoOnline ? true : undefined, true);
           if (unmountedRef.current) return;
           const d = serverResult?.data || {};
-          const limitMeters = Math.max(100, Number(d.accuracyThresholdMeters || gpsAccuracyThresholdRef.current) || 100);
+          const limitMeters = Math.max(MAX_GPS_ACCURACY_METERS, Number(d.accuracyThresholdMeters || gpsAccuracyThresholdRef.current) || MAX_GPS_ACCURACY_METERS);
           gpsAccuracyThresholdRef.current = limitMeters;
 
           if (d.gpsDispatchEligible === false || (shouldGoOnline && d.isOnline === false)) {
@@ -1043,7 +1044,7 @@ function DeliveryPartnerApp() {
         latestCoordsRef.current = nextCoords;
         syncTelemetryFromPayload(nextCoords, null);
         const cls = classifyClientGpsConfidence(nextCoords.accuracy);
-        const limitMeters = Math.max(100, Number(gpsAccuracyThresholdRef.current) || 100);
+        const limitMeters = Math.max(MAX_GPS_ACCURACY_METERS, Number(gpsAccuracyThresholdRef.current) || MAX_GPS_ACCURACY_METERS);
         setGpsStatus((prev) => ({
           ...prev,
           state: cls.accepted ? 'ACTIVE' : 'WEAK',
@@ -1787,7 +1788,10 @@ function DeliveryPartnerApp() {
       gpsStatus.state === 'WEAK'
   );
 
-  const effectiveGpsLimit = Math.max(100, Number(runtimeConfig.gpsAccuracyThresholdMeters || gpsAccuracyThresholdRef.current) || 100);
+  const effectiveGpsLimit = Math.max(
+    MAX_GPS_ACCURACY_METERS,
+    Number(runtimeConfig.gpsAccuracyThresholdMeters || gpsAccuracyThresholdRef.current) || MAX_GPS_ACCURACY_METERS
+  );
   const gpsUiStatusLabel =
     gpsStatus.state === 'DENIED'
       ? 'GPS Permission Denied'
@@ -1800,7 +1804,7 @@ function DeliveryPartnerApp() {
         ? `GPS Acquiring (sample ${gpsStatus.samplesCount}/${gpsStatus.maxSamples || deviceProfile.maxSamples})`
         : 'GPS Initializing'
       : gpsStatus.state === 'WEAK' || (Number.isFinite(Number(activeReadingAccuracy)) && Number(activeReadingAccuracy) > effectiveGpsLimit && gpsStatus.state !== 'OFFLINE' && gpsStatus.state !== 'IDLE')
-      ? 'GPS Accuracy Weak (above 100m)'
+      ? `GPS Accuracy Weak (above ${effectiveGpsLimit}m)`
       : partner?.isOnline || gpsStatus.state === 'ACTIVE'
       ? 'GPS Active'
       : 'GPS Idle (Offline)';
@@ -3119,9 +3123,9 @@ function DeliveryPartnerApp() {
                     </div>
                     <div className="grid sm:grid-cols-2 gap-3">
                       <div className="p-4 rounded-2xl space-y-1.5" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                        <div className="font-extrabold">Why does Laptop Wi-Fi show &gt;100m in Production?</div>
+                        <div className="font-extrabold">Why does Laptop Wi-Fi show &gt;{MAX_GPS_ACCURACY_METERS}m in Production?</div>
                         <p className="opacity-80 leading-relaxed">
-                          Desktop and laptop browsers lack dedicated GNSS/GPS chips and rely on Wi-Fi triangulation (typically 105–120m). In production, WayneMart strictly requires verified &le; 100m accuracy; open WayneMart Rider on Android Chrome outdoors or near a window for &le; 50m GNSS precision.
+                          Desktop and laptop browsers lack dedicated GNSS/GPS chips and rely on Wi-Fi triangulation (often above {MAX_GPS_ACCURACY_METERS}m indoors). In production, WayneMart strictly requires verified &le; {MAX_GPS_ACCURACY_METERS}m accuracy; open WayneMart Rider on Android Chrome outdoors or near a window for &le; 50m GNSS precision.
                         </p>
                       </div>
                       <div className="p-4 rounded-2xl space-y-1.5" style={{ backgroundColor: 'var(--bg-elevated)' }}>

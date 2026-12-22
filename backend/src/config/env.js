@@ -3,8 +3,9 @@ const dotenv = require('dotenv');
 
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
+const MAX_GPS_ACCURACY_METERS = 120;
 const PRODUCTION_PREFERRED_GPS_ACCURACY_METERS = 50;
-const PRODUCTION_GPS_ACCURACY_LIMIT_METERS = 100;
+const PRODUCTION_GPS_ACCURACY_LIMIT_METERS = MAX_GPS_ACCURACY_METERS;
 
 function getRuntimeNodeEnv() {
   return process.env.NODE_ENV || 'development';
@@ -18,8 +19,8 @@ function getEffectiveDeliveryTestMode() {
 
 function getEffectiveDeliveryGpsThresholdMeters() {
   const rawProd = Number(process.env.DELIVERY_GPS_ACCURACY_THRESHOLD_METERS);
-  // Production keeps 50m as preferred target and accepts genuine live readings up to 100m
-  // (never allowing legacy =50 env overrides or >100m unverified fixes in production)
+  // Production keeps 50m as preferred target and accepts genuine live readings up to 120m
+  // (never allowing legacy =50/100 env overrides or >120m unverified fixes in production)
   if (getRuntimeNodeEnv() === 'production') {
     return Number.isFinite(rawProd) && rawProd >= PRODUCTION_GPS_ACCURACY_LIMIT_METERS
       ? PRODUCTION_GPS_ACCURACY_LIMIT_METERS
@@ -90,6 +91,7 @@ const env = {
   get deliveryTestMode() {
     return getEffectiveDeliveryTestMode();
   },
+  MAX_GPS_ACCURACY_METERS,
   get deliveryGpsAccuracyThresholdMeters() {
     return getEffectiveDeliveryGpsThresholdMeters();
   },

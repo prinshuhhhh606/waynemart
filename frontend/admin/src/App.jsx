@@ -1422,7 +1422,7 @@ function AdminCommandCenter() {
                   <p className="text-xs opacity-75">
                     Mode: <strong>{dispatchData.runtime?.nodeEnv || 'dev'}</strong> · KYC Test Bypass:{' '}
                     <strong>{dispatchData.runtime?.deliveryTestMode ? 'ACTIVE' : 'DISABLED'}</strong> · GPS Accuracy Limit:{' '}
-                    <strong>{dispatchData.runtime?.gpsAccuracyThresholdMeters ?? 50}m</strong> · 2dsphere Index:{' '}
+                    <strong>{dispatchData.runtime?.gpsAccuracyThresholdMeters ?? 120}m</strong> · 2dsphere Index:{' '}
                     <strong>{dispatchData.runtime?.geoIndex?.status || 'VERIFIED'}</strong>
                   </p>
                 </div>
@@ -1508,7 +1508,7 @@ function AdminCommandCenter() {
                         <div><strong>Partner Location:</strong> {fmtCoords(partnerCoordsObj)}</div>
                         <div><strong>Partner → Store Distance:</strong> {partnerDistKm !== null ? `${Number(partnerDistKm).toFixed(2)} km` : 'N/A'}</div>
                         <div><strong>Store → Customer Distance:</strong> {custDistKm !== null ? `${Number(custDistKm).toFixed(2)} km` : 'N/A'}</div>
-                        <div><strong>GPS Accuracy:</strong> {gpsAccuracy !== null ? `${Math.round(gpsAccuracy)}m` : 'N/A'} (limit {a.gpsAccuracyThresholdMeters || 50}m)</div>
+                        <div><strong>GPS Accuracy:</strong> {gpsAccuracy !== null ? `${Math.round(gpsAccuracy)}m` : 'N/A'} (limit {a.gpsAccuracyThresholdMeters || 120}m)</div>
                         <div><strong>Partner Online Status:</strong> {activePartnerObj ? `${activePartnerObj.fullName} (${partnerOnline ? 'ONLINE' : 'OFFLINE'})` : 'None matched'}</div>
                         <div><strong>KYC Test-Mode Bypass:</strong> {a.kycTestModeActive ? (kycBypass ? 'ACTIVE (BYPASSED)' : 'DEV MODE (KYC VERIFIED)') : 'DISABLED (PROD STRICT)'}</div>
                         <div><strong>10 KM Eligibility:</strong> {eligible10Km ? `ELIGIBLE (≤ ${a.searchRadiusKm || 10} KM)` : 'INELIGIBLE / NONE FOUND'}</div>

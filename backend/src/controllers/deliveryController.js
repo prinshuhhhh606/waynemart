@@ -136,8 +136,31 @@ async function registerDeliveryPartner(req, res, next) {
     const cleanVehicle = vehicleNumber ? String(vehicleNumber).trim().toUpperCase() : '';
     const cleanLicence = String(drivingLicenceNumber || '').trim();
     const cleanGovtNum = String(governmentIdNumber || '').trim();
-    const initialCoords = parseOptionalCoordinates(lat, lng);
-    const parsedAccuracy = accuracy !== undefined && accuracy !== null && accuracy !== '' ? Number(accuracy) : null;
+    const accuracyThreshold = env.deliveryGpsAccuracyThresholdMeters;
+    const hasInitialAccuracy = accuracy !== undefined && accuracy !== null && accuracy !== '';
+    let initialGpsCheck = null;
+    let initialCoords = null;
+    if (lat !== undefined && lng !== undefined && lat !== null && lng !== null) {
+      if (hasInitialAccuracy) {
+        initialGpsCheck = validateLiveGpsInput({
+          lat,
+          lng,
+          accuracy,
+          capturedAt: req.body?.capturedAt ?? req.body?.timestamp,
+          gracePeriodMs: env.deliveryGpsGracePeriodMs,
+          acceptedLimitMeters: accuracyThreshold,
+        });
+        if (!initialGpsCheck.ok) {
+          return sendError(res, {
+            status: 400,
+            message: initialGpsCheck.message,
+            code: initialGpsCheck.code,
+          });
+        }
+      } else {
+        initialCoords = parseOptionalCoordinates(lat, lng);
+      }
+    }
 
     const existing = await DeliveryPartner.findOne({ user: req.user._id });
 
@@ -232,11 +255,19 @@ async function registerDeliveryPartner(req, res, next) {
         if (bankDetails.upiId) existing.bankDetails.upiId = bankDetails.upiId;
         updatedFields.push('bankDetails');
       }
-      if (!hasValidGeoPoint(existing.currentLocation) && initialCoords) {
+      if (initialGpsCheck?.ok) {
+        applyPartnerGpsReading({
+          partner: existing,
+          coords: initialGpsCheck.coords,
+          accuracyMeters: initialGpsCheck.accuracy,
+          source: 'REGISTRATION',
+          acceptedLimitMeters: accuracyThreshold,
+        });
+        updatedFields.push('currentLocation');
+      } else if (!hasValidGeoPoint(existing.currentLocation) && initialCoords) {
         existing.currentLocation = { type: 'Point', coordinates: initialCoords };
         existing.locationUpdatedAt = new Date();
         existing.gpsPermissionGranted = true;
-        if (Number.isFinite(parsedAccuracy) && parsedAccuracy >= 0) existing.lastLocationAccuracy = parsedAccuracy;
         updatedFields.push('currentLocation');
       }
       if (updatedFields.length) await existing.save();
@@ -277,7 +308,7 @@ async function registerDeliveryPartner(req, res, next) {
     const acct = String(bankDetails?.accountNumber || '').trim();
     const resolvedVehicleNumber =
       cleanVehicle || `KA01SW${Math.floor(1000 + Math.random() * 9000)}`;
-    const partner = await DeliveryPartner.create({
+    const partner = new DeliveryPartner({
       user: req.user._id,
       fullName: String(fullName || req.user.name || '').trim(),
       phone: cleanPhone || '9999999999',
@@ -302,11 +333,20 @@ async function registerDeliveryPartner(req, res, next) {
             currentLocation: { type: 'Point', coordinates: initialCoords },
             locationUpdatedAt: new Date(),
             gpsPermissionGranted: true,
-            ...(Number.isFinite(parsedAccuracy) && parsedAccuracy >= 0 ? { lastLocationAccuracy: parsedAccuracy } : {}),
           }
         : {}),
       status: 'PENDING_VERIFICATION',
     });
+    if (initialGpsCheck?.ok) {
+      applyPartnerGpsReading({
+        partner,
+        coords: initialGpsCheck.coords,
+        accuracyMeters: initialGpsCheck.accuracy,
+        source: 'REGISTRATION',
+        acceptedLimitMeters: accuracyThreshold,
+      });
+    }
+    await partner.save();
 
     await FleetVehicle.findOneAndUpdate(
       { vehicleNumber: partner.vehicleNumber },
