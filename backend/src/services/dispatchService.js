@@ -699,8 +699,31 @@ async function initiateAutoDispatch(orderId) {
 }
 
 async function respondToAssignment({ assignmentId, partnerId, decision, rejectionReason = '' }) {
-  const assignment = await DeliveryAssignment.findOne({ _id: assignmentId, currentCandidate: partnerId });
+  const assignment = await DeliveryAssignment.findById(assignmentId);
   if (!assignment) {
+    const err = new Error('Active delivery offer not found for your account');
+    err.status = 404;
+    throw err;
+  }
+
+  // Idempotent repeat ACCEPT for the exact same already-assigned rider prevents double-tap 409/404 races.
+  if (
+    decision === 'ACCEPT' &&
+    assignment.assignedPartner &&
+    String(assignment.assignedPartner) === String(partnerId) &&
+    ['ASSIGNED', 'COMPLETED'].includes(assignment.status)
+  ) {
+    const existingOrder = await QuickOrder.findById(assignment.order);
+    return { assignment, order: existingOrder, alreadyAccepted: true };
+  }
+
+  if (String(assignment.currentCandidate || '') !== String(partnerId)) {
+    if (assignment.status === 'ASSIGNED' && assignment.assignedPartner) {
+      const err = new Error('Order Already Assigned to another rider');
+      err.status = 409;
+      err.code = 'ORDER_ALREADY_ASSIGNED';
+      throw err;
+    }
     const err = new Error('Active delivery offer not found for your account');
     err.status = 404;
     throw err;
@@ -715,6 +738,7 @@ async function respondToAssignment({ assignmentId, partnerId, decision, rejectio
   ) {
     const err = new Error('Delivery offer already expired or responded to');
     err.status = 409;
+    err.code = 'OFFER_EXPIRED';
     throw err;
   }
 

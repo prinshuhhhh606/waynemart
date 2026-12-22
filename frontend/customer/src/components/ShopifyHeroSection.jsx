@@ -105,7 +105,7 @@ export function ShopifyHeroSection({ stores }) {
       <section className="themed-card rounded-[28px] py-5 overflow-hidden space-y-3">
         <div className="px-6 flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs sm:text-sm font-bold" style={{ color: 'var(--text-muted)' }}>
-            Order everywhere you crave. Local dark stores, artisan bakehouses, and licensed wellness hubs.
+            Order everywhere you crave. Local grocery hubs, artisan bakehouses, and licensed wellness stores.
           </p>
           <span className="text-[11px] font-extrabold uppercase tracking-wider px-3 py-1 rounded-full" style={{ backgroundColor: 'var(--bg-pill-soft)' }}>
             {stores.length} Active Local Partners

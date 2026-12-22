@@ -1156,7 +1156,7 @@ function SellerConsole() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="sticky top-0 z-40 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-white shadow-lg" style={{ backgroundColor: 'var(--bg-nav)' }}>
+      <header className="sticky top-0 z-40 px-3 sm:px-4 py-2.5 lg:py-0 lg:h-14 flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-white shadow-lg" style={{ backgroundColor: 'var(--bg-nav)' }}>
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             onClick={() => setMobileNavOpen((v) => !v)}
@@ -1218,12 +1218,12 @@ function SellerConsole() {
         </div>
       )}
 
-      <div className="flex-1 flex">
+      <div className="flex-1 flex items-start">
         <aside
-          className={`hidden lg:flex flex-col shrink-0 border-r transition-all duration-300 ${sidebarCollapsed ? 'w-20' : 'w-64'}`}
+          className={`hidden lg:flex lg:flex-col lg:sticky lg:top-14 lg:h-[calc(100vh-3.5rem)] lg:self-start overflow-y-auto shrink-0 border-r transition-all duration-300 ${sidebarCollapsed ? 'w-20' : 'w-64'}`}
           style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
         >
-          <div className="p-3 space-y-1 flex-1">
+          <div className="p-3 space-y-1 flex-1 overflow-y-auto">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -1250,6 +1250,12 @@ function SellerConsole() {
               );
             })}
           </div>
+          {!sidebarCollapsed && activeStore && (
+            <div className="mt-auto p-3 border-t text-[11px]" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="font-bold truncate">{activeStore.name}</div>
+              <div className="opacity-70">{activeStore.status} · {activeStore.isOpen ? 'Store Open' : 'Store Closed'}</div>
+            </div>
+          )}
         </aside>
 
         {mobileNavOpen && (

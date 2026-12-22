@@ -61,11 +61,11 @@ const ROLE_THEMES = {
     Icon: ShoppingBag,
     loginTitle: 'Welcome back to WayneMart',
     registerTitle: 'Create your Customer account',
-    loginSub: 'Shop nearby dark stores, track live GPS deliveries, and manage your saved addresses.',
-    registerSub: 'Sign up in seconds for express multi-store delivery, wallet cashback, and real-time order updates.',
+    loginSub: 'Shop fresh groceries & daily essentials from nearby local stores with fast doorstep delivery.',
+    registerSub: 'Sign up in seconds for express multi-store shopping, wallet rewards, and live doorstep tracking.',
     highlights: [
-      'Multi-store express basket with atomic stock protection',
-      'Live Socket.IO rider map tracking & instant GST invoices',
+      'Order from multiple local stores in one express checkout',
+      'Live delivery rider map tracking & instant order invoices',
       'Saved delivery addresses, wishlist & referral wallet rewards',
     ],
     accentBg: 'var(--bg-accent)',
@@ -79,7 +79,7 @@ const ROLE_THEMES = {
     Icon: Store,
     loginTitle: 'Seller Studio Sign In',
     registerTitle: 'Apply to Become a WayneMart Seller',
-    loginSub: 'Access your dark-store catalogue, real-time incoming orders, inventory & payouts.',
+    loginSub: 'Manage your store catalog, incoming express orders, inventory & payouts in one place.',
     registerSub: 'Submit your merchant & store details. Our team verifies your store application before going live.',
     highlights: [
       'Dedicated Seller Studio for catalogue, inventory & batch expiry',
@@ -496,8 +496,8 @@ export function RoleAuthPage({
           </div>
 
           <div className="pt-4 border-t border-white/15 text-[11px] text-white/70 flex flex-wrap items-center justify-between gap-2 relative z-10">
-            <span>JWT + Refresh Token Rotation</span>
-            <span>Role-Isolated Access</span>
+            <span>Express Doorstep Delivery</span>
+            <span>Verified Local Stores</span>
           </div>
         </div>
 

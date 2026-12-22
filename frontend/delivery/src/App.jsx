@@ -60,8 +60,13 @@ function consumeSsoHash(tokenKey, refreshKey) {
   }
 }
 
-const OfferExpiryCountdown = React.memo(function OfferExpiryCountdown({ expiresAt }) {
+const OfferExpiryCountdown = React.memo(function OfferExpiryCountdown({ expiresAt, onExpire }) {
   const [nowMs, setNowMs] = useState(Date.now());
+  const expiredNotifiedRef = useRef(false);
+
+  useEffect(() => {
+    expiredNotifiedRef.current = false;
+  }, [expiresAt]);
 
   useEffect(() => {
     const timerId = setInterval(() => setNowMs(Date.now()), 1000);
@@ -69,6 +74,14 @@ const OfferExpiryCountdown = React.memo(function OfferExpiryCountdown({ expiresA
   }, []);
 
   const secondsLeft = Math.max(0, Math.floor((new Date(expiresAt).getTime() - nowMs) / 1000));
+
+  useEffect(() => {
+    if (secondsLeft === 0 && !expiredNotifiedRef.current && typeof onExpire === 'function') {
+      expiredNotifiedRef.current = true;
+      onExpire();
+    }
+  }, [secondsLeft, onExpire]);
+
   return (
     <span className="flex items-center gap-1 text-xs font-extrabold text-red-700">
       <Clock className="w-3.5 h-3.5" /> {secondsLeft}s left
@@ -153,6 +166,8 @@ function DeliveryPartnerApp() {
 
   const [rejectOfferTarget, setRejectOfferTarget] = useState(null);
   const [rejectOfferReason, setRejectOfferReason] = useState('Distance too far');
+  const [respondingAssignmentId, setRespondingAssignmentId] = useState('');
+  const respondingOfferIdsRef = useRef(new Set());
   const [issueOrderTarget, setIssueOrderTarget] = useState(null);
   const [issueAction, setIssueAction] = useState('RETURN_TO_STORE');
   const [issueReason, setIssueReason] = useState('');
@@ -1561,15 +1576,42 @@ function DeliveryPartnerApp() {
     }
   };
 
+  const expireClientOffer = (offerLike) => {
+    if (!offerLike?._id) return;
+    const id = String(offerLike._id);
+    const key = getOfferIdentityKey(offerLike) || id;
+    handledOfferKeysRef.current.add(key);
+    setOffers((prev) => prev.filter((o) => String(o._id) !== id || getOfferIdentityKey(o) !== key));
+    setIncomingOffer((current) =>
+      current && String(current._id) === id && getOfferIdentityKey(current) === key ? null : current
+    );
+    setRejectOfferTarget((current) =>
+      current && String(current._id) === id && getOfferIdentityKey(current) === key ? null : current
+    );
+  };
+
   const handleOfferDecision = async (assignmentId, decision, rejectionReason) => {
+    const id = String(assignmentId || '');
+    if (!id || respondingOfferIdsRef.current.has(id)) return;
+    const activeOffer =
+      (incomingOffer && String(incomingOffer._id) === id ? incomingOffer : null) ||
+      offers.find((o) => String(o._id) === id) ||
+      (rejectOfferTarget && String(rejectOfferTarget._id) === id ? rejectOfferTarget : null);
+    const offerKey = getOfferIdentityKey(activeOffer) || id;
+
+    if (activeOffer?.currentOfferExpiresAt && new Date(activeOffer.currentOfferExpiresAt).getTime() <= Date.now()) {
+      expireClientOffer(activeOffer);
+      notify('Offer timer expired — searching next eligible partner.');
+      loadDashboard({ silent: true });
+      return;
+    }
+
+    respondingOfferIdsRef.current.add(id);
+    setRespondingAssignmentId(id);
     try {
-      const activeOffer =
-        (incomingOffer && String(incomingOffer._id) === String(assignmentId) ? incomingOffer : null) ||
-        offers.find((o) => String(o._id) === String(assignmentId));
-      const offerKey = getOfferIdentityKey(activeOffer) || String(assignmentId);
-      await api.post(`/delivery/assignments/${assignmentId}/respond`, { decision, rejectionReason });
+      await api.post(`/delivery/assignments/${id}/respond`, { decision, rejectionReason });
       handledOfferKeysRef.current.add(offerKey);
-      setOffers((prev) => prev.filter((o) => String(o._id) !== String(assignmentId)));
+      setOffers((prev) => prev.filter((o) => String(o._id) !== id));
       setRejectOfferTarget(null);
       setIncomingOffer(null);
       notify(
@@ -1578,16 +1620,17 @@ function DeliveryPartnerApp() {
       );
       await loadDashboard();
     } catch (err) {
-      notify(err?.response?.data?.message || 'Could not respond to offer');
+      notify(err?.response?.data?.message || 'Offer expired or already assigned.');
       if ([404, 409].includes(err?.response?.status)) {
-        const activeOffer =
-          (incomingOffer && String(incomingOffer._id) === String(assignmentId) ? incomingOffer : null) ||
-          offers.find((o) => String(o._id) === String(assignmentId));
-        handledOfferKeysRef.current.add(getOfferIdentityKey(activeOffer) || String(assignmentId));
-        setIncomingOffer(null);
-        setRejectOfferTarget(null);
+        handledOfferKeysRef.current.add(offerKey);
+        setOffers((prev) => prev.filter((o) => String(o._id) !== id));
+        setIncomingOffer((current) => (current && String(current._id) === id ? null : current));
+        setRejectOfferTarget((current) => (current && String(current._id) === id ? null : current));
       }
       await loadDashboard();
+    } finally {
+      respondingOfferIdsRef.current.delete(id);
+      if (!unmountedRef.current) setRespondingAssignmentId('');
     }
   };
 
@@ -1845,7 +1888,7 @@ function DeliveryPartnerApp() {
           <span className="px-3 py-1 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-900">
             10KM DISPATCH • #{offer.order?.orderNumber}
           </span>
-          <OfferExpiryCountdown expiresAt={offer.currentOfferExpiresAt} />
+          <OfferExpiryCountdown expiresAt={offer.currentOfferExpiresAt} onExpire={() => expireClientOffer(offer)} />
         </div>
         <div className="text-[11px] opacity-70 break-all">
           Order ID: {String(offer.order?._id || '—')}
@@ -1902,22 +1945,24 @@ function DeliveryPartnerApp() {
         <div className="grid grid-cols-2 gap-2.5 pt-1">
           <button
             type="button"
+            disabled={respondingAssignmentId === offer._id}
             onClick={() => {
               setIncomingOffer(null);
               setRejectOfferTarget(offer);
               setRejectOfferReason('Distance too far');
             }}
-            className="py-2.5 rounded-full text-xs font-bold bg-red-100 text-red-800 cursor-pointer"
+            className="py-2.5 rounded-full text-xs font-bold bg-red-100 text-red-800 cursor-pointer disabled:opacity-55"
           >
             Reject
           </button>
           <button
             type="button"
+            disabled={respondingAssignmentId === offer._id}
             onClick={() => handleOfferDecision(offer._id, 'ACCEPT')}
-            className="py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
+            className="py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer disabled:opacity-55"
             style={{ backgroundColor: 'var(--botanical)' }}
           >
-            Accept Delivery
+            {respondingAssignmentId === offer._id ? 'Accepting...' : 'Accept Delivery'}
           </button>
         </div>
       </div>
@@ -3209,7 +3254,7 @@ function DeliveryPartnerApp() {
                   </p>
                 </div>
                 {incomingOffer.currentOfferExpiresAt && (
-                  <OfferExpiryCountdown expiresAt={incomingOffer.currentOfferExpiresAt} />
+                  <OfferExpiryCountdown expiresAt={incomingOffer.currentOfferExpiresAt} onExpire={() => expireClientOffer(incomingOffer)} />
                 )}
               </div>
 
@@ -3262,21 +3307,23 @@ function DeliveryPartnerApp() {
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
+                  disabled={respondingAssignmentId === incomingOffer._id}
                   onClick={() => {
                     setRejectOfferTarget(incomingOffer);
                     setIncomingOffer(null);
                   }}
-                  className="py-3 rounded-full text-sm font-bold bg-red-100 text-red-800 cursor-pointer"
+                  className="py-3 rounded-full text-sm font-bold bg-red-100 text-red-800 cursor-pointer disabled:opacity-55"
                 >
                   Reject
                 </button>
                 <button
                   type="button"
+                  disabled={respondingAssignmentId === incomingOffer._id}
                   onClick={() => handleOfferDecision(incomingOffer._id, 'ACCEPT')}
-                  className="py-3 rounded-full text-sm font-extrabold text-white cursor-pointer"
+                  className="py-3 rounded-full text-sm font-extrabold text-white cursor-pointer disabled:opacity-55"
                   style={{ backgroundColor: 'var(--botanical)' }}
                 >
-                  Accept Request
+                  {respondingAssignmentId === incomingOffer._id ? 'Accepting...' : 'Accept Request'}
                 </button>
               </div>
             </section>
@@ -3315,10 +3362,11 @@ function DeliveryPartnerApp() {
               <div className="flex justify-end gap-2">
                 <button onClick={() => setRejectOfferTarget(null)} className="px-4 py-2 rounded-full text-xs font-bold border cursor-pointer">Cancel</button>
                 <button
+                  disabled={respondingAssignmentId === rejectOfferTarget._id}
                   onClick={() => handleOfferDecision(rejectOfferTarget._id, 'REJECT', rejectOfferReason)}
-                  className="px-4 py-2 rounded-full text-xs font-bold bg-red-700 text-white cursor-pointer"
+                  className="px-4 py-2 rounded-full text-xs font-bold bg-red-700 text-white cursor-pointer disabled:opacity-55"
                 >
-                  Confirm Reject
+                  {respondingAssignmentId === rejectOfferTarget._id ? 'Declining...' : 'Confirm Reject'}
                 </button>
               </div>
             </div>

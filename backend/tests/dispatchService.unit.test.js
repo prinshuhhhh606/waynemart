@@ -1,7 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const DeliveryAssignment = require('../src/models/DeliveryAssignment');
 const DeliveryPartner = require('../src/models/DeliveryPartner');
-const { ensureDispatchGeoIndex, findEligibleCandidates } = require('../src/services/dispatchService');
+const QuickOrder = require('../src/models/QuickOrder');
+const { ensureDispatchGeoIndex, findEligibleCandidates, respondToAssignment } = require('../src/services/dispatchService');
 const { haversineDistanceKm } = require('../src/services/pricingService');
 const {
   computeRouteStats,
@@ -342,4 +344,54 @@ test('dispatch startup creates the required 2dsphere index when it is absent', a
   assert.deepEqual(createdIndex.keys, { currentLocation: '2dsphere' });
   assert.equal(result.created, true);
   assert.equal(result.name, 'currentLocation_2dsphere');
+});
+
+test('respondToAssignment handles duplicate ACCEPT idempotently for assigned rider and returns 409 for competing rider or expired offer', async (t) => {
+  const originalFindById = DeliveryAssignment.findById;
+  const originalOrderFindById = QuickOrder.findById;
+
+  t.after(() => {
+    DeliveryAssignment.findById = originalFindById;
+    QuickOrder.findById = originalOrderFindById;
+  });
+
+  const assignedAssignment = {
+    _id: 'assign-1',
+    order: 'order-1',
+    status: 'ASSIGNED',
+    assignedPartner: 'partner-same',
+    currentCandidate: null,
+    attempts: [{ partner: 'partner-same', status: 'ACCEPTED', expiresAt: new Date(Date.now() + 20000) }],
+  };
+  DeliveryAssignment.findById = async () => assignedAssignment;
+  QuickOrder.findById = async () => ({ _id: 'order-1', orderNumber: 'SWY-TEST-1' });
+
+  // Duplicate ACCEPT by the same assigned partner -> idempotent success (no spurious 404/409)
+  const repeatRes = await respondToAssignment({
+    assignmentId: 'assign-1',
+    partnerId: 'partner-same',
+    decision: 'ACCEPT',
+  });
+  assert.equal(repeatRes.alreadyAccepted, true);
+  assert.equal(repeatRes.order._id, 'order-1');
+
+  // Competing rider trying to accept an already-assigned order -> 409 ORDER_ALREADY_ASSIGNED
+  await assert.rejects(
+    () => respondToAssignment({ assignmentId: 'assign-1', partnerId: 'partner-other', decision: 'ACCEPT' }),
+    (err) => err.status === 409 && err.code === 'ORDER_ALREADY_ASSIGNED'
+  );
+
+  // Expired attempt -> 409 OFFER_EXPIRED
+  DeliveryAssignment.findById = async () => ({
+    _id: 'assign-2',
+    order: 'order-2',
+    status: 'OFFERED',
+    assignedPartner: null,
+    currentCandidate: 'partner-same',
+    attempts: [{ partner: 'partner-same', status: 'OFFERED', expiresAt: new Date(Date.now() - 5000) }],
+  });
+  await assert.rejects(
+    () => respondToAssignment({ assignmentId: 'assign-2', partnerId: 'partner-same', decision: 'ACCEPT' }),
+    (err) => err.status === 409 && err.code === 'OFFER_EXPIRED'
+  );
 });
