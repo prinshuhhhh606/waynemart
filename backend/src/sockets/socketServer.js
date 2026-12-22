@@ -9,7 +9,7 @@ const DeliveryAssignment = require('../models/DeliveryAssignment');
 const { ADMIN_ROLES } = require('../middleware/authorizeRole');
 const { isValidCoordinates, updateOrderTrackingTelemetry } = require('../services/trackingService');
 const { buildOfferPayload } = require('../services/dispatchService');
-const { classifyGpsAccuracy, normalizeLocationSource } = require('../services/gpsTelemetryHelper');
+const { classifyGpsAccuracy, normalizeLocationSource, validateLiveGpsInput } = require('../services/gpsTelemetryHelper');
 
 function initSocketServer(httpServer) {
   const io = new Server(httpServer, {
@@ -177,19 +177,22 @@ function initSocketServer(httpServer) {
       }
 
       try {
-        const coords = [Number(lng), Number(lat)];
-        if (!isValidCoordinates(coords)) {
-          ack({ ok: false, code: 'INVALID_COORDINATES' });
+        const gpsCheck = validateLiveGpsInput({
+          lat,
+          lng,
+          accuracy,
+          heading,
+          speedKmh,
+          gracePeriodMs: env.deliveryGpsGracePeriodMs,
+          acceptedLimitMeters: env.deliveryGpsAccuracyThresholdMeters,
+        });
+        if (!gpsCheck.ok) {
+          ack({ ok: false, code: gpsCheck.code, message: gpsCheck.message });
           return;
         }
 
-        const accuracyMeters = Number(accuracy);
-        const maxAcceptableGpsRangeMeters = Math.max(5000, env.deliveryGpsAccuracyThresholdMeters);
-        if (!Number.isFinite(accuracyMeters) || accuracyMeters < 0 || accuracyMeters > maxAcceptableGpsRangeMeters) {
-          ack({ ok: false, code: 'INVALID_GPS_ACCURACY' });
-          return;
-        }
-
+        const coords = gpsCheck.coords;
+        const accuracyMeters = gpsCheck.accuracy;
         const updatedAt = new Date();
         const normalizedSource = normalizeLocationSource(source, 'SOCKET_PING');
         const gpsClass = classifyGpsAccuracy(accuracyMeters, env.deliveryGpsAccuracyThresholdMeters);
@@ -217,7 +220,7 @@ function initSocketServer(httpServer) {
           setFields.lastVerifiedLocation = {
             coordinates: coords,
             accuracy: accuracyMeters,
-            confidence: gpsClass.confidence === 'GOOD' ? 'GOOD' : 'MODERATE',
+            confidence: gpsClass.confidence,
             source: normalizedSource,
             verifiedAt: updatedAt,
           };

@@ -18,6 +18,7 @@ const { parseOptionalCoordinates, hasValidGeoPoint } = require('../services/addr
 const { haversineDistanceKm } = require('../services/pricingService');
 const {
   PREFERRED_GPS_ACCURACY_METERS,
+  validateLiveGpsInput,
   applyPartnerGpsReading,
   buildPartnerLocationState,
 } = require('../services/gpsTelemetryHelper');
@@ -677,38 +678,36 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
     }
 
     const accuracyThreshold = env.deliveryGpsAccuracyThresholdMeters;
-    const maxAcceptableGpsRangeMeters = Math.max(5000, accuracyThreshold);
     let gpsAccuracyDispatchEligible = true;
     let hasGpsAccuracyReading = false;
     let reportedAccuracy = null;
     let readingClassification = null;
 
-    if (lat !== undefined && lng !== undefined) {
-      const candidateCoords = [Number(lng), Number(lat)];
-      if (!isValidCoordinates(candidateCoords)) {
+    if (lat !== undefined || lng !== undefined || accuracy !== undefined) {
+      const gpsCheck = validateLiveGpsInput({
+        lat,
+        lng,
+        accuracy,
+        heading,
+        speedKmh,
+        capturedAt: req.body?.capturedAt,
+        gracePeriodMs: env.deliveryGpsGracePeriodMs,
+        acceptedLimitMeters: accuracyThreshold,
+      });
+      if (!gpsCheck.ok) {
         return sendError(res, {
           status: 400,
-          message: 'Invalid GPS coordinates received',
-          code: 'INVALID_COORDINATES',
+          message: gpsCheck.message,
+          code: gpsCheck.code,
         });
       }
-      const parsedAccuracy = accuracy === null || accuracy === '' ? NaN : Number(accuracy);
-      if (!Number.isFinite(parsedAccuracy) || parsedAccuracy < 0 || parsedAccuracy > maxAcceptableGpsRangeMeters) {
-        return sendError(res, { status: 400, message: 'GPS accuracy reading is invalid', code: 'INVALID_GPS_ACCURACY' });
-      }
-      if (heading !== undefined && (!Number.isFinite(Number(heading)) || Number(heading) < 0 || Number(heading) >= 360)) {
-        return sendError(res, { status: 400, message: 'Invalid GPS heading', code: 'INVALID_HEADING' });
-      }
-      if (speedKmh !== undefined && (!Number.isFinite(Number(speedKmh)) || Number(speedKmh) < 0 || Number(speedKmh) > 250)) {
-        return sendError(res, { status: 400, message: 'Invalid GPS speed', code: 'INVALID_SPEED' });
-      }
 
-      reportedAccuracy = parsedAccuracy;
+      reportedAccuracy = gpsCheck.accuracy;
       hasGpsAccuracyReading = true;
       readingClassification = applyPartnerGpsReading({
         partner,
-        coords: candidateCoords,
-        accuracyMeters: parsedAccuracy,
+        coords: gpsCheck.coords,
+        accuracyMeters: gpsCheck.accuracy,
         source: source || (isOnline !== undefined ? 'AVAILABILITY_TOGGLE' : 'BROWSER_SYNC'),
         heading,
         speedKmh,

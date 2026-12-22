@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { io } from 'socket.io-client';
 import {
@@ -32,6 +32,12 @@ import {
   PackageCheck,
 } from 'lucide-react';
 import { api, SOCKET_URL, CUSTOMER_PORTAL_URL } from './lib/api.js';
+import {
+  acquireBestGpsReading,
+  detectDeviceLocationProfile,
+  formatGeolocationError,
+  isValidBrowserReading,
+} from './lib/gpsAcquisition.js';
 import { ThemeProvider, ThemeSwitcher } from './context/ThemeContext.jsx';
 import { ApiErrorBanner, DeliveryDashboardSkeleton, SkeletonBox, useDelayedLoading } from './components/Skeleton.jsx';
 
@@ -156,8 +162,14 @@ function DeliveryPartnerApp() {
   const handledOfferKeysRef = useRef(new Set());
   const ackedOfferKeysRef = useRef(new Set());
   const socketConnectedRef = useRef(false);
+  const acquisitionAbortRef = useRef(null);
+  const retryTimerRef = useRef(null);
+  const retryAttemptRef = useRef(0);
+  const pendingOnlineIntentRef = useRef(false);
+  const unmountedRef = useRef(false);
   const [socketConnected, setSocketConnected] = useState(false);
   const [toast, setToast] = useState('');
+  const deviceProfile = useMemo(() => detectDeviceLocationProfile(), []);
 
   const getOfferIdentityKey = (offerLike) => {
     if (!offerLike) return '';
@@ -574,6 +586,34 @@ function DeliveryPartnerApp() {
     }
   };
 
+  const clearGpsTimersAndAbort = () => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    if (acquisitionAbortRef.current) {
+      try {
+        acquisitionAbortRef.current.abort();
+      } catch {}
+      acquisitionAbortRef.current = null;
+    }
+  };
+
+  const stopAllGpsActivity = () => {
+    pendingOnlineIntentRef.current = false;
+    retryAttemptRef.current = 0;
+    clearGpsTimersAndAbort();
+    clearGpsWatcher();
+  };
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      stopAllGpsActivity();
+    };
+  }, []);
+
   const classifyClientGpsConfidence = (accuracyMeters) => {
     const acc = Number(accuracyMeters);
     const maxAccepted = Math.max(100, Number(gpsAccuracyThresholdRef.current) || 100);
@@ -586,10 +626,23 @@ function DeliveryPartnerApp() {
     if (acc <= 100) {
       return { confidence: 'MODERATE', label: 'GPS Accuracy Moderate (51-100m)', accepted: true };
     }
+    if (Number.isFinite(acc) && acc <= maxAccepted) {
+      const confidence = acc <= 50 ? 'GOOD' : acc <= 100 ? 'MODERATE' : 'WEAK';
+      return {
+        confidence,
+        label:
+          confidence === 'GOOD'
+            ? 'GPS Accuracy Good (0-50m)'
+            : confidence === 'MODERATE'
+            ? 'GPS Accuracy Moderate (51-100m)'
+            : `GPS Dev Accepted (${Math.round(acc)}m <= ${maxAccepted}m)`,
+        accepted: true,
+      };
+    }
     return {
       confidence: 'WEAK',
-      label: 'GPS Accuracy Weak (above 100m)',
-      accepted: acc <= maxAccepted,
+      label: `GPS Accuracy Weak (above ${maxAccepted}m)`,
+      accepted: false,
     };
   };
 
@@ -605,11 +658,13 @@ function DeliveryPartnerApp() {
     setLocationTelemetry((prev) => ({
       ...prev,
       latestGpsReading: readingObj,
+      // Only update verified location when server explicitly returns a fresh verified fix or client threshold accepted it;
+      // never overwrite lastVerifiedLocation with unverified (>threshold) readings.
       lastVerifiedLocation: serverData?.lastVerifiedLocation ?? (cls.accepted
         ? {
             coordinates: [coordsData.lng, coordsData.lat],
             accuracy: coordsData.accuracy,
-            confidence: cls.confidence === 'GOOD' ? 'GOOD' : 'MODERATE',
+            confidence: cls.confidence,
             source: coordsData.source || 'BROWSER_WATCH',
             verifiedAt: new Date().toISOString(),
             isStale: false,
@@ -620,7 +675,7 @@ function DeliveryPartnerApp() {
   };
 
   const pushGpsUpdate = async (coordsData, isOnlineFlag, forceHeartbeat = false) => {
-    if (gpsPingInFlightRef.current) return;
+    if (gpsPingInFlightRef.current) return { ok: false, inFlight: true };
     gpsPingInFlightRef.current = true;
     const cls = classifyClientGpsConfidence(coordsData.accuracy);
     const payload = {
@@ -628,6 +683,8 @@ function DeliveryPartnerApp() {
       lat: coordsData.lat,
       lng: coordsData.lng,
       accuracy: coordsData.accuracy,
+      capturedAt: coordsData.capturedAt,
+      deviceType: deviceProfile.type,
       source: coordsData.source || (forceHeartbeat ? 'BROWSER_SYNC' : 'BROWSER_WATCH'),
       heading: coordsData.heading,
       speedKmh: coordsData.speedKmh,
@@ -635,43 +692,53 @@ function DeliveryPartnerApp() {
     };
 
     if (!forceHeartbeat && socketRef.current?.connected) {
-      try {
-        socketRef.current.timeout(5000).emit('delivery:location_ping', payload, (error, response) => {
-          gpsPingInFlightRef.current = false;
-          if (error || !response?.ok) {
-            setGpsStatus((prev) => ({
-              ...prev,
-              state: 'ERROR',
-              error: 'Location update failed. Reconnecting or retrying shortly.',
-            }));
-            return;
-          }
-          syncTelemetryFromPayload(coordsData, response);
-          setGpsStatus({
-            state: response.gpsDispatchEligible ? 'ACTIVE' : 'WEAK',
-            confidence: response.gpsConfidenceLevel || cls.confidence,
-            lat: coordsData.lat,
-            lng: coordsData.lng,
-            accuracy: coordsData.accuracy,
-            source: payload.source,
-            lastSyncedAt: new Date().toLocaleTimeString(),
-            error: response.gpsDispatchEligible ? undefined : cls.label,
+      return new Promise((resolve) => {
+        try {
+          socketRef.current.timeout(5000).emit('delivery:location_ping', payload, (error, response) => {
+            gpsPingInFlightRef.current = false;
+            if (error || !response?.ok) {
+              setGpsStatus((prev) => ({
+                ...prev,
+                state: 'ERROR',
+                error: 'Location update failed. Reconnecting or retrying shortly.',
+              }));
+              resolve({ ok: false });
+              return;
+            }
+            if (Number.isFinite(Number(response.accuracyThresholdMeters))) {
+              gpsAccuracyThresholdRef.current = Math.max(100, Number(response.accuracyThresholdMeters));
+            }
+            syncTelemetryFromPayload(coordsData, response);
+            const limitMeters = gpsAccuracyThresholdRef.current;
+            setGpsStatus({
+              state: response.gpsDispatchEligible ? 'ACTIVE' : 'WEAK',
+              confidence: response.gpsConfidenceLevel || cls.confidence,
+              lat: coordsData.lat,
+              lng: coordsData.lng,
+              accuracy: coordsData.accuracy,
+              source: payload.source,
+              lastSyncedAt: new Date().toLocaleTimeString(),
+              error: response.gpsDispatchEligible
+                ? undefined
+                : `GPS Accuracy Weak (${Math.round(coordsData.accuracy)} m exceeds ${limitMeters} m limit). Retrying automatically; previous verified location retained.`,
+            });
+            resolve({ ok: true, data: response });
           });
-        });
-      } catch {
-        gpsPingInFlightRef.current = false;
-        setGpsStatus((prev) => ({
-          ...prev,
-          state: 'ERROR',
-          error: 'Location update failed. Reconnecting or retrying shortly.',
-        }));
-      }
-      return;
+        } catch {
+          gpsPingInFlightRef.current = false;
+          setGpsStatus((prev) => ({
+            ...prev,
+            state: 'ERROR',
+            error: 'Location update failed. Reconnecting or retrying shortly.',
+          }));
+          resolve({ ok: false });
+        }
+      });
     }
 
     try {
       const endpoint = isOnlineFlag === undefined ? '/delivery/location' : '/delivery/availability';
-      const response = await api.post(endpoint, payload);
+      const response = await (isOnlineFlag === undefined ? api.post(endpoint, payload) : api.patch(endpoint, payload));
       const d = response.data?.data || {};
       if (Number.isFinite(Number(d.accuracyThresholdMeters))) {
         gpsAccuracyThresholdRef.current = Math.max(100, Number(d.accuracyThresholdMeters));
@@ -688,7 +755,7 @@ function DeliveryPartnerApp() {
           lastSyncedAt: new Date().toLocaleTimeString(),
           error: response.data?.message || cls.label,
         });
-        return;
+        return { ok: true, data: d, message: response.data?.message };
       }
       setGpsStatus({
         state: 'ACTIVE',
@@ -699,12 +766,15 @@ function DeliveryPartnerApp() {
         accuracyThresholdMeters: gpsAccuracyThresholdRef.current,
         lastSyncedAt: new Date().toLocaleTimeString(),
       });
+      return { ok: true, data: d, message: response.data?.message };
     } catch (err) {
+      const msg = err?.response?.data?.message || 'Location update failed. Check your connection and retry.';
       setGpsStatus((prev) => ({
         ...prev,
         state: 'ERROR',
-        error: err?.response?.data?.message || 'Location update failed. Check your connection and retry.',
+        error: msg,
       }));
+      return { ok: false, error: msg };
     } finally {
       gpsPingInFlightRef.current = false;
     }
@@ -729,23 +799,23 @@ function DeliveryPartnerApp() {
     setGpsStatus((prev) => (prev.state === 'DENIED' ? prev : { ...prev, state: latestCoordsRef.current ? prev.state : 'DETECTING' }));
     watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
-        const accuracy = Number(pos.coords.accuracy);
-        if (!Number.isFinite(accuracy) || accuracy < 0) {
-          setGpsStatus((prev) => ({ ...prev, state: 'UNAVAILABLE', error: 'Waiting for a valid GPS accuracy reading.' }));
-          return;
-        }
         const nextCoords = {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracy,
+          lat: Number(pos.coords.latitude),
+          lng: Number(pos.coords.longitude),
+          accuracy: Number(pos.coords.accuracy),
           source: 'BROWSER_WATCH',
           heading: pos.coords.heading ?? undefined,
           speedKmh: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : undefined,
-          capturedAt: Date.now(),
+          capturedAt: Number(pos.timestamp) || Date.now(),
         };
-        const cls = classifyClientGpsConfidence(accuracy);
+        if (!isValidBrowserReading(nextCoords)) {
+          setGpsStatus((prev) => ({ ...prev, state: 'UNAVAILABLE', error: 'Waiting for valid GPS coordinates and accuracy.' }));
+          return;
+        }
+        const cls = classifyClientGpsConfidence(nextCoords.accuracy);
         latestCoordsRef.current = nextCoords;
         syncTelemetryFromPayload(nextCoords, null);
+        const limitMeters = Math.max(100, Number(gpsAccuracyThresholdRef.current) || 100);
         setGpsStatus((prev) => ({
           ...prev,
           state: cls.accepted ? 'ACTIVE' : 'WEAK',
@@ -754,24 +824,27 @@ function DeliveryPartnerApp() {
           lng: nextCoords.lng,
           accuracy: nextCoords.accuracy,
           lastSyncedAt: new Date(nextCoords.capturedAt).toLocaleTimeString(),
-          error: cls.accepted ? undefined : `GPS Accuracy Weak (${Math.round(accuracy)}m > 100m). Move outdoors for better reception.`,
+          error: cls.accepted
+            ? undefined
+            : `GPS Accuracy Weak (${Math.round(nextCoords.accuracy)} m exceeds ${limitMeters} m limit). Keep open sky view; previous verified location retained as historical only.`,
         }));
       },
       (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
+        const mapped = formatGeolocationError(err, deviceProfile);
+        if (mapped.code === 'PERMISSION_DENIED') {
           latestCoordsRef.current = null;
-          clearGpsWatcher();
+          stopAllGpsActivity();
           setGpsStatus({
             state: 'DENIED',
-            error: 'GPS Permission Denied. Allow browser location access or set a Manual Location Fallback below.',
+            error: mapped.message,
           });
           api.patch('/delivery/availability', { isOnline: false, gpsPermissionGranted: false }).catch(() => {});
           setPartner((prev) => (prev ? { ...prev, isOnline: false, gpsPermissionGranted: false } : prev));
         } else {
-          setGpsStatus((prev) => ({ ...prev, state: 'UNAVAILABLE', error: 'GPS Unavailable. Retrying location capture...' }));
+          setGpsStatus((prev) => ({ ...prev, state: mapped.state, error: mapped.message }));
         }
       },
-      { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
+      deviceProfile.geolocationOptions
     );
 
     const runLocationSync = () => {
@@ -779,7 +852,11 @@ function DeliveryPartnerApp() {
       if (coords && Date.now() - coords.capturedAt <= 30000) {
         pushGpsUpdate(coords, undefined, false);
       } else {
-        setGpsStatus((prev) => ({ ...prev, state: 'UNAVAILABLE', error: 'GPS Unavailable: waiting for a fresh coordinate reading.' }));
+        setGpsStatus((prev) => ({
+          ...prev,
+          state: prev.state === 'WEAK' ? 'WEAK' : 'UNAVAILABLE',
+          error: prev.error || 'Waiting for a fresh live coordinate reading.',
+        }));
       }
     };
 
@@ -795,7 +872,7 @@ function DeliveryPartnerApp() {
       clearInterval(intervalId);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [partner?.isOnline, partner?._id]);
+  }, [partner?.isOnline, partner?._id, deviceProfile]);
 
   const handleAuth = async (e) => {
     e.preventDefault();
@@ -831,7 +908,7 @@ function DeliveryPartnerApp() {
   };
 
   const handleLogout = async () => {
-    clearGpsWatcher();
+    stopAllGpsActivity();
     const refreshToken = localStorage.getItem('waynemart_delivery_refresh');
     await api.post('/auth/logout', refreshToken ? { refreshToken } : {}).catch(() => {});
     latestCoordsRef.current = null;
@@ -914,17 +991,195 @@ function DeliveryPartnerApp() {
     }
   };
 
+  const scheduleWeakOrTransientRetry = ({ wantOnline, source }) => {
+    if (unmountedRef.current || manualOfflineRef.current) return;
+    const nextAttempt = retryAttemptRef.current + 1;
+    if (nextAttempt > deviceProfile.maxAutoRetries) {
+      pendingOnlineIntentRef.current = false;
+      setGpsStatus((prev) => ({
+        ...prev,
+        retryScheduled: false,
+        retryAttempt: retryAttemptRef.current,
+        maxRetries: deviceProfile.maxAutoRetries,
+      }));
+      return;
+    }
+    retryAttemptRef.current = nextAttempt;
+    setGpsStatus((prev) => ({
+      ...prev,
+      retryScheduled: true,
+      retryAttempt: nextAttempt,
+      maxRetries: deviceProfile.maxAutoRetries,
+    }));
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+    }
+    retryTimerRef.current = window.setTimeout(() => {
+      retryTimerRef.current = null;
+      if (unmountedRef.current || manualOfflineRef.current) return;
+      runMultiSampleGpsAcquisition({ wantOnline, source, isRetry: true });
+    }, deviceProfile.retryDelayMs);
+  };
+
+  const runMultiSampleGpsAcquisition = async ({ wantOnline = false, source = 'BROWSER_SYNC', isRetry = false } = {}) => {
+    if (!partner || unmountedRef.current) return;
+    if (!navigator.geolocation) {
+      setGpsStatus({
+        state: 'UNAVAILABLE',
+        error: 'GPS location is unavailable in this browser.',
+      });
+      if (wantOnline) notify('GPS unavailable in browser — cannot go ONLINE without valid coordinates');
+      return;
+    }
+
+    clearGpsTimersAndAbort();
+    if (!isRetry) {
+      retryAttemptRef.current = 0;
+    }
+    pendingOnlineIntentRef.current = wantOnline || pendingOnlineIntentRef.current;
+
+    const controller = new AbortController();
+    acquisitionAbortRef.current = controller;
+    if (wantOnline) setTogglingAvailability(true);
+
+    setGpsStatus((prev) => ({
+      ...prev,
+      state: 'DETECTING',
+      samplesCount: 0,
+      maxSamples: deviceProfile.maxSamples,
+      retryAttempt: retryAttemptRef.current,
+      maxRetries: deviceProfile.maxAutoRetries,
+      retryScheduled: false,
+      error: undefined,
+    }));
+
+    try {
+      const { reading, samplesCount } = await acquireBestGpsReading({
+        profile: deviceProfile,
+        source,
+        signal: controller.signal,
+        onSample: ({ best, latest, samplesCount: count, maxSamples }) => {
+          if (unmountedRef.current) return;
+          setGpsStatus((prev) => ({
+            ...prev,
+            state: 'DETECTING',
+            lat: best.lat,
+            lng: best.lng,
+            accuracy: best.accuracy,
+            latestSampleAccuracy: latest.accuracy,
+            samplesCount: count,
+            maxSamples,
+            source,
+            lastSyncedAt: new Date().toLocaleTimeString(),
+          }));
+        },
+      });
+
+      if (unmountedRef.current) return;
+      latestCoordsRef.current = reading;
+      const shouldRequestOnline = Boolean(wantOnline || pendingOnlineIntentRef.current);
+      const cls = classifyClientGpsConfidence(reading.accuracy);
+
+      const serverResult = await pushGpsUpdate(reading, shouldRequestOnline ? true : undefined, true);
+      if (unmountedRef.current) return;
+
+      const d = serverResult?.data || {};
+      const limitMeters = Math.max(100, Number(d.accuracyThresholdMeters || gpsAccuracyThresholdRef.current) || 100);
+      gpsAccuracyThresholdRef.current = limitMeters;
+
+      if (d.gpsDispatchEligible === false || (shouldRequestOnline && d.isOnline === false)) {
+        const weakMsg =
+          serverResult?.message ||
+          `GPS Accuracy Weak (${Math.round(reading.accuracy)} m exceeds ${limitMeters} m limit). Move to open area; previous verified location retained as historical only.`;
+        setGpsStatus({
+          state: 'WEAK',
+          confidence: 'WEAK',
+          lat: reading.lat,
+          lng: reading.lng,
+          accuracy: reading.accuracy,
+          samplesCount,
+          maxSamples: deviceProfile.maxSamples,
+          source,
+          lastSyncedAt: new Date().toLocaleTimeString(),
+          error: weakMsg,
+        });
+        if (!isRetry) {
+          notify(`Best of ${samplesCount} readings was ${Math.round(reading.accuracy)}m (> ${limitMeters}m). Retrying automatically...`);
+          await loadDashboard({ silent: true });
+        }
+        scheduleWeakOrTransientRetry({ wantOnline: shouldRequestOnline, source });
+        return;
+      }
+
+      if (serverResult?.ok) {
+        retryAttemptRef.current = 0;
+        pendingOnlineIntentRef.current = false;
+        setGpsStatus({
+          state: 'ACTIVE',
+          confidence: cls.confidence,
+          lat: reading.lat,
+          lng: reading.lng,
+          accuracy: reading.accuracy,
+          samplesCount,
+          maxSamples: deviceProfile.maxSamples,
+          source,
+          lastSyncedAt: new Date().toLocaleTimeString(),
+          retryScheduled: false,
+        });
+        if (shouldRequestOnline) {
+          notify(
+            cls.confidence === 'MODERATE'
+              ? `You are ONLINE (${Math.round(reading.accuracy)}m moderate GPS, best of ${samplesCount} samples; 50m or better preferred).`
+              : `You are ONLINE (${Math.round(reading.accuracy)}m good GPS, best of ${samplesCount} samples).`
+          );
+        } else if (!isRetry) {
+          notify(`GPS synced: best ${Math.round(reading.accuracy)}m across ${samplesCount} reading(s)`);
+        }
+        await loadDashboard({ silent: shouldRequestOnline ? false : true });
+      }
+    } catch (err) {
+      if (err?.code === 'ABORTED' || unmountedRef.current) return;
+      if (err?.code === 'PERMISSION_DENIED') {
+        stopAllGpsActivity();
+        setGpsStatus({
+          state: 'DENIED',
+          error: err.message,
+          retryScheduled: false,
+        });
+        await api.patch('/delivery/availability', { isOnline: false, gpsPermissionGranted: false }).catch(() => {});
+        if (!isRetry) notify('GPS Permission Denied — allow location access or enter Manual Fallback');
+        return;
+      }
+
+      setGpsStatus((prev) => ({
+        ...prev,
+        state: err?.state || 'UNAVAILABLE',
+        error: err?.message || 'GPS Unavailable. Retrying location capture.',
+      }));
+      if (!isRetry) notify(err?.title || 'GPS acquisition delayed; retrying automatically');
+      scheduleWeakOrTransientRetry({ wantOnline: pendingOnlineIntentRef.current, source });
+    } finally {
+      if (acquisitionAbortRef.current === controller) {
+        acquisitionAbortRef.current = null;
+      }
+      if (!unmountedRef.current && wantOnline) {
+        setTogglingAvailability(false);
+      }
+    }
+  };
+
   const toggleDutyAndHeartbeat = async () => {
     if (!partner || togglingAvailability) return;
     const nextOnline = !partner.isOnline;
 
     if (!nextOnline) {
       manualOfflineRef.current = true;
+      stopAllGpsActivity();
       setTogglingAvailability(true);
       try {
         await api.patch('/delivery/availability', { isOnline: false });
         setPartner((prev) => (prev ? { ...prev, isOnline: false } : prev));
-        setGpsStatus((prev) => ({ ...prev, state: 'OFFLINE', error: undefined }));
+        setGpsStatus((prev) => ({ ...prev, state: 'OFFLINE', retryScheduled: false, error: undefined }));
         notify(
           activeOrders.length > 0
             ? 'You are OFFLINE and will not receive new requests (active deliveries continue cleanly).'
@@ -940,123 +1195,13 @@ function DeliveryPartnerApp() {
     }
 
     manualOfflineRef.current = false;
-
-    if (!navigator.geolocation) {
-      setGpsStatus({ state: 'UNAVAILABLE', error: 'GPS location is unavailable in this browser.' });
-      notify('GPS unavailable in browser — cannot go ONLINE without valid coordinates');
-      return;
-    }
-
-    setTogglingAvailability(true);
-    setGpsStatus((prev) => ({ ...prev, state: 'DETECTING', error: undefined }));
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          const acc = Number(pos.coords.accuracy);
-          const payload = {
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
-            accuracy: acc,
-            source: 'AVAILABILITY_TOGGLE',
-            heading: pos.coords.heading ?? undefined,
-            speedKmh: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : undefined,
-          };
-          const cls = classifyClientGpsConfidence(acc);
-          latestCoordsRef.current = { ...payload, capturedAt: Date.now() };
-          const response = await api.patch('/delivery/availability', {
-            isOnline: true,
-            ...payload,
-            gpsPermissionGranted: true,
-          });
-          const d = response.data?.data || {};
-          if (Number.isFinite(Number(d.accuracyThresholdMeters))) {
-            gpsAccuracyThresholdRef.current = Math.max(100, Number(d.accuracyThresholdMeters));
-          }
-          syncTelemetryFromPayload({ ...payload, capturedAt: Date.now() }, d);
-          if (d.isOnline === false) {
-            setGpsStatus({
-              state: 'WEAK',
-              confidence: cls.confidence,
-              lat: payload.lat,
-              lng: payload.lng,
-              accuracy: payload.accuracy,
-              lastSyncedAt: new Date().toLocaleTimeString(),
-              error: response.data.message || cls.label,
-            });
-            notify(response.data.message || 'GPS Accuracy Weak (>100m); move to an open sky view to go ONLINE.');
-            await loadDashboard();
-            return;
-          }
-          setGpsStatus({
-            state: 'ACTIVE',
-            confidence: cls.confidence,
-            lat: payload.lat,
-            lng: payload.lng,
-            accuracy: payload.accuracy,
-            lastSyncedAt: new Date().toLocaleTimeString(),
-          });
-          notify(
-            cls.confidence === 'MODERATE'
-              ? `You are ONLINE (${Math.round(acc)}m moderate accuracy; 50m or better preferred).`
-              : `You are ONLINE (${Math.round(acc)}m good GPS accuracy).`
-          );
-          await loadDashboard();
-        } catch (err) {
-          const msg = err?.response?.data?.message || 'Unable to go online';
-          setGpsStatus((prev) => ({ ...prev, state: 'ERROR', error: msg }));
-          notify(msg);
-        } finally {
-          setTogglingAvailability(false);
-        }
-      },
-      async (err) => {
-        setTogglingAvailability(false);
-        if (err.code === err.PERMISSION_DENIED) {
-          setGpsStatus({
-            state: 'DENIED',
-            error: 'GPS Permission Denied. Allow browser location access or enter manual fallback coordinates.',
-          });
-          await api.patch('/delivery/availability', { isOnline: false, gpsPermissionGranted: false }).catch(() => {});
-          notify('GPS Permission Denied — cannot go ONLINE');
-        } else {
-          setGpsStatus({ state: 'UNAVAILABLE', error: 'GPS Unavailable. Retry location sync.' });
-          notify('GPS Unavailable — retry location sync');
-        }
-      },
-      { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
-    );
+    await runMultiSampleGpsAcquisition({ wantOnline: true, source: 'AVAILABILITY_TOGGLE', isRetry: false });
   };
 
   const handleManualGpsSync = () => {
     if (!partner) return;
-    if (!navigator.geolocation) {
-      setGpsStatus({ state: 'UNAVAILABLE', error: 'GPS Unavailable in this browser.' });
-      return;
-    }
-    setGpsStatus((prev) => ({ ...prev, state: 'DETECTING', error: undefined }));
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const coords = {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracy: Number(pos.coords.accuracy),
-          source: 'BROWSER_SYNC',
-          capturedAt: Date.now(),
-        };
-        latestCoordsRef.current = coords;
-        await pushGpsUpdate(coords, undefined, true);
-        notify(`GPS synced (${Math.round(coords.accuracy)}m)`);
-      },
-      (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
-          setGpsStatus({ state: 'DENIED', error: 'GPS Permission Denied.' });
-        } else {
-          setGpsStatus((prev) => ({ ...prev, state: 'UNAVAILABLE', error: 'GPS Unavailable.' }));
-        }
-        notify('GPS Unavailable — check location permission');
-      },
-      { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
-    );
+    manualOfflineRef.current = false;
+    runMultiSampleGpsAcquisition({ wantOnline: Boolean(partner.isOnline), source: 'BROWSER_SYNC', isRetry: false });
   };
 
   const handleSaveManualFallback = async (e) => {
@@ -1328,14 +1473,19 @@ function DeliveryPartnerApp() {
       gpsStatus.state === 'WEAK'
   );
 
+  const effectiveGpsLimit = Math.max(100, Number(runtimeConfig.gpsAccuracyThresholdMeters || gpsAccuracyThresholdRef.current) || 100);
   const gpsUiStatusLabel =
     gpsStatus.state === 'DENIED'
       ? 'GPS Permission Denied'
+      : gpsStatus.state === 'TIMEOUT'
+      ? 'GPS Timeout'
       : gpsStatus.state === 'UNAVAILABLE'
       ? 'GPS Unavailable'
       : gpsStatus.state === 'DETECTING'
-      ? 'GPS Initializing'
-      : gpsStatus.state === 'WEAK' || (Number.isFinite(Number(activeReadingAccuracy)) && Number(activeReadingAccuracy) > 100 && gpsStatus.state !== 'OFFLINE' && gpsStatus.state !== 'IDLE')
+      ? gpsStatus.samplesCount > 0
+        ? `GPS Acquiring (sample ${gpsStatus.samplesCount}/${gpsStatus.maxSamples || deviceProfile.maxSamples})`
+        : 'GPS Initializing'
+      : gpsStatus.state === 'WEAK' || (Number.isFinite(Number(activeReadingAccuracy)) && Number(activeReadingAccuracy) > effectiveGpsLimit && gpsStatus.state !== 'OFFLINE' && gpsStatus.state !== 'IDLE')
       ? 'GPS Accuracy Weak (above 100m)'
       : partner?.isOnline || gpsStatus.state === 'ACTIVE'
       ? 'GPS Active'
@@ -1349,6 +1499,8 @@ function DeliveryPartnerApp() {
     ? 'KYC PENDING'
     : gpsStatus.state === 'DENIED'
     ? 'GPS PERMISSION DENIED'
+    : gpsStatus.state === 'TIMEOUT'
+    ? 'GPS TIMEOUT'
     : gpsStatus.state === 'UNAVAILABLE'
     ? 'GPS UNAVAILABLE'
     : gpsStatus.state === 'DETECTING'
@@ -1426,11 +1578,16 @@ function DeliveryPartnerApp() {
         </div>
       )}
 
-      {gpsStatus.state === 'DENIED' && (
+      {(gpsStatus.state === 'DENIED' ||
+        ((gpsStatus.state === 'UNAVAILABLE' || gpsStatus.state === 'TIMEOUT') && !deviceProfile.hasDedicatedGpsHardware)) && (
         <div className="mb-3 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-950 text-xs space-y-3">
           <div className="font-bold flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
-            <span>GPS Permission Denied — Allow browser location permission or enter a Manual Location Fallback below:</span>
+            <span>
+              {gpsStatus.state === 'DENIED'
+                ? 'GPS Permission Denied — Allow browser location permission or enter a Manual Location Fallback below:'
+                : `${gpsUiStatusLabel} on Laptop — Enable Wi-Fi & OS Location Services, or enter offline Manual Location Fallback below:`}
+            </span>
           </div>
           <form onSubmit={handleSaveManualFallback} className="grid sm:grid-cols-3 gap-2 items-center">
             <input
@@ -1569,8 +1726,11 @@ function DeliveryPartnerApp() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="flex items-center gap-1.5 font-bold">
-                    <Wifi className={`w-3.5 h-3.5 ${gpsStatus.state === 'ACTIVE' || partner?.isOnline ? 'text-emerald-300' : gpsStatus.state === 'DENIED' || gpsStatus.state === 'WEAK' ? 'text-rose-300' : 'text-amber-300'}`} />
+                    <Wifi className={`w-3.5 h-3.5 ${gpsStatus.state === 'ACTIVE' || partner?.isOnline ? 'text-emerald-300' : gpsStatus.state === 'DENIED' || gpsStatus.state === 'WEAK' || gpsStatus.state === 'TIMEOUT' ? 'text-rose-300' : 'text-amber-300'}`} />
                     {gpsUiStatusLabel}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/15 text-white/90">
+                    {deviceProfile.label}
                   </span>
                   {Number.isFinite(Number(activeReadingAccuracy)) && gpsStatus.state !== 'DENIED' && activeReadingConfidence.label !== gpsUiStatusLabel && (
                     <span
@@ -1585,19 +1745,39 @@ function DeliveryPartnerApp() {
                       {activeReadingConfidence.label}
                     </span>
                   )}
+                  {gpsStatus.retryScheduled && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-300 text-black">
+                      Auto-Retry {gpsStatus.retryAttempt}/{gpsStatus.maxRetries}
+                    </span>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={handleManualGpsSync}
-                  className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  <RefreshCw className="w-3 h-3" /> Sync GPS
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {gpsStatus.retryScheduled && (
+                    <button
+                      type="button"
+                      onClick={stopAllGpsActivity}
+                      className="px-2.5 py-1 rounded-full bg-rose-500/30 hover:bg-rose-500/45 font-bold cursor-pointer"
+                    >
+                      Stop Retry
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleManualGpsSync}
+                    className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${gpsStatus.state === 'DETECTING' ? 'animate-spin' : ''}`} />{' '}
+                    {gpsStatus.state === 'DETECTING' ? 'Sampling...' : 'Sync GPS'}
+                  </button>
+                </div>
               </div>
 
-              {gpsStatus.error && (
-                <div className="rounded-xl bg-black/25 px-3 py-1.5 text-[11px] text-amber-200">
-                  {gpsStatus.error}
+              {(gpsStatus.error || gpsStatus.state === 'WEAK' || (!deviceProfile.hasDedicatedGpsHardware && gpsStatus.state !== 'ACTIVE' && !partner?.isOnline)) && (
+                <div className="rounded-xl bg-black/25 px-3 py-2 text-[11px] space-y-1">
+                  {gpsStatus.error && <div className="text-amber-200 font-semibold">{gpsStatus.error}</div>}
+                  <div className="text-white/80 text-[10px]">
+                    {deviceProfile.guidance} (Server verification limit: {effectiveGpsLimit} m)
+                  </div>
                 </div>
               )}
 

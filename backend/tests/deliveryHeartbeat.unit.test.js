@@ -178,3 +178,96 @@ test('development DELIVERY_TEST_MODE allows active partner without KYC and honor
   assert.equal(partner.isOnline, true);
   assert.equal(res.body.data.kycTestModeBypass, true);
 }));
+
+test('backend independently rejects partial coords, empty strings, zero accuracy, stale capturedAt, and forged client confidence on 108m reading in production', withEnv({ NODE_ENV: 'production' }, async () => {
+  const prevVerifiedAt = new Date(Date.now() - 60000);
+  const partner = {
+    status: 'ACTIVE',
+    documents: { verified: true },
+    isOnline: false,
+    gpsPermissionGranted: true,
+    currentLocation: { type: 'Point', coordinates: [77.64, 12.97] },
+    locationUpdatedAt: prevVerifiedAt,
+    lastLocationAccuracy: 35,
+    lastVerifiedLocation: {
+      coordinates: [77.64, 12.97],
+      accuracy: 35,
+      confidence: 'GOOD',
+      source: 'BROWSER_WATCH',
+      verifiedAt: prevVerifiedAt,
+    },
+    activeOrderIds: [],
+    async save() {},
+  };
+
+  // Partial coordinates (missing lng)
+  const partialRes = responseRecorder();
+  await toggleOnlineAndHeartbeat(
+    { deliveryPartner: partner, body: { isOnline: true, lat: 22.72, accuracy: 20 } },
+    partialRes,
+    (err) => { throw err; }
+  );
+  assert.equal(partialRes.statusCode, 400);
+  assert.equal(partialRes.body.code, 'INVALID_COORDINATES');
+
+  // Empty string coordinate masquerading as 0
+  const emptyRes = responseRecorder();
+  await toggleOnlineAndHeartbeat(
+    { deliveryPartner: partner, body: { isOnline: true, lat: 22.72, lng: '', accuracy: 20 } },
+    emptyRes,
+    (err) => { throw err; }
+  );
+  assert.equal(emptyRes.statusCode, 400);
+  assert.equal(emptyRes.body.code, 'INVALID_COORDINATES');
+
+  // Accuracy = 0 spoof rejected
+  const zeroAccRes = responseRecorder();
+  await toggleOnlineAndHeartbeat(
+    { deliveryPartner: partner, body: { isOnline: true, lat: 22.72, lng: 75.88, accuracy: 0 } },
+    zeroAccRes,
+    (err) => { throw err; }
+  );
+  assert.equal(zeroAccRes.statusCode, 400);
+  assert.equal(zeroAccRes.body.code, 'INVALID_GPS_ACCURACY');
+
+  // Stale capturedAt (>120s old) rejected
+  const staleRes = responseRecorder();
+  await toggleOnlineAndHeartbeat(
+    {
+      deliveryPartner: partner,
+      body: { isOnline: true, lat: 22.72, lng: 75.88, accuracy: 20, capturedAt: Date.now() - 300000 },
+    },
+    staleRes,
+    (err) => { throw err; }
+  );
+  assert.equal(staleRes.statusCode, 400);
+  assert.equal(staleRes.body.code, 'STALE_GPS_READING');
+
+  // 108m weak reading with forged client confidence & gpsDispatchEligible flags cannot bypass 100m server verification
+  const weak108Res = responseRecorder();
+  await toggleOnlineAndHeartbeat(
+    {
+      deliveryPartner: partner,
+      body: {
+        isOnline: true,
+        lat: 22.75,
+        lng: 75.9,
+        accuracy: 108,
+        gpsConfidenceLevel: 'GOOD',
+        gpsDispatchEligible: true,
+        deviceType: 'LAPTOP_WIFI',
+        gpsPermissionGranted: true,
+      },
+    },
+    weak108Res,
+    (err) => { throw err; }
+  );
+  assert.equal(weak108Res.statusCode, 200);
+  assert.equal(partner.isOnline, false);
+  assert.equal(weak108Res.body.data.gpsDispatchEligible, false);
+  assert.equal(partner.gpsConfidenceLevel, 'WEAK');
+  assert.equal(partner.latestGpsReading.accuracy, 108);
+  assert.deepEqual(partner.lastVerifiedLocation.coordinates, [77.64, 12.97]);
+  assert.equal(partner.lastVerifiedLocation.accuracy, 35);
+  assert.equal(partner.locationUpdatedAt.getTime(), prevVerifiedAt.getTime());
+}));

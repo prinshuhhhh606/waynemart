@@ -1,5 +1,6 @@
 const PREFERRED_GPS_ACCURACY_METERS = 50;
 const MODERATE_GPS_ACCURACY_METERS = 100;
+const MAX_REPORTED_ACCURACY_METERS = 50000;
 const ALLOWED_LOCATION_SOURCES = new Set([
   'BROWSER_WATCH',
   'BROWSER_SYNC',
@@ -8,10 +9,113 @@ const ALLOWED_LOCATION_SOURCES = new Set([
   'REGISTRATION',
   'MANUAL_FALLBACK',
 ]);
+const ALLOWED_DEVICE_TYPES = new Set([
+  'ANDROID_MOBILE',
+  'IOS_MOBILE',
+  'LAPTOP_WIFI',
+  'DESKTOP_BROWSER',
+  'UNKNOWN',
+]);
 
 function normalizeLocationSource(source, fallback = 'BROWSER_SYNC') {
   const clean = String(source || '').trim().toUpperCase();
   return ALLOWED_LOCATION_SOURCES.has(clean) ? clean : fallback;
+}
+
+function normalizeDeviceType(deviceType) {
+  const clean = String(deviceType || '').trim().toUpperCase();
+  return ALLOWED_DEVICE_TYPES.has(clean) ? clean : 'UNKNOWN';
+}
+
+function parseStrictFiniteNumber(value) {
+  if (value === undefined || value === null || typeof value === 'boolean' || Array.isArray(value)) {
+    return NaN;
+  }
+  if (typeof value === 'string' && value.trim() === '') {
+    return NaN;
+  }
+  const num = Number(value);
+  return Number.isFinite(num) ? num : NaN;
+}
+
+/**
+ * Independently validates incoming partner coordinates, GPS accuracy in meters,
+ * reading freshness, heading, and speed without trusting client-claimed confidence flags.
+ */
+function validateLiveGpsInput({
+  lat,
+  lng,
+  accuracy,
+  heading,
+  speedKmh,
+  capturedAt,
+  gracePeriodMs = 120000,
+  acceptedLimitMeters = MODERATE_GPS_ACCURACY_METERS,
+} = {}) {
+  const parsedLat = parseStrictFiniteNumber(lat);
+  const parsedLng = parseStrictFiniteNumber(lng);
+  if (
+    !Number.isFinite(parsedLat) ||
+    !Number.isFinite(parsedLng) ||
+    parsedLat < -90 ||
+    parsedLat > 90 ||
+    parsedLng < -180 ||
+    parsedLng > 180 ||
+    (parsedLat === 0 && parsedLng === 0)
+  ) {
+    return {
+      ok: false,
+      code: 'INVALID_COORDINATES',
+      message: 'Invalid GPS coordinates received',
+    };
+  }
+
+  const parsedAccuracy = parseStrictFiniteNumber(accuracy);
+  const maxCeilingMeters = Math.max(MAX_REPORTED_ACCURACY_METERS, Number(acceptedLimitMeters) || MODERATE_GPS_ACCURACY_METERS);
+  if (!Number.isFinite(parsedAccuracy) || parsedAccuracy <= 0 || parsedAccuracy > maxCeilingMeters) {
+    return {
+      ok: false,
+      code: 'INVALID_GPS_ACCURACY',
+      message: 'GPS accuracy reading is invalid',
+    };
+  }
+
+  if (heading !== undefined && heading !== null && heading !== '') {
+    const parsedHeading = parseStrictFiniteNumber(heading);
+    if (!Number.isFinite(parsedHeading) || parsedHeading < 0 || parsedHeading >= 360) {
+      return { ok: false, code: 'INVALID_HEADING', message: 'Invalid GPS heading' };
+    }
+  }
+
+  if (speedKmh !== undefined && speedKmh !== null && speedKmh !== '') {
+    const parsedSpeed = parseStrictFiniteNumber(speedKmh);
+    if (!Number.isFinite(parsedSpeed) || parsedSpeed < 0 || parsedSpeed > 250) {
+      return { ok: false, code: 'INVALID_SPEED', message: 'Invalid GPS speed' };
+    }
+  }
+
+  if (capturedAt !== undefined && capturedAt !== null && capturedAt !== '') {
+    const capturedMs = typeof capturedAt === 'number' ? capturedAt : new Date(capturedAt).getTime();
+    const nowMs = Date.now();
+    if (!Number.isFinite(capturedMs) || capturedMs > nowMs + 30000) {
+      return { ok: false, code: 'INVALID_GPS_TIMESTAMP', message: 'GPS reading timestamp is invalid' };
+    }
+    if (nowMs - capturedMs > Math.max(30000, Number(gracePeriodMs) || 120000)) {
+      return {
+        ok: false,
+        code: 'STALE_GPS_READING',
+        message: 'GPS reading is stale; acquire a fresh location fix',
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    coords: [parsedLng, parsedLat],
+    lat: parsedLat,
+    lng: parsedLng,
+    accuracy: parsedAccuracy,
+  };
 }
 
 function classifyGpsAccuracy(accuracyMeters, acceptedLimitMeters = MODERATE_GPS_ACCURACY_METERS) {
@@ -176,6 +280,8 @@ module.exports = {
   PREFERRED_GPS_ACCURACY_METERS,
   MODERATE_GPS_ACCURACY_METERS,
   normalizeLocationSource,
+  normalizeDeviceType,
+  validateLiveGpsInput,
   classifyGpsAccuracy,
   applyPartnerGpsReading,
   buildPartnerLocationState,
