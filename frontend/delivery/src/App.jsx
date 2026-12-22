@@ -75,6 +75,28 @@ const OfferExpiryCountdown = React.memo(function OfferExpiryCountdown({ expiresA
   );
 });
 
+const VALID_DELIVERY_TABS = [
+  'dashboard',
+  'requests',
+  'active',
+  'history',
+  'earnings',
+  'notifications',
+  'kyc',
+  'vehicle',
+  'profile',
+  'help',
+  'settings',
+];
+
+function getInitialDeliveryTab() {
+  if (typeof window === 'undefined') return 'dashboard';
+  const hashVal = window.location.hash.replace(/^#/, '').trim();
+  if (VALID_DELIVERY_TABS.includes(hashVal)) return hashVal;
+  const queryTab = new URLSearchParams(window.location.search).get('tab');
+  return VALID_DELIVERY_TABS.includes(queryTab) ? queryTab : 'dashboard';
+}
+
 function DeliveryPartnerApp() {
   const [user, setUser] = useState(null);
   const [checkingSession, setCheckingSession] = useState(() =>
@@ -113,7 +135,8 @@ function DeliveryPartnerApp() {
   const [activeOrders, setActiveOrders] = useState([]);
   const [history, setHistory] = useState([]);
   const [settlements, setSettlements] = useState([]);
-  const [tab, setTab] = useState('dashboard');
+  const [tab, setTab] = useState(getInitialDeliveryTab);
+  const [notificationFilter, setNotificationFilter] = useState('ALL');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [historySearch, setHistorySearch] = useState('');
   const [historyStatus, setHistoryStatus] = useState('ALL');
@@ -224,15 +247,40 @@ function DeliveryPartnerApp() {
     }
   };
 
-  const notify = (m) => {
+  const notify = (m, { recordNotification = false, category = 'system' } = {}) => {
     setToast(m);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => {
       toastTimerRef.current = null;
       if (!unmountedRef.current) setToast('');
     }, 3500);
-    setNotificationItems((current) => [{ id: `${Date.now()}-${Math.random()}`, text: m, createdAt: new Date().toISOString() }, ...current].slice(0, 30));
+    if (recordNotification) {
+      setNotificationItems((current) =>
+        [{ id: `${Date.now()}-${Math.random()}`, text: m, category, createdAt: new Date().toISOString() }, ...current].slice(0, 40)
+      );
+    }
   };
+
+  const selectTab = (nextTab) => {
+    const cleanTab = VALID_DELIVERY_TABS.includes(nextTab) ? nextTab : 'dashboard';
+    setTab(cleanTab);
+    setMobileMenuOpen(false);
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${cleanTab}`);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const next = window.location.hash.replace(/^#/, '').trim();
+      if (VALID_DELIVERY_TABS.includes(next)) {
+        setTab(next);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -490,7 +538,10 @@ function DeliveryPartnerApp() {
           oscillator.onended = () => audioContext.close();
         } catch {}
       }
-      notify(`New 10 KM request: #${payload.orderNumber || ''} from ${payload.storeName || 'store'}`);
+      notify(`New 10 KM request: #${payload.orderNumber || ''} from ${payload.storeName || 'store'}`, {
+        recordNotification: true,
+        category: 'dispatch',
+      });
       loadDashboard({ silent: true });
     };
 
@@ -529,7 +580,7 @@ function DeliveryPartnerApp() {
     };
 
     const onManualAssigned = () => {
-      notify('Admin assigned a delivery order to you!');
+      notify('Admin assigned a delivery order to you!', { recordNotification: true, category: 'dispatch' });
       loadDashboard({ silent: true });
     };
 
@@ -932,7 +983,8 @@ function DeliveryPartnerApp() {
             notify(
               shouldGoOnline
                 ? `${verifiedMsg} You are ONLINE (best of ${samplesCount} reading${samplesCount === 1 ? '' : 's'}).`
-                : verifiedMsg
+                : verifiedMsg,
+              { recordNotification: Boolean(shouldGoOnline), category: 'system' }
             );
             await loadDashboard({ silent: !shouldGoOnline });
           } else {
@@ -973,7 +1025,9 @@ function DeliveryPartnerApp() {
             lastSyncedAt: new Date().toLocaleTimeString(),
             error: weakDetail,
           });
-          notify(`Accuracy remained weak after ${windowSec}s (${Math.round(best.accuracy)}m > ${limitMeters}m). Retrying automatically...`);
+          if (wantOnline || pendingOnlineIntentRef.current) {
+            notify(`Accuracy remained weak after ${windowSec}s (${Math.round(best.accuracy)}m > ${limitMeters}m). Retrying automatically...`);
+          }
           await loadDashboard({ silent: true });
         } else {
           setGpsStatus((prev) => ({
@@ -1517,7 +1571,10 @@ function DeliveryPartnerApp() {
       setOffers((prev) => prev.filter((o) => String(o._id) !== String(assignmentId)));
       setRejectOfferTarget(null);
       setIncomingOffer(null);
-      notify(decision === 'ACCEPT' ? 'Accepted! Navigate to pickup store.' : 'Offer declined; searching next eligible partner.');
+      notify(
+        decision === 'ACCEPT' ? 'Accepted! Navigate to pickup store.' : 'Offer declined; searching next eligible partner.',
+        { recordNotification: true, category: 'dispatch' }
+      );
       await loadDashboard();
     } catch (err) {
       notify(err?.response?.data?.message || 'Could not respond to offer');
@@ -1542,7 +1599,7 @@ function DeliveryPartnerApp() {
     setCardErrorMap((p) => ({ ...p, [orderId]: '' }));
     try {
       await api.post(`/delivery/orders/${orderId}/pickup`, { otp });
-      notify('Pickup OTP verified! Order is OUT FOR DELIVERY.');
+      notify('Pickup OTP verified! Order is OUT FOR DELIVERY.', { recordNotification: true, category: 'dispatch' });
       await loadDashboard();
     } catch (err) {
       const msg = err?.response?.data?.message || 'Invalid pickup OTP';
@@ -1584,7 +1641,7 @@ function DeliveryPartnerApp() {
         otp,
         codCollected: isCod && Boolean(codConfirmedMap[ord._id]),
       });
-      notify('Order delivered! Earnings credited to your wallet.');
+      notify('Order delivered! Earnings credited to your wallet.', { recordNotification: true, category: 'dispatch' });
       await loadDashboard();
     } catch (err) {
       const msg = err?.response?.data?.message || 'Delivery confirmation failed';
@@ -1600,7 +1657,7 @@ function DeliveryPartnerApp() {
         reason: issueReason.trim(),
         action: issueAction,
       });
-      notify('Delivery issue reported & dispatch team alerted.');
+      notify('Delivery issue reported & dispatch team alerted.', { recordNotification: true, category: 'dispatch' });
       setIssueOrderTarget(null);
       setIssueReason('');
       await loadDashboard();
@@ -1766,807 +1823,1358 @@ function DeliveryPartnerApp() {
     ? 'GPS ACCURACY WEAK'
     : partner?.isOnline ? 'ONLINE' : 'OFFLINE';
   const formatMoney = (value) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(Number(value || 0));
-  const displayOffers = tab === 'active' ? [] : offers;
-  const displayActiveOrders = tab === 'requests' ? [] : activeOrders;
+  const activeNavItem = navigationItems.find((item) => item.id === tab) || navigationItems[0];
+  const filteredNotifications =
+    notificationFilter === 'DISPATCH'
+      ? notificationItems.filter((n) => n.category === 'dispatch')
+      : notificationItems;
 
-  return (
-    <div className="min-h-screen pb-20 lg:pb-8 max-w-[1480px] mx-auto px-3 sm:px-5 lg:px-8 pt-3 lg:pt-6">
-      <nav className="rounded-2xl px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 shadow-lg mb-4 lg:mb-6" style={{ backgroundColor: 'var(--bg-nav)', color: 'var(--text-on-nav)' }}>
-        <div className="flex items-center gap-2.5 min-w-0">
+  const renderOfferCard = (offer) => {
+    const attempt = offer.attempts?.[offer.attempts.length - 1];
+    return (
+      <div
+        key={offer._id}
+        className="rounded-[26px] p-5 border-2 border-amber-500 shadow-xl space-y-3"
+        style={{ backgroundColor: 'var(--bg-card)' }}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="px-3 py-1 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-900">
+            10KM DISPATCH • #{offer.order?.orderNumber}
+          </span>
+          <OfferExpiryCountdown expiresAt={offer.currentOfferExpiresAt} />
+        </div>
+        <div className="text-[11px] opacity-70 break-all">
+          Order ID: {String(offer.order?._id || '—')}
+        </div>
+        <div className="text-sm font-bold">
+          {offer.store?.name} ({offer.store?.address?.city || 'Store'}) → {offer.order?.deliveryAddress?.city || 'Drop Area'}
+        </div>
+        <div className="text-xs opacity-80 space-y-1">
+          <div>
+            <strong>Pickup:</strong>{' '}
+            {[
+              offer.store?.address?.shopNumber,
+              offer.store?.address?.line1,
+              offer.store?.address?.area,
+              offer.store?.address?.city,
+              offer.store?.address?.pincode,
+            ]
+              .filter(Boolean)
+              .join(', ') || 'Store pickup address'}
+          </div>
+          <div>
+            <strong>Customer:</strong>{' '}
+            {[
+              offer.order?.deliveryAddress?.houseNumber,
+              offer.order?.deliveryAddress?.line1,
+              offer.order?.deliveryAddress?.street,
+              offer.order?.deliveryAddress?.area,
+              offer.order?.deliveryAddress?.city,
+              offer.order?.deliveryAddress?.pincode,
+            ]
+              .filter(Boolean)
+              .join(', ') || 'Customer delivery address'}
+          </div>
+        </div>
+        <div className="text-xs opacity-75">
+          {Number.isFinite(attempt?.distanceKm) ? `${attempt.distanceKm.toFixed(1)} km pickup distance` : 'Pickup distance unavailable'}
+          {' • '}
+          {Number.isFinite(attempt?.deliveryDistanceKm)
+            ? `${attempt.deliveryDistanceKm.toFixed(1)} km delivery distance`
+            : 'Customer GPS unavailable'}
+          {' · '}
+          {Number.isFinite(attempt?.estimatedPickupMin ?? offer.order?.estimatedMinutes)
+            ? `ETA ${attempt?.estimatedPickupMin ?? offer.order?.estimatedMinutes} min`
+            : 'ETA updating'}
+        </div>
+        <div className="text-xs opacity-75">
+          Delivery Fee:{' '}
+          <strong>
+            {Number.isFinite(offer.order?.priceSnapshot?.deliveryFeeEarning ?? offer.earningEstimate)
+              ? `₹${offer.order?.priceSnapshot?.deliveryFeeEarning ?? offer.earningEstimate}`
+              : 'Not configured'}
+          </strong>
+        </div>
+        <div className="grid grid-cols-2 gap-2.5 pt-1">
           <button
             type="button"
-            onClick={() => setMobileMenuOpen((v) => !v)}
-            className="lg:hidden w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer shrink-0"
-            aria-label="Toggle Menu"
+            onClick={() => {
+              setIncomingOffer(null);
+              setRejectOfferTarget(offer);
+              setRejectOfferReason('Distance too far');
+            }}
+            className="py-2.5 rounded-full text-xs font-bold bg-red-100 text-red-800 cursor-pointer"
           >
-            {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            Reject
           </button>
-          <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center shrink-0"><Bike className="w-4 h-4" /></div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm sm:text-base font-extrabold tracking-[0.12em] leading-none truncate">WAYNEMART <span className="text-orange-400">RIDER</span></span>
-              {runtimeConfig.deliveryTestMode && (
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-400 text-black uppercase tracking-wide shrink-0">
-                  TEST MODE · Dev Only
-                </span>
-              )}
-            </div>
-            <div className="text-[10px] opacity-75 truncate">{partner?.vehicleNumber || 'Fleet Onboarding'}</div>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <a
-            href={CUSTOMER_PORTAL_URL}
-            className="hidden sm:inline-flex items-center px-3 py-1 rounded-full text-[11px] font-bold bg-white/15 hover:bg-white/25"
-          >
-            Storefront ↗
-          </a>
-          <ThemeSwitcher />
           <button
-            onClick={handleLogout}
-            className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
-            title="Logout"
+            type="button"
+            onClick={() => handleOfferDecision(offer._id, 'ACCEPT')}
+            className="py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
+            style={{ backgroundColor: 'var(--botanical)' }}
           >
-            <LogOut className="w-3.5 h-3.5" />
+            Accept Delivery
           </button>
         </div>
-      </nav>
-      {mobileMenuOpen && partner && (
-        <div className="lg:hidden mb-4 themed-card rounded-2xl p-2 flex flex-wrap gap-1.5">
-          {navigationItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                onClick={() => { setTab(item.id); setMobileMenuOpen(false); }}
-                className={`px-3 py-2 rounded-xl flex items-center gap-1.5 text-xs font-bold cursor-pointer ${tab === item.id ? 'bg-orange-500 text-white' : ''}`}
-              >
-                <Icon className="w-3.5 h-3.5" /> {item.label}
-                {item.badge > 0 && <span className="px-1.5 rounded-full bg-black/15 text-[10px]">{item.badge}</span>}
-              </button>
-            );
-          })}
+      </div>
+    );
+  };
+
+  const renderActiveOrderCard = (ord) => (
+    <div key={ord._id} className="themed-card rounded-[28px] p-5 space-y-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <span className="font-extrabold text-base">#{ord.orderNumber}</span>
+          <span className="ml-2 px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white" style={{ backgroundColor: 'var(--bg-accent)' }}>
+            {ord.status.replace(/_/g, ' ')}
+          </span>
+        </div>
+        <span className="font-extrabold text-sm text-emerald-700">+₹{ord.priceSnapshot?.deliveryFeeEarning || 35}</span>
+      </div>
+
+      {cardErrorMap[ord._id] && (
+        <div className="p-2.5 rounded-xl bg-red-100 text-red-900 text-xs font-semibold">
+          {cardErrorMap[ord._id]}
         </div>
       )}
 
-      {toast && (
-        <div className="mb-3 px-4 py-2.5 rounded-full text-xs font-bold text-white text-center shadow" style={{ backgroundColor: 'var(--bg-noir)' }}>
-          {toast}
+      <div className="p-3 rounded-2xl text-xs space-y-1.5" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+        <div className="flex justify-between items-center gap-2">
+          <span><strong>Pickup:</strong> {ord.store?.name} ({ord.store?.address?.line1})</span>
+          {ord.store?.location?.coordinates && (
+            <a
+              target="_blank"
+              rel="noreferrer"
+              href={`https://www.google.com/maps/search/?api=1&query=${ord.store.location.coordinates[1]},${ord.store.location.coordinates[0]}`}
+              className="text-[11px] font-bold underline flex items-center gap-1 shrink-0"
+            >
+              <MapPin className="w-3 h-3" /> Maps
+            </a>
+          )}
         </div>
-      )}
-
-      {(gpsStatus.state === 'DENIED' ||
-        ((gpsStatus.state === 'UNAVAILABLE' || gpsStatus.state === 'TIMEOUT') && !deviceProfile.hasDedicatedGpsHardware)) && (
-        <div className="mb-3 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-950 text-xs space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="font-bold flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
-              <span>
-                {gpsStatus.state === 'DENIED'
-                  ? 'GPS Permission Denied — Enable Chrome Location permission to receive nearby 10 KM dispatch orders:'
-                  : `${gpsUiStatusLabel} on Laptop — Enable Wi-Fi & OS Location Services, or enter offline Manual Location Fallback below:`}
-              </span>
-            </div>
-            {gpsStatus.state === 'DENIED' && (
-              <button
-                type="button"
-                onClick={handleEnableLocationPermission}
-                className="px-3.5 py-1.5 rounded-full text-xs font-extrabold bg-red-700 hover:bg-red-800 text-white cursor-pointer shrink-0 shadow-sm"
-              >
-                Enable Location
-              </button>
-            )}
+        <div className="flex justify-between items-center gap-2">
+          <span><strong>Drop:</strong> {ord.deliveryAddress?.line1}, {ord.deliveryAddress?.city}</span>
+          {ord.deliveryAddress?.location?.coordinates && (
+            <a
+              target="_blank"
+              rel="noreferrer"
+              href={`https://www.google.com/maps/search/?api=1&query=${ord.deliveryAddress.location.coordinates[1]},${ord.deliveryAddress.location.coordinates[0]}`}
+              className="text-[11px] font-bold underline flex items-center gap-1 shrink-0"
+            >
+              <Navigation className="w-3 h-3" /> Navigate
+            </a>
+          )}
+        </div>
+        {ord.deliveryAddress?.phone && (
+          <div className="flex items-center justify-between text-[11px] opacity-85 pt-1">
+            <span className="flex items-center gap-1">
+              <Phone className="w-3 h-3" /> Customer: {ord.deliveryAddress.phone}
+            </span>
+            <a href={`tel:${ord.deliveryAddress.phone}`} className="font-bold underline">Call</a>
           </div>
-          {gpsStatus.state === 'DENIED' && (
-            <div className="text-[11px] bg-white/80 rounded-xl p-2.5 border border-red-200/80 space-y-1 text-red-900">
-              <div><strong>Desktop Chrome:</strong> Click the Lock / Site Info icon in the address bar → Set <strong>Location</strong> to <strong>Allow</strong> → Click <strong>Enable Location</strong>.</div>
-              <div><strong>Android Chrome:</strong> Tap <strong>⋮ Menu → Settings → Site settings → Location</strong> (or Lock icon → <strong>Permissions → Location → Allow</strong>) → Return and tap <strong>Enable Location</strong>.</div>
+        )}
+      </div>
+
+      {ord.status === 'READY_FOR_PICKUP' ? (
+        <div className="flex flex-col sm:flex-row gap-2">
+          {ord.trackingMeta?.trackingPhase !== 'RIDER_ARRIVED_AT_SELLER' && (
+            <button
+              type="button"
+              onClick={() => handleArrivedAtStore(ord._id)}
+              className="w-full sm:w-auto px-4 py-2.5 rounded-full text-xs font-extrabold border cursor-pointer"
+            >
+              Arrived at Store
+            </button>
+          )}
+          <input
+            placeholder="Enter Store Pickup OTP *"
+            value={otpInputs[`pickup_${ord._id}`] || ''}
+            onChange={(e) => setOtpInputs({ ...otpInputs, [`pickup_${ord._id}`]: e.target.value })}
+            className="flex-1 px-3.5 py-2.5 rounded-full text-xs border"
+          />
+          <button
+            type="button"
+            onClick={() => handlePickup(ord._id)}
+            disabled={ord.trackingMeta?.trackingPhase !== 'RIDER_ARRIVED_AT_SELLER'}
+            className="w-full sm:w-auto px-4 py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
+            style={{
+              backgroundColor: 'var(--bg-noir)',
+              opacity: ord.trackingMeta?.trackingPhase === 'RIDER_ARRIVED_AT_SELLER' ? 1 : 0.5,
+            }}
+          >
+            Verify Pickup
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {ord.paymentMethod === 'COD' && (
+            <label className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs font-bold text-amber-900 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(codConfirmedMap[ord._id])}
+                onChange={(e) => setCodConfirmedMap({ ...codConfirmedMap, [ord._id]: e.target.checked })}
+              />
+              Confirm Cash Collected: ₹{ord.priceSnapshot.grandTotal}
+            </label>
+          )}
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              placeholder={ord.deliveryAddress?.contactlessDelivery ? 'Contactless drop (no OTP needed)' : 'Enter 4-digit Customer OTP *'}
+              value={otpInputs[`deliver_${ord._id}`] || ''}
+              onChange={(e) => setOtpInputs({ ...otpInputs, [`deliver_${ord._id}`]: e.target.value })}
+              className="flex-1 px-3.5 py-2.5 rounded-full text-xs border"
+            />
+            <button
+              type="button"
+              onClick={() => handleDeliver(ord)}
+              className="w-full sm:w-auto px-4 py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
+              style={{ backgroundColor: 'var(--botanical)' }}
+            >
+              {ord.paymentMethod === 'COD' ? `Collect ₹${ord.priceSnapshot.grandTotal} & Deliver` : 'Complete Delivery'}
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setIssueOrderTarget(ord);
+              setIssueReason('');
+            }}
+            className="text-[11px] font-bold text-red-700 flex items-center gap-1 cursor-pointer"
+          >
+            <AlertTriangle className="w-3 h-3" /> Report Delivery Issue / Return to Store
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  const renderManualFallbackForm = () => (
+    <form onSubmit={handleSaveManualFallback} className="grid sm:grid-cols-3 gap-2 items-center">
+      <input
+        type="number"
+        step="any"
+        required
+        placeholder="Latitude (e.g. 12.9716)"
+        value={manualFallbackForm.lat}
+        onChange={(e) => setManualFallbackForm((p) => ({ ...p, lat: e.target.value }))}
+        className="px-3 py-2 rounded-xl text-xs border bg-white text-black"
+      />
+      <input
+        type="number"
+        step="any"
+        required
+        placeholder="Longitude (e.g. 77.5946)"
+        value={manualFallbackForm.lng}
+        onChange={(e) => setManualFallbackForm((p) => ({ ...p, lng: e.target.value }))}
+        className="px-3 py-2 rounded-xl text-xs border bg-white text-black"
+      />
+      <div className="flex gap-2">
+        <button
+          type="submit"
+          disabled={savingManualFallback}
+          className="flex-1 px-3 py-2 rounded-xl text-xs font-extrabold bg-red-700 text-white cursor-pointer disabled:opacity-50"
+        >
+          {savingManualFallback ? 'Saving...' : 'Save Manual Fallback'}
+        </button>
+        <button
+          type="button"
+          onClick={handleManualGpsSync}
+          className="px-3 py-2 rounded-xl text-xs font-bold border border-red-300 bg-white text-black cursor-pointer"
+        >
+          Retry GPS
+        </button>
+      </div>
+    </form>
+  );
+
+  return (
+    <div className="min-h-screen">
+      {needsProfileReg ? (
+        <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-4 pb-12 space-y-4">
+          <nav className="rounded-2xl px-4 sm:px-6 py-3 flex items-center justify-between gap-3 shadow-lg" style={{ backgroundColor: 'var(--bg-nav)', color: 'var(--text-on-nav)' }}>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center shrink-0"><Bike className="w-4 h-4" /></div>
+              <span className="text-sm sm:text-base font-extrabold tracking-[0.12em]">WAYNEMART <span className="text-orange-400">RIDER</span></span>
+            </div>
+            <div className="flex items-center gap-2">
+              <ThemeSwitcher />
+              <button type="button" onClick={handleLogout} className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer" title="Logout">
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </nav>
+          {toast && (
+            <div className="px-4 py-2.5 rounded-full text-xs font-bold text-white text-center shadow" style={{ backgroundColor: 'var(--bg-noir)' }}>
+              {toast}
             </div>
           )}
-          <form onSubmit={handleSaveManualFallback} className="grid sm:grid-cols-3 gap-2 items-center">
-            <input
-              type="number"
-              step="any"
-              required
-              placeholder="Latitude (e.g. 12.9716)"
-              value={manualFallbackForm.lat}
-              onChange={(e) => setManualFallbackForm((p) => ({ ...p, lat: e.target.value }))}
-              className="px-3 py-2 rounded-xl text-xs border bg-white text-black"
-            />
-            <input
-              type="number"
-              step="any"
-              required
-              placeholder="Longitude (e.g. 77.5946)"
-              value={manualFallbackForm.lng}
-              onChange={(e) => setManualFallbackForm((p) => ({ ...p, lng: e.target.value }))}
-              className="px-3 py-2 rounded-xl text-xs border bg-white text-black"
-            />
-            <div className="flex gap-2">
-              <button
-                type="submit"
-                disabled={savingManualFallback}
-                className="flex-1 px-3 py-2 rounded-xl text-xs font-extrabold bg-red-700 text-white cursor-pointer disabled:opacity-50"
-              >
-                {savingManualFallback ? 'Saving...' : 'Save Manual Fallback'}
-              </button>
-              <button
-                type="button"
-                onClick={handleManualGpsSync}
-                className="px-3 py-2 rounded-xl text-xs font-bold border border-red-300 bg-white cursor-pointer"
-              >
-                Retry GPS
-              </button>
+          <form onSubmit={handleRegisterPartner} className="themed-card rounded-[28px] p-6 space-y-3">
+            <h2 className="font-editorial text-2xl font-bold">Complete Delivery KYC &amp; Vehicle Onboarding</h2>
+            {regError && <div className="p-3 rounded-xl bg-red-100 text-red-900 text-xs font-semibold">{regError}</div>}
+            <input required placeholder="Full Legal Name" value={regForm.fullName} onChange={(e) => setRegForm({ ...regForm, fullName: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl text-xs border" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <select value={regForm.vehicleType} onChange={(e) => setRegForm({ ...regForm, vehicleType: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border">
+                <option value="EV_SCOOTER">EV Scooter</option>
+                <option value="BIKE">Motorbike</option>
+                <option value="CYCLE">Cycle</option>
+                <option value="MINI_VAN">Mini Van</option>
+              </select>
+              <input required placeholder="Vehicle Number (KA01...)" value={regForm.vehicleNumber} onChange={(e) => setRegForm({ ...regForm, vehicleNumber: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border" />
+              <input required placeholder="Govt ID Number" value={regForm.governmentIdNumber} onChange={(e) => setRegForm({ ...regForm, governmentIdNumber: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border" />
+              <input required placeholder="Driving Licence No." value={regForm.drivingLicenceNumber} onChange={(e) => setRegForm({ ...regForm, drivingLicenceNumber: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border" />
+              <input placeholder="Bank Account No." value={regForm.accountNumber} onChange={(e) => setRegForm({ ...regForm, accountNumber: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border" />
+              <input placeholder="IFSC Code" value={regForm.ifscCode} onChange={(e) => setRegForm({ ...regForm, ifscCode: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border" />
             </div>
+            <button
+              type="submit"
+              disabled={submittingReg}
+              className="w-full py-3 rounded-full text-xs font-extrabold text-white cursor-pointer disabled:opacity-60"
+              style={{ backgroundColor: 'var(--bg-noir)' }}
+            >
+              {submittingReg ? 'Submitting...' : 'Submit for Verification'}
+            </button>
           </form>
         </div>
-      )}
-
-      {needsProfileReg ? (
-        <form onSubmit={handleRegisterPartner} className="themed-card rounded-[28px] p-6 space-y-3">
-          <h2 className="font-editorial text-2xl font-bold">Complete Delivery KYC &amp; Vehicle Onboarding</h2>
-          {regError && <div className="p-3 rounded-xl bg-red-100 text-red-900 text-xs font-semibold">{regError}</div>}
-          <input required placeholder="Full Legal Name" value={regForm.fullName} onChange={(e) => setRegForm({ ...regForm, fullName: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl text-xs border" />
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <select value={regForm.vehicleType} onChange={(e) => setRegForm({ ...regForm, vehicleType: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border">
-              <option value="EV_SCOOTER">EV Scooter</option>
-              <option value="BIKE">Motorbike</option>
-              <option value="CYCLE">Cycle</option>
-              <option value="MINI_VAN">Mini Van</option>
-            </select>
-            <input required placeholder="Vehicle Number (KA01...)" value={regForm.vehicleNumber} onChange={(e) => setRegForm({ ...regForm, vehicleNumber: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border" />
-            <input required placeholder="Govt ID Number" value={regForm.governmentIdNumber} onChange={(e) => setRegForm({ ...regForm, governmentIdNumber: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border" />
-            <input required placeholder="Driving Licence No." value={regForm.drivingLicenceNumber} onChange={(e) => setRegForm({ ...regForm, drivingLicenceNumber: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border" />
-            <input placeholder="Bank Account No." value={regForm.accountNumber} onChange={(e) => setRegForm({ ...regForm, accountNumber: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border" />
-            <input placeholder="IFSC Code" value={regForm.ifscCode} onChange={(e) => setRegForm({ ...regForm, ifscCode: e.target.value })} className="px-3 py-2.5 rounded-xl text-xs border" />
-          </div>
-          <button
-            type="submit"
-            disabled={submittingReg}
-            className="w-full py-3 rounded-full text-xs font-extrabold text-white cursor-pointer disabled:opacity-60"
-            style={{ backgroundColor: 'var(--bg-noir)' }}
-          >
-            {submittingReg ? 'Submitting...' : 'Submit for Verification'}
-          </button>
-        </form>
       ) : (showDashboardSkeleton || (loadingDashboard && !partner)) ? (
-        <DeliveryDashboardSkeleton />
+        <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-6">
+          <DeliveryDashboardSkeleton />
+        </div>
       ) : loadError && !partner ? (
-        <ApiErrorBanner message={loadError} onRetry={loadDashboard} />
+        <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-6">
+          <ApiErrorBanner message={loadError} onRetry={loadDashboard} />
+        </div>
       ) : (
-        <div className="grid lg:grid-cols-[248px_minmax(0,1fr)] gap-4 lg:gap-6 items-start">
-        <aside className="hidden lg:block themed-card rounded-3xl p-3 sticky top-5 max-h-[calc(100vh-2.5rem)] overflow-y-auto">
-          <div className="px-3 py-3 mb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
-            <div className="font-extrabold text-sm">Rider workspace</div>
-            <div className="text-[11px] opacity-65 mt-1 truncate">{partner?.fullName}</div>
-          </div>
-          <div className="space-y-1">
-            {navigationItems.map((item) => {
-              const Icon = item.icon;
-              return <button key={item.id} onClick={() => setTab(item.id)} className={`w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-left text-xs font-bold transition-colors ${tab === item.id ? 'bg-orange-500 text-white shadow-sm' : 'hover:bg-black/5'}`}>
-                <Icon className="w-4 h-4 shrink-0" /> <span className="flex-1">{item.label}</span>
-                {item.badge > 0 && <span className={`min-w-5 px-1.5 py-0.5 rounded-full text-center text-[10px] ${tab === item.id ? 'bg-white/20' : 'bg-orange-100 text-orange-800'}`}>{item.badge}</span>}
-              </button>;
-            })}
-          </div>
-        </aside>
-        <main className="space-y-4 lg:space-y-5 min-w-0">
-          <div className="rounded-[28px] p-5 text-white shadow-xl space-y-3" style={{ background: 'linear-gradient(135deg, var(--bg-noir) 0%, var(--bg-nav) 100%)' }}>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs uppercase tracking-widest opacity-75">{partner?.status}</span>
-                  <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold" style={{ backgroundColor: availabilityLabel === 'ONLINE' ? '#15803d' : availabilityLabel.includes('PENDING') ? '#fef3c7' : availabilityLabel.includes('GPS') ? '#ffedd5' : '#e5e7eb', color: availabilityLabel === 'ONLINE' ? '#fff' : '#27272a' }}>
-                    {availabilityLabel}
-                  </span>
-                  {runtimeConfig.deliveryTestMode && partner?.documents?.verified !== true && (
-                    <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-400 text-black">
-                      TEST MODE (KYC BYPASS)
-                    </span>
-                  )}
+        <div className="min-h-screen flex flex-col">
+          {/* Full-screen static left sidebar (100vh pinned on desktop even during scroll) */}
+          <aside
+            className="hidden lg:flex lg:flex-col lg:fixed lg:inset-y-0 lg:left-0 lg:w-[272px] z-30 shadow-2xl border-r"
+            style={{ backgroundColor: 'var(--bg-nav)', color: 'var(--text-on-nav)', borderColor: 'rgba(255,255,255,0.1)' }}
+          >
+            <div className="px-4 py-4 border-b border-white/15 space-y-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+                  <Bike className="w-4 h-4 text-orange-300" />
                 </div>
-                <h2 className="font-editorial text-2xl font-bold mt-1">{partner?.fullName}</h2>
-                <p className="text-[11px] opacity-75">
-                  Reliability {partner?.metrics?.reliabilityScore ?? 98}% • Acceptance {acceptanceRate}% • ★ {partner?.metrics?.ratingAverage ?? 4.9}
-                </p>
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-extrabold tracking-[0.12em] leading-tight truncate">
+                    WAYNEMART <span className="text-orange-400">RIDER</span>
+                  </div>
+                  <div className="text-[10px] opacity-75 truncate">{partner?.vehicleNumber || 'Fleet Companion'}</div>
+                </div>
               </div>
-              <motion.button
-                whileTap={{ scale: 0.92 }}
-                onClick={toggleDutyAndHeartbeat}
-                disabled={togglingAvailability || partner?.status !== 'ACTIVE' || !canOperateWithKyc}
-                className="px-5 py-3 rounded-full text-xs font-extrabold flex items-center gap-2 cursor-pointer shrink-0 shadow-lg"
-                style={{ backgroundColor: partner?.isOnline ? '#16a34a' : '#f97316', color: '#fff', opacity: togglingAvailability || (partner?.status === 'ACTIVE' && canOperateWithKyc) ? 1 : 0.55 }}
-              >
-                <Power className="w-4 h-4" />
-                {togglingAvailability
-                  ? 'Updating...'
-                  : partner?.isOnline
-                  ? 'ONLINE · Tap to Go Offline'
-                  : partner?.status !== 'ACTIVE'
-                  ? 'Account pending'
-                  : !canOperateWithKyc
-                  ? 'KYC pending'
-                  : 'OFFLINE · Go Online'}
-              </motion.button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className="px-2 py-0.5 rounded-full text-[10px] font-extrabold"
+                  style={{
+                    backgroundColor: availabilityLabel === 'ONLINE' ? '#15803d' : availabilityLabel.includes('GPS') ? '#ffedd5' : '#e5e7eb',
+                    color: availabilityLabel === 'ONLINE' ? '#fff' : '#27272a',
+                  }}
+                >
+                  {availabilityLabel}
+                </span>
+                {runtimeConfig.deliveryTestMode && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-400 text-black uppercase">
+                    TEST MODE
+                  </span>
+                )}
+              </div>
+              <div className="rounded-xl bg-white/10 px-3 py-2 text-[11px]">
+                <div className="font-bold truncate">{partner?.fullName}</div>
+                <div className="text-[10px] opacity-75 truncate">{user?.email || partner?.email}</div>
+              </div>
             </div>
-            {(partner?.status !== 'ACTIVE' || !canOperateWithKyc) && <p className="rounded-xl bg-white/10 px-3 py-2 text-[11px]">{partner?.status !== 'ACTIVE' ? `Account approval pending (${partner?.status}).` : partner?.documents?.rejectionReason ? `KYC rejected: ${partner.documents.rejectionReason}` : 'KYC verification is required before online availability.'}</p>}
-            {runtimeConfig.deliveryTestMode && partner?.status === 'ACTIVE' && partner?.documents?.verified !== true && (
-              <p className="rounded-xl bg-amber-400/20 border border-amber-300/35 px-3 py-2 text-[11px] text-amber-100">
-                Development TEST MODE is active: you can go ONLINE and test 10 KM dispatch requests without KYC documents. Production enforces full KYC verification.
-              </p>
-            )}
 
-            <div className="pt-2 border-t border-white/15 space-y-2.5 text-[11px]">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="flex items-center gap-1.5 font-bold">
-                    <Wifi className={`w-3.5 h-3.5 ${gpsStatus.state === 'ACTIVE' || partner?.isOnline ? 'text-emerald-300' : gpsStatus.state === 'DENIED' || gpsStatus.state === 'WEAK' || gpsStatus.state === 'TIMEOUT' ? 'text-rose-300' : 'text-amber-300'}`} />
-                    {gpsUiStatusLabel}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/15 text-white/90">
-                    {deviceProfile.label}
-                  </span>
-                  {runtimeConfig.mapboxConfigured && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-400/20 text-sky-100 border border-sky-300/35">
-                      Mapbox API Connected
-                    </span>
-                  )}
-                  {Number.isFinite(Number(activeReadingAccuracy)) && gpsStatus.state !== 'DENIED' && activeReadingConfidence.label !== gpsUiStatusLabel && (
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                        activeReadingConfidence.confidence === 'GOOD'
-                          ? 'bg-emerald-400/20 text-emerald-200 border border-emerald-300/35'
-                          : activeReadingConfidence.confidence === 'MODERATE'
-                          ? 'bg-amber-400/20 text-amber-200 border border-amber-300/35'
-                          : 'bg-rose-500/25 text-rose-100 border border-rose-300/40'
-                      }`}
-                    >
-                      {activeReadingConfidence.label}
-                    </span>
-                  )}
-                  {gpsStatus.retryScheduled && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-300 text-black">
-                      Auto-Retry {gpsStatus.retryAttempt}/{gpsStatus.maxRetries}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {gpsStatus.retryScheduled && (
-                    <button
-                      type="button"
-                      onClick={stopAllGpsActivity}
-                      className="px-2.5 py-1 rounded-full bg-rose-500/30 hover:bg-rose-500/45 font-bold cursor-pointer"
-                    >
-                      Stop Retry
-                    </button>
-                  )}
+            <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-1" aria-label="Delivery workspace sections">
+              {navigationItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = tab === item.id;
+                return (
                   <button
+                    key={item.id}
                     type="button"
-                    onClick={handleManualGpsSync}
-                    className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 font-bold flex items-center gap-1 cursor-pointer"
+                    onClick={() => selectTab(item.id)}
+                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-left text-xs font-bold transition-colors cursor-pointer ${
+                      isActive ? 'bg-orange-500 text-white shadow-md' : 'text-white/85 hover:bg-white/10 hover:text-white'
+                    }`}
                   >
-                    <RefreshCw className={`w-3 h-3 ${gpsStatus.state === 'DETECTING' ? 'animate-spin' : ''}`} />{' '}
-                    {gpsStatus.state === 'DETECTING' ? 'Sampling...' : 'Sync GPS'}
-                  </button>
-                </div>
-              </div>
-
-              {gpsStatus.verifiedMessage && gpsStatus.state === 'ACTIVE' && (
-                <div className="rounded-xl bg-emerald-500/20 border border-emerald-300/35 px-3 py-2 text-[11px] font-bold text-emerald-100">
-                  {gpsStatus.verifiedMessage}
-                </div>
-              )}
-
-              {(gpsStatus.error || gpsStatus.state === 'WEAK' || (Array.isArray(gpsStatus.accuracyTrail) && gpsStatus.accuracyTrail.length > 0) || (!deviceProfile.hasDedicatedGpsHardware && gpsStatus.state !== 'ACTIVE' && !partner?.isOnline)) && (
-                <div className="rounded-xl bg-black/25 px-3 py-2 text-[11px] space-y-1">
-                  {gpsStatus.error && <div className="text-amber-200 font-semibold">{gpsStatus.error}</div>}
-                  {Array.isArray(gpsStatus.accuracyTrail) && gpsStatus.accuracyTrail.length > 0 && (
-                    <div className="text-sky-200 font-semibold">
-                      Live Accuracy Readings ({gpsStatus.samplesCount || gpsStatus.accuracyTrail.length}):{' '}
-                      {gpsStatus.accuracyTrail.map((m) => `${m}m`).join(' → ')}
-                    </div>
-                  )}
-                  <div className="text-white/80 text-[10px]">
-                    {deviceProfile.guidance} (Server verification limit: {effectiveGpsLimit} m · Window: {Math.round((gpsAcquisitionWindowRef.current || 30000) / 1000)}s)
-                  </div>
-                </div>
-              )}
-
-              <div className="grid sm:grid-cols-2 gap-2 text-[10px]">
-                <div className="rounded-xl bg-white/10 px-3 py-2 space-y-0.5">
-                  <div className="font-extrabold uppercase tracking-wider opacity-75">Latest GPS Reading</div>
-                  <div>
-                    Coords:{' '}
-                    {Number.isFinite(gpsStatus.lat ?? locationTelemetry.latestGpsReading?.coordinates?.[1])
-                      ? `${Number(gpsStatus.lat ?? locationTelemetry.latestGpsReading.coordinates[1]).toFixed(5)}, ${Number(gpsStatus.lng ?? locationTelemetry.latestGpsReading.coordinates[0]).toFixed(5)}`
-                      : 'Waiting for reading'}
-                  </div>
-                  <div>
-                    Accuracy:{' '}
-                    {isManualFallbackReading
-                      ? 'Manual Fallback'
-                      : Number.isFinite(Number(activeReadingAccuracy))
-                      ? `${Math.round(Number(activeReadingAccuracy))}m`
-                      : 'N/A'}{' '}
-                    • Source: {gpsStatus.source || locationTelemetry.latestGpsReading?.source || 'BROWSER_SYNC'}
-                  </div>
-                  <div>
-                    Updated:{' '}
-                    {gpsStatus.lastSyncedAt ||
-                      (locationTelemetry.latestGpsReading?.capturedAt
-                        ? new Date(locationTelemetry.latestGpsReading.capturedAt).toLocaleTimeString()
-                        : 'Never')}
-                  </div>
-                  {locationTelemetry.resolvedAddress?.fullAddress && (
-                    <div className="text-sky-200 font-medium truncate" title={locationTelemetry.resolvedAddress.fullAddress}>
-                      Mapbox Area: {locationTelemetry.resolvedAddress.fullAddress}
-                    </div>
-                  )}
-                </div>
-
-                <div className="rounded-xl bg-white/10 px-3 py-2 space-y-0.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-extrabold uppercase tracking-wider opacity-75">Last Verified Location</span>
-                    {previousVerifiedObj && (
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="flex-1 truncate">{item.label}</span>
+                    {item.badge > 0 && (
                       <span
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold ${
-                          isVerifiedLocationStale ? 'bg-amber-400 text-black' : 'bg-emerald-500 text-white'
+                        className={`min-w-5 px-1.5 py-0.5 rounded-full text-center text-[10px] font-extrabold ${
+                          isActive ? 'bg-white/25 text-white' : 'bg-orange-400 text-black'
                         }`}
                       >
-                        {isVerifiedLocationStale ? 'STALE' : 'FRESH'}
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="mt-auto px-3 py-3 border-t border-white/15 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <a
+                  href={CUSTOMER_PORTAL_URL}
+                  className="px-3 py-1.5 rounded-full text-[11px] font-bold bg-white/15 hover:bg-white/25 truncate"
+                >
+                  Storefront ↗
+                </a>
+                <ThemeSwitcher />
+              </div>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="w-full px-3.5 py-2 rounded-xl bg-white/10 hover:bg-red-500/80 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" /> Logout
+              </button>
+            </div>
+          </aside>
+
+          {/* Main scrollable workspace alongside static full-height sidebar */}
+          <div className="lg:pl-[272px] min-h-screen flex flex-col">
+            <header
+              className="sticky top-0 z-20 px-3 sm:px-6 lg:px-8 py-3 border-b shadow-sm backdrop-blur-md flex flex-wrap items-center justify-between gap-2.5"
+              style={{ backgroundColor: 'var(--bg-nav)', color: 'var(--text-on-nav)', borderColor: 'rgba(255,255,255,0.12)' }}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen((v) => !v)}
+                  className="lg:hidden w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer shrink-0"
+                  aria-label="Toggle Menu"
+                >
+                  {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+                </button>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="lg:hidden text-xs font-extrabold tracking-widest text-orange-400">WAYNEMART</span>
+                    <span className="text-sm sm:text-base font-extrabold truncate">{activeNavItem.label}</span>
+                    {runtimeConfig.deliveryTestMode && (
+                      <span className="lg:hidden px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-amber-400 text-black uppercase shrink-0">
+                        TEST MODE
                       </span>
                     )}
                   </div>
-                  {previousVerifiedObj?.coordinates?.length === 2 ? (
-                    <>
-                      <div>
-                        Coords: {Number(previousVerifiedObj.coordinates[1]).toFixed(5)}, {Number(previousVerifiedObj.coordinates[0]).toFixed(5)}
-                      </div>
-                      <div>
-                        Accuracy: {Number.isFinite(Number(previousVerifiedObj.accuracy)) ? `${Math.round(Number(previousVerifiedObj.accuracy))}m` : 'N/A'} ({previousVerifiedObj.confidence || 'VERIFIED'})
-                      </div>
-                      <div>
-                        Verified At: {previousVerifiedAt ? new Date(previousVerifiedAt).toLocaleString() : 'Unknown'}
-                      </div>
-                    </>
-                  ) : (
-                    <div className="opacity-75">No verified GPS location recorded yet.</div>
-                  )}
+                  <div className="text-[10px] opacity-75 flex items-center gap-2 truncate">
+                    <span>{socketConnected ? '● Socket Connected' : '○ Connecting Socket...'}</span>
+                    <span>•</span>
+                    <span>{gpsUiStatusLabel}</span>
+                  </div>
                 </div>
               </div>
-            </div>
-          </div>
 
-          <div className="themed-card rounded-[24px] p-4 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="font-bold flex items-center gap-1.5">
-                <MapPin className="w-4 h-4 text-orange-600" /> Live Partner Location &amp; Dispatch Radius Telemetry
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => (gpsStatus.state === 'DENIED' ? handleEnableLocationPermission() : selectTab('dashboard'))}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-bold bg-white/15 hover:bg-white/25 cursor-pointer"
+                >
+                  <Wifi className={`w-3.5 h-3.5 ${gpsStatus.state === 'ACTIVE' || partner?.isOnline ? 'text-emerald-300' : gpsStatus.state === 'DENIED' || gpsStatus.state === 'WEAK' ? 'text-rose-300' : 'text-amber-300'}`} />
+                  <span>{Number.isFinite(Number(activeReadingAccuracy)) ? `${Math.round(Number(activeReadingAccuracy))}m GPS` : gpsUiStatusLabel}</span>
+                </button>
+
+                <motion.button
+                  whileTap={{ scale: 0.94 }}
+                  type="button"
+                  onClick={toggleDutyAndHeartbeat}
+                  disabled={togglingAvailability || partner?.status !== 'ACTIVE' || !canOperateWithKyc}
+                  className="px-4 py-2 rounded-full text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shrink-0 shadow"
+                  style={{
+                    backgroundColor: partner?.isOnline ? '#16a34a' : '#f97316',
+                    color: '#fff',
+                    opacity: togglingAvailability || (partner?.status === 'ACTIVE' && canOperateWithKyc) ? 1 : 0.55,
+                  }}
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  {togglingAvailability
+                    ? 'Updating...'
+                    : partner?.isOnline
+                    ? 'ONLINE · Tap to Go Offline'
+                    : partner?.status !== 'ACTIVE'
+                    ? 'Account pending'
+                    : !canOperateWithKyc
+                    ? 'KYC pending'
+                    : 'OFFLINE · Go Online'}
+                </motion.button>
+
+                <div className="lg:hidden flex items-center gap-1.5">
+                  <ThemeSwitcher />
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
+                    title="Logout"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
-              <span className="text-[11px] opacity-70">
-                {partner?.isOnline ? 'Live watchPosition active while ONLINE' : 'Tracking paused while OFFLINE (Sync GPS updates once)'}
-              </span>
-            </div>
-            <Suspense fallback={<SkeletonBox className="h-56 w-full rounded-2xl" />}>
-              <LiveRiderMap
-                riderCoords={
-                  Number.isFinite(gpsStatus.lat) && Number.isFinite(gpsStatus.lng)
-                    ? [gpsStatus.lng, gpsStatus.lat]
-                    : locationTelemetry.latestGpsReading?.coordinates || previousVerifiedObj?.coordinates
-                }
-                accuracyMeters={activeReadingAccuracy}
-                gpsConfidence={
-                  gpsStatus.state === 'WEAK'
-                    ? 'WEAK'
-                    : locationTelemetry.latestGpsReading?.confidence || activeReadingConfidence.confidence
-                }
-                isStaleLocation={
-                  !(Number.isFinite(gpsStatus.lat) && Number.isFinite(gpsStatus.lng)) && isVerifiedLocationStale
-                }
-                locationLabel={
-                  Number.isFinite(gpsStatus.lat) && Number.isFinite(gpsStatus.lng)
-                    ? `${gpsUiStatusLabel} (${Math.round(Number(activeReadingAccuracy || 0))}m)`
-                    : locationTelemetry.latestGpsReading?.confidence === 'MANUAL'
-                    ? 'Manual Location Fallback'
-                    : 'Previous Verified Location'
-                }
-                resolvedAddress={locationTelemetry.resolvedAddress}
-                mapboxToken={runtimeConfig.mapboxPublicToken}
-                isOnline={Boolean(partner?.isOnline)}
-                activeOrder={activeOrders[0]}
-                onPickFallbackLocation={
-                  !partner?.isOnline
-                    ? async (pickedLat, pickedLng) => {
-                        setManualFallbackForm({ lat: String(pickedLat), lng: String(pickedLng) });
-                        try {
-                          const geoRes = await api.get(`/delivery/mapbox/reverse?lat=${pickedLat}&lng=${pickedLng}`);
-                          if (geoRes.data?.data?.resolvedAddress) {
-                            setLocationTelemetry((prev) => ({
-                              ...prev,
-                              resolvedAddress: geoRes.data.data.resolvedAddress,
-                            }));
-                            notify(`Pinned fallback: ${geoRes.data.data.resolvedAddress.fullAddress}`);
-                          }
-                        } catch {
-                          // fallback coords still captured
-                        }
-                      }
-                    : null
-                }
-              />
-            </Suspense>
-          </div>
+            </header>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-5 gap-3">
-            {[
-              { label: "Today's deliveries", val: kpis.todayDeliveries ?? 0, icon: PackageCheck },
-              { label: 'Active deliveries', val: kpis.activeDeliveries ?? 0, icon: Truck },
-              { label: 'New requests', val: offers.length, icon: PackageSearch },
-              { label: 'Completed', val: kpis.completedDeliveries ?? 0, icon: CheckCircle2 },
-              { label: 'Cancelled', val: kpis.cancelledDeliveries ?? 0, icon: X },
-              { label: "Today's earnings", val: formatMoney(kpis.todayEarnings), icon: Wallet },
-              { label: 'Weekly earnings', val: formatMoney(kpis.weeklyEarnings), icon: CalendarDays },
-              { label: 'Avg delivery time', val: `${kpis.averageDeliveryMinutes ?? 0} min`, icon: Clock },
-              { label: 'Customer rating', val: Number(kpis.customerRating || 0).toFixed(1), icon: Star },
-            ].map((item) => (
-              <div key={item.label} className="themed-card rounded-2xl p-3.5 min-w-0">
-                <div className="flex items-center justify-between gap-2 text-[11px] opacity-70"><span>{item.label}</span><item.icon className="w-4 h-4 text-orange-600 shrink-0" /></div>
-                <div className="text-xl font-extrabold mt-1 truncate">{item.val}</div>
-              </div>
-            ))}
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-extrabold">{navigationItems.find((item) => item.id === tab)?.label || 'Dashboard'}</h1><p className="text-xs opacity-65 mt-1">Live view of your delivery work, availability and earnings.</p></div>{tab === 'dashboard' && <button onClick={() => setTab('requests')} className="px-4 py-2 rounded-xl bg-orange-500 text-white text-xs font-bold">Open live requests ({offers.length})</button>}</div>
-
-          {['dashboard', 'requests', 'active'].includes(tab) && (
-            <div className="space-y-4">
-              {displayOffers.map((offer) => {
-                  const attempt = offer.attempts?.[offer.attempts.length - 1];
+            {mobileMenuOpen && (
+              <div className="lg:hidden mx-3 mt-3 themed-card rounded-2xl p-2 flex flex-wrap gap-1.5">
+                {navigationItems.map((item) => {
+                  const Icon = item.icon;
                   return (
-                    <div
-                      key={offer._id}
-                      className="rounded-[26px] p-5 border-2 border-amber-500 shadow-xl space-y-3"
-                      style={{ backgroundColor: 'var(--bg-card)' }}
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => selectTab(item.id)}
+                      className={`px-3 py-2 rounded-xl flex items-center gap-1.5 text-xs font-bold cursor-pointer ${
+                        tab === item.id ? 'bg-orange-500 text-white' : ''
+                      }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="px-3 py-1 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-900">
-                          10KM DISPATCH • #{offer.order?.orderNumber}
-                        </span>
-                        <OfferExpiryCountdown expiresAt={offer.currentOfferExpiresAt} />
-                      </div>
-                      <div className="text-[11px] opacity-70 break-all">
-                        Order ID: {String(offer.order?._id || '—')}
-                      </div>
-                      <div className="text-sm font-bold">
-                        {offer.store?.name} ({offer.store?.address?.city || 'Store'}) → {offer.order?.deliveryAddress?.city || 'Drop Area'}
-                      </div>
-                      <div className="text-xs opacity-80 space-y-1">
-                        <div><strong>Pickup:</strong> {[offer.store?.address?.shopNumber, offer.store?.address?.line1, offer.store?.address?.area, offer.store?.address?.city, offer.store?.address?.pincode].filter(Boolean).join(', ') || 'Store pickup address'}</div>
-                        <div><strong>Customer:</strong> {[offer.order?.deliveryAddress?.houseNumber, offer.order?.deliveryAddress?.line1, offer.order?.deliveryAddress?.street, offer.order?.deliveryAddress?.area, offer.order?.deliveryAddress?.city, offer.order?.deliveryAddress?.pincode].filter(Boolean).join(', ') || 'Customer delivery address'}</div>
-                      </div>
-                      <div className="text-xs opacity-75">
-                        {Number.isFinite(attempt?.distanceKm) ? `${attempt.distanceKm.toFixed(1)} km pickup distance` : 'Pickup distance unavailable'}
-                        {' • '}
-                        {Number.isFinite(attempt?.deliveryDistanceKm)
-                          ? `${attempt.deliveryDistanceKm.toFixed(1)} km delivery distance`
-                          : 'Customer GPS unavailable'}
-                        {' · '}
-                        {Number.isFinite(attempt?.estimatedPickupMin ?? offer.order?.estimatedMinutes) ? `ETA ${attempt?.estimatedPickupMin ?? offer.order?.estimatedMinutes} min` : 'ETA updating'}
-                      </div>
-                      <div className="text-xs opacity-75">
-                        Delivery Fee:{' '}
-                        <strong>
-                          {Number.isFinite(offer.order?.priceSnapshot?.deliveryFeeEarning ?? offer.earningEstimate)
-                            ? `₹${offer.order?.priceSnapshot?.deliveryFeeEarning ?? offer.earningEstimate}`
-                            : 'Not configured'}
-                        </strong>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2.5 pt-1">
-                        <button
-                          onClick={() => {
-                            setIncomingOffer(null);
-                            setRejectOfferTarget(offer);
-                            setRejectOfferReason('Distance too far');
-                          }}
-                          className="py-2.5 rounded-full text-xs font-bold bg-red-100 text-red-800 cursor-pointer"
-                        >
-                          Reject
-                        </button>
-                        <button
-                          onClick={() => handleOfferDecision(offer._id, 'ACCEPT')}
-                          className="py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
-                          style={{ backgroundColor: 'var(--botanical)' }}
-                        >
-                          Accept Delivery
-                        </button>
-                      </div>
-                    </div>
+                      <Icon className="w-3.5 h-3.5" /> {item.label}
+                      {item.badge > 0 && <span className="px-1.5 rounded-full bg-black/15 text-[10px]">{item.badge}</span>}
+                    </button>
                   );
                 })}
+              </div>
+            )}
 
-              {displayActiveOrders.length === 0 && displayOffers.length === 0 ? (
-                <div className="themed-card rounded-[26px] p-8 text-center text-xs opacity-75">
-                  Stay Online with GPS active — 10 KM auto-dispatch will ping you immediately when a nearby store marks an order Ready for Pickup!
+            <main className="flex-1 px-3 sm:px-6 lg:px-8 py-5 max-w-[1280px] w-full mx-auto space-y-5 pb-20 lg:pb-10 min-w-0">
+              {toast && (
+                <div className="px-4 py-2.5 rounded-full text-xs font-bold text-white text-center shadow" style={{ backgroundColor: 'var(--bg-noir)' }}>
+                  {toast}
                 </div>
-              ) : (
-                displayActiveOrders.map((ord) => (
-                  <div key={ord._id} className="themed-card rounded-[28px] p-5 space-y-3.5">
-                    <div className="flex items-center justify-between">
+              )}
+
+              {(gpsStatus.state === 'DENIED' ||
+                ((gpsStatus.state === 'UNAVAILABLE' || gpsStatus.state === 'TIMEOUT') && !deviceProfile.hasDedicatedGpsHardware)) && (
+                <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-950 text-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
+                      <span>
+                        {gpsStatus.state === 'DENIED'
+                          ? 'GPS Permission Denied — Enable Chrome Location permission to receive nearby 10 KM dispatch orders:'
+                          : `${gpsUiStatusLabel} on Laptop — Enable Wi-Fi & OS Location Services, or enter offline Manual Location Fallback below:`}
+                      </span>
+                    </div>
+                    {gpsStatus.state === 'DENIED' && (
+                      <button
+                        type="button"
+                        onClick={handleEnableLocationPermission}
+                        className="px-3.5 py-1.5 rounded-full text-xs font-extrabold bg-red-700 hover:bg-red-800 text-white cursor-pointer shrink-0 shadow-sm"
+                      >
+                        Enable Location
+                      </button>
+                    )}
+                  </div>
+                  {gpsStatus.state === 'DENIED' && (
+                    <div className="text-[11px] bg-white/80 rounded-xl p-2.5 border border-red-200/80 space-y-1 text-red-900">
+                      <div><strong>Desktop Chrome:</strong> Click the Lock / Site Info icon in the address bar → Set <strong>Location</strong> to <strong>Allow</strong> → Click <strong>Enable Location</strong>.</div>
+                      <div><strong>Android Chrome:</strong> Tap <strong>⋮ Menu → Settings → Site settings → Location</strong> (or Lock icon → <strong>Permissions → Location → Allow</strong>) → Return and tap <strong>Enable Location</strong>.</div>
+                    </div>
+                  )}
+                  {renderManualFallbackForm()}
+                </div>
+              )}
+
+              {/* PAGE 1: DASHBOARD */}
+              {tab === 'dashboard' && (
+                <div className="space-y-5">
+                  <div className="rounded-[28px] p-5 text-white shadow-xl space-y-3" style={{ background: 'linear-gradient(135deg, var(--bg-noir) 0%, var(--bg-nav) 100%)' }}>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
-                        <span className="font-extrabold text-base">#{ord.orderNumber}</span>
-                        <span className="ml-2 px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white" style={{ backgroundColor: 'var(--bg-accent)' }}>
-                          {ord.status.replace(/_/g, ' ')}
-                        </span>
-                      </div>
-                      <span className="font-extrabold text-sm text-emerald-700">+₹{ord.priceSnapshot?.deliveryFeeEarning || 35}</span>
-                    </div>
-
-                    {cardErrorMap[ord._id] && (
-                      <div className="p-2.5 rounded-xl bg-red-100 text-red-900 text-xs font-semibold">
-                        {cardErrorMap[ord._id]}
-                      </div>
-                    )}
-
-                    <div className="p-3 rounded-2xl text-xs space-y-1.5" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                      <div className="flex justify-between items-center gap-2">
-                        <span><strong>Pickup:</strong> {ord.store?.name} ({ord.store?.address?.line1})</span>
-                        {ord.store?.location?.coordinates && (
-                          <a
-                            target="_blank"
-                            rel="noreferrer"
-                            href={`https://www.google.com/maps/search/?api=1&query=${ord.store.location.coordinates[1]},${ord.store.location.coordinates[0]}`}
-                            className="text-[11px] font-bold underline flex items-center gap-1 shrink-0"
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs uppercase tracking-widest opacity-75">{partner?.status}</span>
+                          <span
+                            className="px-2.5 py-1 rounded-full text-[10px] font-extrabold"
+                            style={{
+                              backgroundColor: availabilityLabel === 'ONLINE' ? '#15803d' : availabilityLabel.includes('PENDING') ? '#fef3c7' : availabilityLabel.includes('GPS') ? '#ffedd5' : '#e5e7eb',
+                              color: availabilityLabel === 'ONLINE' ? '#fff' : '#27272a',
+                            }}
                           >
-                            <MapPin className="w-3 h-3" /> Maps
-                          </a>
-                        )}
-                      </div>
-                      <div className="flex justify-between items-center gap-2">
-                        <span><strong>Drop:</strong> {ord.deliveryAddress?.line1}, {ord.deliveryAddress?.city}</span>
-                        {ord.deliveryAddress?.location?.coordinates && (
-                          <a
-                            target="_blank"
-                            rel="noreferrer"
-                            href={`https://www.google.com/maps/search/?api=1&query=${ord.deliveryAddress.location.coordinates[1]},${ord.deliveryAddress.location.coordinates[0]}`}
-                            className="text-[11px] font-bold underline flex items-center gap-1 shrink-0"
-                          >
-                            <Navigation className="w-3 h-3" /> Navigate
-                          </a>
-                        )}
-                      </div>
-                      {ord.deliveryAddress?.phone && (
-                        <div className="flex items-center justify-between text-[11px] opacity-85 pt-1">
-                          <span className="flex items-center gap-1">
-                            <Phone className="w-3 h-3" /> Customer: {ord.deliveryAddress.phone}
+                            {availabilityLabel}
                           </span>
-                          <a href={`tel:${ord.deliveryAddress.phone}`} className="font-bold underline">Call</a>
+                          {runtimeConfig.deliveryTestMode && partner?.documents?.verified !== true && (
+                            <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-400 text-black">
+                              TEST MODE (KYC BYPASS)
+                            </span>
+                          )}
+                        </div>
+                        <h2 className="font-editorial text-2xl font-bold mt-1">{partner?.fullName}</h2>
+                        <p className="text-[11px] opacity-75">
+                          Reliability {partner?.metrics?.reliabilityScore ?? 98}% • Acceptance {acceptanceRate}% • ★ {partner?.metrics?.ratingAverage ?? 4.9}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleManualGpsSync}
+                        className="px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${gpsStatus.state === 'DETECTING' ? 'animate-spin' : ''}`} />
+                        {gpsStatus.state === 'DETECTING' ? 'Sampling GPS...' : 'Sync GPS'}
+                      </button>
+                    </div>
+
+                    {(partner?.status !== 'ACTIVE' || !canOperateWithKyc) && (
+                      <p className="rounded-xl bg-white/10 px-3 py-2 text-[11px]">
+                        {partner?.status !== 'ACTIVE'
+                          ? `Account approval pending (${partner?.status}).`
+                          : partner?.documents?.rejectionReason
+                          ? `KYC rejected: ${partner.documents.rejectionReason}`
+                          : 'KYC verification is required before online availability.'}
+                      </p>
+                    )}
+                    {runtimeConfig.deliveryTestMode && partner?.status === 'ACTIVE' && partner?.documents?.verified !== true && (
+                      <p className="rounded-xl bg-amber-400/20 border border-amber-300/35 px-3 py-2 text-[11px] text-amber-100">
+                        Development TEST MODE is active: you can go ONLINE and test 10 KM dispatch requests without KYC documents. Production enforces full KYC verification.
+                      </p>
+                    )}
+
+                    <div className="pt-2 border-t border-white/15 space-y-2.5 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="flex items-center gap-1.5 font-bold">
+                            <Wifi className={`w-3.5 h-3.5 ${gpsStatus.state === 'ACTIVE' || partner?.isOnline ? 'text-emerald-300' : gpsStatus.state === 'DENIED' || gpsStatus.state === 'WEAK' || gpsStatus.state === 'TIMEOUT' ? 'text-rose-300' : 'text-amber-300'}`} />
+                            {gpsUiStatusLabel}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/15 text-white/90">
+                            {deviceProfile.label}
+                          </span>
+                          {runtimeConfig.mapboxConfigured && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-400/20 text-sky-100 border border-sky-300/35">
+                              Mapbox API Connected
+                            </span>
+                          )}
+                          {Number.isFinite(Number(activeReadingAccuracy)) && gpsStatus.state !== 'DENIED' && activeReadingConfidence.label !== gpsUiStatusLabel && (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                activeReadingConfidence.confidence === 'GOOD'
+                                  ? 'bg-emerald-400/20 text-emerald-200 border border-emerald-300/35'
+                                  : activeReadingConfidence.confidence === 'MODERATE'
+                                  ? 'bg-amber-400/20 text-amber-200 border border-amber-300/35'
+                                  : 'bg-rose-500/25 text-rose-100 border border-rose-300/40'
+                              }`}
+                            >
+                              {activeReadingConfidence.label}
+                            </span>
+                          )}
+                          {gpsStatus.retryScheduled && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-300 text-black">
+                              Auto-Retry {gpsStatus.retryAttempt}/{gpsStatus.maxRetries}
+                            </span>
+                          )}
+                        </div>
+                        {gpsStatus.retryScheduled && (
+                          <button
+                            type="button"
+                            onClick={stopAllGpsActivity}
+                            className="px-2.5 py-1 rounded-full bg-rose-500/30 hover:bg-rose-500/45 font-bold cursor-pointer"
+                          >
+                            Stop Retry
+                          </button>
+                        )}
+                      </div>
+
+                      {gpsStatus.verifiedMessage && gpsStatus.state === 'ACTIVE' && (
+                        <div className="rounded-xl bg-emerald-500/20 border border-emerald-300/35 px-3 py-2 text-[11px] font-bold text-emerald-100">
+                          {gpsStatus.verifiedMessage}
+                        </div>
+                      )}
+
+                      {(gpsStatus.error || gpsStatus.state === 'WEAK' || (Array.isArray(gpsStatus.accuracyTrail) && gpsStatus.accuracyTrail.length > 0) || (!deviceProfile.hasDedicatedGpsHardware && gpsStatus.state !== 'ACTIVE' && !partner?.isOnline)) && (
+                        <div className="rounded-xl bg-black/25 px-3 py-2 text-[11px] space-y-1">
+                          {gpsStatus.error && <div className="text-amber-200 font-semibold">{gpsStatus.error}</div>}
+                          {Array.isArray(gpsStatus.accuracyTrail) && gpsStatus.accuracyTrail.length > 0 && (
+                            <div className="text-sky-200 font-semibold">
+                              Live Accuracy Readings ({gpsStatus.samplesCount || gpsStatus.accuracyTrail.length}):{' '}
+                              {gpsStatus.accuracyTrail.map((m) => `${m}m`).join(' → ')}
+                            </div>
+                          )}
+                          <div className="text-white/80 text-[10px]">
+                            {deviceProfile.guidance} (Server verification limit: {effectiveGpsLimit} m · Window: {Math.round((gpsAcquisitionWindowRef.current || 30000) / 1000)}s)
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid sm:grid-cols-2 gap-2 text-[10px]">
+                        <div className="rounded-xl bg-white/10 px-3 py-2 space-y-0.5">
+                          <div className="font-extrabold uppercase tracking-wider opacity-75">Latest GPS Reading</div>
+                          <div>
+                            Coords:{' '}
+                            {Number.isFinite(gpsStatus.lat ?? locationTelemetry.latestGpsReading?.coordinates?.[1])
+                              ? `${Number(gpsStatus.lat ?? locationTelemetry.latestGpsReading.coordinates[1]).toFixed(5)}, ${Number(gpsStatus.lng ?? locationTelemetry.latestGpsReading.coordinates[0]).toFixed(5)}`
+                              : 'Waiting for reading'}
+                          </div>
+                          <div>
+                            Accuracy:{' '}
+                            {isManualFallbackReading
+                              ? 'Manual Fallback'
+                              : Number.isFinite(Number(activeReadingAccuracy))
+                              ? `${Math.round(Number(activeReadingAccuracy))}m`
+                              : 'N/A'}{' '}
+                            • Source: {gpsStatus.source || locationTelemetry.latestGpsReading?.source || 'BROWSER_SYNC'}
+                          </div>
+                          <div>
+                            Updated:{' '}
+                            {gpsStatus.lastSyncedAt ||
+                              (locationTelemetry.latestGpsReading?.capturedAt
+                                ? new Date(locationTelemetry.latestGpsReading.capturedAt).toLocaleTimeString()
+                                : 'Never')}
+                          </div>
+                          {locationTelemetry.resolvedAddress?.fullAddress && (
+                            <div className="text-sky-200 font-medium truncate" title={locationTelemetry.resolvedAddress.fullAddress}>
+                              Mapbox Area: {locationTelemetry.resolvedAddress.fullAddress}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="rounded-xl bg-white/10 px-3 py-2 space-y-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-extrabold uppercase tracking-wider opacity-75">Last Verified Location</span>
+                            {previousVerifiedObj && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold ${
+                                  isVerifiedLocationStale ? 'bg-amber-400 text-black' : 'bg-emerald-500 text-white'
+                                }`}
+                              >
+                                {isVerifiedLocationStale ? 'STALE' : 'FRESH'}
+                              </span>
+                            )}
+                          </div>
+                          {previousVerifiedObj?.coordinates?.length === 2 ? (
+                            <>
+                              <div>
+                                Coords: {Number(previousVerifiedObj.coordinates[1]).toFixed(5)}, {Number(previousVerifiedObj.coordinates[0]).toFixed(5)}
+                              </div>
+                              <div>
+                                Accuracy: {Number.isFinite(Number(previousVerifiedObj.accuracy)) ? `${Math.round(Number(previousVerifiedObj.accuracy))}m` : 'N/A'} ({previousVerifiedObj.confidence || 'VERIFIED'})
+                              </div>
+                              <div>
+                                Verified At: {previousVerifiedAt ? new Date(previousVerifiedAt).toLocaleString() : 'Unknown'}
+                              </div>
+                            </>
+                          ) : (
+                            <div className="opacity-75">No verified GPS location recorded yet.</div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="themed-card rounded-[24px] p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <MapPin className="w-4 h-4 text-orange-600" /> Live Partner Location &amp; Dispatch Radius Telemetry
+                      </div>
+                      <span className="text-[11px] opacity-70">
+                        {partner?.isOnline ? 'Live watchPosition active while ONLINE' : 'Tracking paused while OFFLINE (Sync GPS updates once)'}
+                      </span>
+                    </div>
+                    <Suspense fallback={<SkeletonBox className="h-56 w-full rounded-2xl" />}>
+                      <LiveRiderMap
+                        riderCoords={
+                          Number.isFinite(gpsStatus.lat) && Number.isFinite(gpsStatus.lng)
+                            ? [gpsStatus.lng, gpsStatus.lat]
+                            : locationTelemetry.latestGpsReading?.coordinates || previousVerifiedObj?.coordinates
+                        }
+                        accuracyMeters={activeReadingAccuracy}
+                        gpsConfidence={
+                          gpsStatus.state === 'WEAK'
+                            ? 'WEAK'
+                            : locationTelemetry.latestGpsReading?.confidence || activeReadingConfidence.confidence
+                        }
+                        isStaleLocation={
+                          !(Number.isFinite(gpsStatus.lat) && Number.isFinite(gpsStatus.lng)) && isVerifiedLocationStale
+                        }
+                        locationLabel={
+                          Number.isFinite(gpsStatus.lat) && Number.isFinite(gpsStatus.lng)
+                            ? `${gpsUiStatusLabel} (${Math.round(Number(activeReadingAccuracy || 0))}m)`
+                            : locationTelemetry.latestGpsReading?.confidence === 'MANUAL'
+                            ? 'Manual Location Fallback'
+                            : 'Previous Verified Location'
+                        }
+                        resolvedAddress={locationTelemetry.resolvedAddress}
+                        mapboxToken={runtimeConfig.mapboxPublicToken}
+                        isOnline={Boolean(partner?.isOnline)}
+                        activeOrder={activeOrders[0]}
+                        onPickFallbackLocation={
+                          !partner?.isOnline
+                            ? async (pickedLat, pickedLng) => {
+                                setManualFallbackForm({ lat: String(pickedLat), lng: String(pickedLng) });
+                                try {
+                                  const geoRes = await api.get(`/delivery/mapbox/reverse?lat=${pickedLat}&lng=${pickedLng}`);
+                                  if (geoRes.data?.data?.resolvedAddress) {
+                                    setLocationTelemetry((prev) => ({
+                                      ...prev,
+                                      resolvedAddress: geoRes.data.data.resolvedAddress,
+                                    }));
+                                    notify(`Pinned fallback: ${geoRes.data.data.resolvedAddress.fullAddress}`);
+                                  }
+                                } catch {
+                                  // fallback coords still captured
+                                }
+                              }
+                            : null
+                        }
+                      />
+                    </Suspense>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
+                    {[
+                      { label: "Today's deliveries", val: kpis.todayDeliveries ?? 0, icon: PackageCheck, targetTab: 'history' },
+                      { label: 'Active deliveries', val: kpis.activeDeliveries ?? 0, icon: Truck, targetTab: 'active' },
+                      { label: 'New requests', val: offers.length, icon: PackageSearch, targetTab: 'requests' },
+                      { label: 'Completed', val: kpis.completedDeliveries ?? 0, icon: CheckCircle2, targetTab: 'history' },
+                      { label: 'Cancelled', val: kpis.cancelledDeliveries ?? 0, icon: X, targetTab: 'history' },
+                      { label: "Today's earnings", val: formatMoney(kpis.todayEarnings), icon: Wallet, targetTab: 'earnings' },
+                      { label: 'Weekly earnings', val: formatMoney(kpis.weeklyEarnings), icon: CalendarDays, targetTab: 'earnings' },
+                      { label: 'Avg delivery time', val: `${kpis.averageDeliveryMinutes ?? 0} min`, icon: Clock, targetTab: 'profile' },
+                      { label: 'Customer rating', val: Number(kpis.customerRating || 0).toFixed(1), icon: Star, targetTab: 'profile' },
+                    ].map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() => selectTab(item.targetTab)}
+                        className="themed-card rounded-2xl p-3.5 min-w-0 text-left hover:border-orange-400 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px] opacity-70">
+                          <span>{item.label}</span>
+                          <item.icon className="w-4 h-4 text-orange-600 shrink-0" />
+                        </div>
+                        <div className="text-xl font-extrabold mt-1 truncate">{item.val}</div>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div>
+                      <h2 className="text-xl font-extrabold">Live Queue Overview</h2>
+                      <p className="text-xs opacity-65">Pending 10 KM offers &amp; assigned active drops.</p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={() => selectTab('requests')} className="px-4 py-2 rounded-xl bg-orange-500 text-white text-xs font-bold cursor-pointer">
+                        Live requests ({offers.length})
+                      </button>
+                      <button type="button" onClick={() => selectTab('active')} className="px-4 py-2 rounded-xl border text-xs font-bold cursor-pointer">
+                        Active deliveries ({activeOrders.length})
+                      </button>
+                    </div>
+                  </div>
+
+                  {offers.length === 0 && activeOrders.length === 0 ? (
+                    <div className="themed-card rounded-[26px] p-8 text-center text-xs opacity-75">
+                      Stay Online with GPS active — 10 KM auto-dispatch will ping you immediately when a nearby store marks an order Ready for Pickup!
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {offers.map(renderOfferCard)}
+                      {activeOrders.map(renderActiveOrderCard)}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* PAGE 2: LIVE REQUESTS */}
+              {tab === 'requests' && (
+                <div className="space-y-4">
+                  <div className="themed-card rounded-[24px] p-5 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-editorial text-2xl font-bold">Incoming 10 KM Dispatch Requests</h2>
+                      <p className="text-xs opacity-70 mt-0.5">
+                        Auto-refreshes via Socket.IO · Showing valid nearby store offers within 10 KM radius.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => loadDashboard()}
+                      className="px-4 py-2 rounded-full text-xs font-extrabold text-white flex items-center gap-1.5 cursor-pointer"
+                      style={{ backgroundColor: 'var(--bg-noir)' }}
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" /> Refresh Requests
+                    </button>
+                  </div>
+
+                  {!partner?.isOnline && (
+                    <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-3">
+                      <span>You are currently <strong>OFFLINE</strong> ({gpsUiStatusLabel}). Go ONLINE with verified GPS to receive live dispatch offers.</span>
+                      <button type="button" onClick={() => selectTab('dashboard')} className="px-3.5 py-1.5 rounded-full bg-amber-900 text-white font-bold cursor-pointer">
+                        Open GPS Status
+                      </button>
+                    </div>
+                  )}
+
+                  {offers.length === 0 ? (
+                    <div className="themed-card rounded-[26px] p-10 text-center space-y-3 text-xs">
+                      <PackageSearch className="w-10 h-10 mx-auto text-orange-500 opacity-80" />
+                      <div className="font-bold text-sm">No active 10 KM delivery requests right now</div>
+                      <p className="opacity-70 max-w-md mx-auto">
+                        Keep your duty status ONLINE with valid GPS accuracy. New nearby orders appear here automatically with sound notification and accept/reject controls.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-4">{offers.map(renderOfferCard)}</div>
+                  )}
+                </div>
+              )}
+
+              {/* PAGE 3: ACTIVE DELIVERIES */}
+              {tab === 'active' && (
+                <div className="space-y-4">
+                  <div className="themed-card rounded-[24px] p-5 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-editorial text-2xl font-bold">Active Assigned Deliveries</h2>
+                      <p className="text-xs opacity-70 mt-0.5">
+                        Track store pickup OTP, customer navigation, COD collection, and final handover.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => selectTab('requests')}
+                      className="px-4 py-2 rounded-full text-xs font-bold border cursor-pointer"
+                    >
+                      View Live Requests ({offers.length})
+                    </button>
+                  </div>
+
+                  {activeOrders.length > 0 && (
+                    <div className="themed-card rounded-[24px] p-4 space-y-2">
+                      <div className="text-xs font-bold flex items-center gap-1.5">
+                        <MapPin className="w-4 h-4 text-orange-600" /> Active Order Route Map (#{activeOrders[0].orderNumber})
+                      </div>
+                      <Suspense fallback={<SkeletonBox className="h-56 w-full rounded-2xl" />}>
+                        <LiveRiderMap
+                          riderCoords={
+                            Number.isFinite(gpsStatus.lat) && Number.isFinite(gpsStatus.lng)
+                              ? [gpsStatus.lng, gpsStatus.lat]
+                              : locationTelemetry.latestGpsReading?.coordinates || previousVerifiedObj?.coordinates
+                          }
+                          accuracyMeters={activeReadingAccuracy}
+                          gpsConfidence={activeReadingConfidence.confidence}
+                          isStaleLocation={false}
+                          locationLabel={gpsUiStatusLabel}
+                          resolvedAddress={locationTelemetry.resolvedAddress}
+                          mapboxToken={runtimeConfig.mapboxPublicToken}
+                          isOnline={Boolean(partner?.isOnline)}
+                          activeOrder={activeOrders[0]}
+                        />
+                      </Suspense>
+                    </div>
+                  )}
+
+                  {activeOrders.length === 0 ? (
+                    <div className="themed-card rounded-[26px] p-10 text-center space-y-3 text-xs">
+                      <Truck className="w-10 h-10 mx-auto text-orange-500 opacity-80" />
+                      <div className="font-bold text-sm">No active deliveries in progress</div>
+                      <p className="opacity-70">Accept an incoming 10 KM request to begin store pickup and live delivery.</p>
+                      <button type="button" onClick={() => selectTab('requests')} className="px-4 py-2 rounded-full bg-orange-500 text-white font-bold cursor-pointer">
+                        Go to Live Requests
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-4">{activeOrders.map(renderActiveOrderCard)}</div>
+                  )}
+                </div>
+              )}
+
+              {/* PAGE 4: MY DELIVERIES (HISTORY) */}
+              {tab === 'history' && (
+                <div className="space-y-4">
+                  <div className="themed-card rounded-[24px] p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="font-editorial text-2xl font-bold">My Deliveries History</h2>
+                        <p className="text-xs opacity-70">Search past orders and filter by completion status.</p>
+                      </div>
+                      <span className="text-xs font-bold opacity-75">Total Completed: {kpis.completedDeliveries ?? 0}</span>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <div className="relative flex-1">
+                        <Search className="w-3.5 h-3.5 absolute left-3.5 top-1/2 -translate-y-1/2 opacity-50" />
+                        <input
+                          value={historySearch}
+                          onChange={(e) => {
+                            setHistoryPage(1);
+                            setHistorySearch(e.target.value);
+                          }}
+                          placeholder="Search by order # or store name..."
+                          className="w-full pl-9 pr-4 py-2 rounded-full text-xs border"
+                        />
+                      </div>
+                      <div className="flex gap-1.5">
+                        {['ALL', 'DELIVERED', 'CANCELLED'].map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => {
+                              setHistoryPage(1);
+                              setHistoryStatus(st);
+                            }}
+                            className={`px-3.5 py-2 rounded-full text-xs font-bold cursor-pointer border ${
+                              historyStatus === st ? 'bg-orange-500 text-white border-orange-500' : ''
+                            }`}
+                          >
+                            {st}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {historyLoading ? (
+                    <div className="space-y-2.5">
+                      <SkeletonBox className="h-20 w-full rounded-[22px]" />
+                      <SkeletonBox className="h-20 w-full rounded-[22px]" />
+                      <SkeletonBox className="h-20 w-full rounded-[22px]" />
+                    </div>
+                  ) : history.length === 0 ? (
+                    <div className="themed-card rounded-[22px] p-8 text-center text-xs opacity-70">
+                      No matching delivery records found.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {history.map((h) => (
+                        <div key={h._id} className="themed-card rounded-[22px] p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div>
+                            <div className="font-bold">#{h.orderNumber} • {h.store?.name || 'Store'}</div>
+                            <div className="opacity-70">{h.deliveryAddress?.line1 || 'Customer drop'}</div>
+                            <div className="text-[10px] opacity-60 mt-0.5">
+                              {new Date(h.deliveredAt || h.updatedAt || h.createdAt).toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="font-extrabold text-emerald-700">+₹{h.priceSnapshot?.deliveryFeeEarning || 35}</div>
+                            <div className="inline-flex items-center gap-1 opacity-75">
+                              <CheckCircle2 className="w-3 h-3" /> {h.status}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+
+                      {historyTotalPages > 1 && (
+                        <div className="flex items-center justify-center gap-3 pt-2 text-xs">
+                          <button
+                            type="button"
+                            disabled={historyPage <= 1}
+                            onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                            className="px-4 py-1.5 rounded-full border font-bold cursor-pointer disabled:opacity-40"
+                          >
+                            Previous
+                          </button>
+                          <span className="font-bold">Page {historyPage} of {historyTotalPages}</span>
+                          <button
+                            type="button"
+                            disabled={historyPage >= historyTotalPages}
+                            onClick={() => setHistoryPage((p) => Math.min(historyTotalPages, p + 1))}
+                            className="px-4 py-1.5 rounded-full border font-bold cursor-pointer disabled:opacity-40"
+                          >
+                            Next
+                          </button>
                         </div>
                       )}
                     </div>
+                  )}
+                </div>
+              )}
 
-                    {ord.status === 'READY_FOR_PICKUP' ? (
-                      <div className="flex flex-col sm:flex-row gap-2">
-                        {ord.trackingMeta?.trackingPhase !== 'RIDER_ARRIVED_AT_SELLER' && (
-                          <button
-                            onClick={() => handleArrivedAtStore(ord._id)}
-                            className="w-full sm:w-auto px-4 py-2.5 rounded-full text-xs font-extrabold border cursor-pointer"
-                          >
-                            Arrived at Store
-                          </button>
-                        )}
-                        <input
-                          placeholder="Enter Store Pickup OTP *"
-                          value={otpInputs[`pickup_${ord._id}`] || ''}
-                          onChange={(e) => setOtpInputs({ ...otpInputs, [`pickup_${ord._id}`]: e.target.value })}
-                          className="flex-1 px-3.5 py-2.5 rounded-full text-xs border"
-                        />
-                        <button
-                          onClick={() => handlePickup(ord._id)}
-                          disabled={ord.trackingMeta?.trackingPhase !== 'RIDER_ARRIVED_AT_SELLER'}
-                          className="w-full sm:w-auto px-4 py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
-                          style={{
-                            backgroundColor: 'var(--bg-noir)',
-                            opacity: ord.trackingMeta?.trackingPhase === 'RIDER_ARRIVED_AT_SELLER' ? 1 : 0.5,
-                          }}
-                        >
-                          Verify Pickup
-                        </button>
+              {/* PAGE 5: EARNINGS & PAYOUTS */}
+              {tab === 'earnings' && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {[
+                      { label: "Today's Earnings", val: formatMoney(kpis.todayEarnings), sub: `${kpis.todayDeliveries ?? 0} trips` },
+                      { label: 'Weekly Earnings', val: formatMoney(kpis.weeklyEarnings), sub: `${kpis.weeklyDeliveries ?? 0} trips` },
+                      { label: 'Total Earnings', val: formatMoney(kpis.totalEarnings), sub: `${kpis.completedDeliveries ?? 0} completed` },
+                      { label: 'Wallet Balance', val: formatMoney(kpis.walletBalance), sub: 'Ready for payout' },
+                    ].map((card) => (
+                      <div key={card.label} className="themed-card rounded-2xl p-4">
+                        <div className="text-[11px] opacity-70">{card.label}</div>
+                        <div className="text-2xl font-extrabold mt-1">{card.val}</div>
+                        <div className="text-[10px] opacity-65 mt-0.5">{card.sub}</div>
                       </div>
+                    ))}
+                  </div>
+
+                  <div className="themed-card rounded-[26px] p-5 space-y-3 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold flex items-center gap-1.5"><ShieldCheck className="w-4 h-4 text-emerald-700" /> COD Cash-in-Hand Pending Reconciliation</span>
+                      <span className="text-lg font-extrabold text-amber-700">₹{kpis.codCollectedPending ?? 0}</span>
+                    </div>
+                    <div className="pt-2 border-t flex flex-wrap justify-between gap-2 opacity-80" style={{ borderColor: 'var(--border-subtle)' }}>
+                      <span>Shift Schedule</span>
+                      <span>{partner?.shiftSchedule?.shiftName || 'Standard'} ({partner?.shiftSchedule?.startTime || '08:00'} - {partner?.shiftSchedule?.endTime || '22:00'})</span>
+                    </div>
+                  </div>
+
+                  <div className="themed-card rounded-[26px] p-5 space-y-3 text-xs">
+                    <h3 className="font-editorial text-2xl font-bold">Bank Settlement Statements</h3>
+                    {settlements.length === 0 ? (
+                      <p className="opacity-70">No payout settlements generated yet.</p>
                     ) : (
-                      <div className="space-y-2.5">
-                        {ord.paymentMethod === 'COD' && (
-                          <label className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs font-bold text-amber-900 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(codConfirmedMap[ord._id])}
-                              onChange={(e) => setCodConfirmedMap({ ...codConfirmedMap, [ord._id]: e.target.checked })}
-                            />
-                            Confirm Cash Collected: ₹{ord.priceSnapshot.grandTotal}
-                          </label>
-                        )}
-                        <div className="flex flex-col sm:flex-row gap-2">
-                          <input
-                            placeholder={ord.deliveryAddress?.contactlessDelivery ? 'Contactless drop (no OTP needed)' : 'Enter 4-digit Customer OTP *'}
-                            value={otpInputs[`deliver_${ord._id}`] || ''}
-                            onChange={(e) => setOtpInputs({ ...otpInputs, [`deliver_${ord._id}`]: e.target.value })}
-                            className="flex-1 px-3.5 py-2.5 rounded-full text-xs border"
-                          />
-                          <button
-                            onClick={() => handleDeliver(ord)}
-                            className="w-full sm:w-auto px-4 py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
-                            style={{ backgroundColor: 'var(--botanical)' }}
-                          >
-                            {ord.paymentMethod === 'COD' ? `Collect ₹${ord.priceSnapshot.grandTotal} & Deliver` : 'Complete Delivery'}
-                          </button>
+                      settlements.map((s) => (
+                        <div key={s._id} className="flex justify-between p-3 rounded-xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                          <span className="font-bold">{s.settlementNumber}</span>
+                          <span>₹{s.netPayable} • {s.status}</span>
                         </div>
-                        <button
-                          onClick={() => {
-                            setIssueOrderTarget(ord);
-                            setIssueReason('');
-                          }}
-                          className="text-[11px] font-bold text-red-700 flex items-center gap-1 cursor-pointer"
-                        >
-                          <AlertTriangle className="w-3 h-3" /> Report Delivery Issue / Return to Store
-                        </button>
-                      </div>
+                      ))
                     )}
                   </div>
-                ))
+                </div>
               )}
-            </div>
-          )}
 
-          {tab === 'history' && (
-            <div className="space-y-2.5">
-              {history.length === 0 ? (
-                <div className="themed-card rounded-[22px] p-6 text-center text-xs opacity-70">No completed deliveries yet.</div>
-              ) : (
-                history.map((h) => (
-                  <div key={h._id} className="themed-card rounded-[22px] p-4 flex items-center justify-between text-xs">
+              {/* PAGE 6: NOTIFICATIONS */}
+              {tab === 'notifications' && (
+                <div className="themed-card rounded-[26px] p-5 space-y-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <div className="font-bold">#{h.orderNumber} • {h.store?.name}</div>
-                      <div className="opacity-70">{h.deliveryAddress?.line1}</div>
+                      <h3 className="font-editorial text-2xl font-bold">Dispatch &amp; System Notifications</h3>
+                      <p className="opacity-70 mt-0.5">Shows clean dispatch requests and delivery alerts (weak GPS retries stay in telemetry, not notification spam).</p>
                     </div>
-                    <div className="text-right">
-                      <div className="font-extrabold text-emerald-700">+₹{h.priceSnapshot?.deliveryFeeEarning || 35}</div>
-                      <div className="inline-flex items-center gap-1 opacity-75"><CheckCircle2 className="w-3 h-3" /> {h.status}</div>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          {tab === 'earnings' && (
-            <div className="space-y-3">
-              <div className="themed-card rounded-[26px] p-5 space-y-3 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold flex items-center gap-1.5"><ShieldCheck className="w-4 h-4" /> Partner Wallet Balance</span>
-                  <span className="text-2xl font-extrabold">₹{kpis.walletBalance ?? 0}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span>COD Cash-in-Hand Pending Reconciliation</span>
-                  <span className="font-bold text-amber-700">₹{kpis.codCollectedPending ?? 0}</span>
-                </div>
-                <div className="pt-2 border-t flex justify-between opacity-80" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <span>Shift Schedule</span>
-                  <span>{partner?.shiftSchedule?.shiftName} ({partner?.shiftSchedule?.startTime} - {partner?.shiftSchedule?.endTime})</span>
-                </div>
-              </div>
-
-              <div className="themed-card rounded-[26px] p-5 space-y-2 text-xs">
-                <div className="font-bold">Bank Settlement Statements</div>
-                {settlements.length === 0 ? (
-                  <p className="opacity-70">No payout settlements generated yet.</p>
-                ) : (
-                  settlements.map((s) => (
-                    <div key={s._id} className="flex justify-between p-2.5 rounded-xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                      <span className="font-bold">{s.settlementNumber}</span>
-                      <span>₹{s.netPayable} • {s.status}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
-
-          {tab === 'kyc' && (
-            <div className="themed-card rounded-[26px] p-5 space-y-4 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="font-editorial text-2xl font-bold">KYC &amp; Vehicle Verification</h3>
-                  <p className="opacity-75 mt-0.5">
-                    Status: <strong>{partner?.documents?.verified ? 'VERIFIED' : runtimeConfig.deliveryTestMode ? 'TEST MODE BYPASS (Dev Only)' : partner?.documents?.verificationStatus || 'NOT_SUBMITTED'}</strong>
-                  </p>
-                </div>
-                {runtimeConfig.deliveryTestMode && (
-                  <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 font-bold">Dev KYC Bypass Active</span>
-                )}
-              </div>
-              <div className="grid sm:grid-cols-2 gap-3">
-                {[
-                  ['governmentId', 'Government ID', 'governmentIdUrl'],
-                  ['drivingLicence', 'Driving Licence', 'drivingLicenceUrl'],
-                  ['vehicleRegistration', 'Vehicle RC', 'vehicleRegistrationUrl'],
-                  ['vehicleInsurance', 'Vehicle Insurance', 'vehicleInsuranceUrl'],
-                ].map(([field, label, urlField]) => (
-                  <div key={field} className="p-3 rounded-2xl border space-y-2">
-                    <div className="flex items-center justify-between font-bold">
-                      <span>{label}</span>
-                      {partner?.documents?.[urlField] && (
-                        <button type="button" onClick={() => openKycDocument(field)} className="underline text-orange-700 cursor-pointer">
-                          View
+                    <div className="flex items-center gap-2">
+                      {['ALL', 'DISPATCH'].map((f) => (
+                        <button
+                          key={f}
+                          type="button"
+                          onClick={() => setNotificationFilter(f)}
+                          className={`px-3 py-1.5 rounded-full font-bold cursor-pointer border ${
+                            notificationFilter === f ? 'bg-orange-500 text-white border-orange-500' : ''
+                          }`}
+                        >
+                          {f === 'ALL' ? 'All' : 'Dispatch Only'}
+                        </button>
+                      ))}
+                      {notificationItems.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setNotificationItems([])}
+                          className="px-3 py-1.5 rounded-full font-bold border text-red-700 cursor-pointer"
+                        >
+                          Clear All
                         </button>
                       )}
                     </div>
-                    <input type="file" onChange={(e) => setKycFiles((prev) => ({ ...prev, [field]: e.target.files?.[0] || null }))} className="text-[11px] w-full" />
                   </div>
-                ))}
-              </div>
-              <button
-                type="button"
-                disabled={kycUploading}
-                onClick={submitKycDocuments}
-                className="px-5 py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
-                style={{ backgroundColor: 'var(--bg-noir)' }}
-              >
-                {kycUploading ? 'Uploading...' : 'Upload KYC Documents'}
-              </button>
-            </div>
-          )}
-
-          {tab === 'notifications' && (
-            <div className="themed-card rounded-[26px] p-5 space-y-2.5 text-xs">
-              <h3 className="font-editorial text-2xl font-bold">Recent Dispatch Notifications</h3>
-              {notificationItems.length === 0 ? (
-                <p className="opacity-70">No alerts received in this session yet.</p>
-              ) : (
-                notificationItems.map((n) => (
-                  <div key={n.id} className="p-3 rounded-xl flex justify-between gap-2" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                    <span className="font-semibold">{n.text}</span>
-                    <span className="opacity-60">{new Date(n.createdAt).toLocaleTimeString()}</span>
-                  </div>
-                ))
+                  {filteredNotifications.length === 0 ? (
+                    <div className="p-8 text-center opacity-70 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      No dispatch or operational notifications in this session yet.
+                    </div>
+                  ) : (
+                    filteredNotifications.map((n) => (
+                      <div key={n.id} className="p-3.5 rounded-xl flex justify-between gap-2" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                        <span className="font-semibold">{n.text}</span>
+                        <span className="opacity-60 shrink-0">{new Date(n.createdAt).toLocaleTimeString()}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
               )}
-            </div>
-          )}
 
-          {tab === 'vehicle' && (
-            <div className="themed-card rounded-[26px] p-5 space-y-2 text-xs">
-              <h3 className="font-editorial text-2xl font-bold">Registered Vehicle</h3>
-              <p>Type: <strong>{partner?.vehicleType}</strong> · Plate: <strong>{partner?.vehicleNumber}</strong></p>
-              <p>Batch Capacity: <strong>{partner?.maxBatchCapacity} orders</strong> · Active Orders: <strong>{partner?.activeOrderCount ?? 0}</strong></p>
-            </div>
-          )}
+              {/* PAGE 7: KYC DOCUMENTS */}
+              {tab === 'kyc' && (
+                <div className="themed-card rounded-[26px] p-5 space-y-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-editorial text-2xl font-bold">KYC &amp; Vehicle Verification</h3>
+                      <p className="opacity-75 mt-0.5">
+                        Status: <strong>{partner?.documents?.verified ? 'VERIFIED' : runtimeConfig.deliveryTestMode ? 'TEST MODE BYPASS (Dev Only)' : partner?.documents?.verificationStatus || 'NOT_SUBMITTED'}</strong>
+                      </p>
+                    </div>
+                    {runtimeConfig.deliveryTestMode && (
+                      <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 font-bold">Dev KYC Bypass Active</span>
+                    )}
+                  </div>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    {[
+                      ['governmentId', 'Government ID', 'governmentIdUrl', null],
+                      ['drivingLicence', 'Driving Licence', 'drivingLicenceUrl', 'drivingLicenceExpiry'],
+                      ['vehicleRegistration', 'Vehicle RC', 'vehicleRegistrationUrl', null],
+                      ['vehicleInsurance', 'Vehicle Insurance', 'vehicleInsuranceUrl', 'vehicleInsuranceExpiry'],
+                    ].map(([field, label, urlField, expiryField]) => (
+                      <div key={field} className="p-3.5 rounded-2xl border space-y-2">
+                        <div className="flex items-center justify-between font-bold">
+                          <span>{label}</span>
+                          {partner?.documents?.[urlField] && (
+                            <button type="button" onClick={() => openKycDocument(field)} className="underline text-orange-700 cursor-pointer">
+                              View
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          type="file"
+                          onChange={(e) => setKycFiles((prev) => ({ ...prev, [field]: e.target.files?.[0] || null }))}
+                          className="text-[11px] w-full"
+                        />
+                        {expiryField && (
+                          <input
+                            type="date"
+                            value={kycExpiry[expiryField] || ''}
+                            onChange={(e) => setKycExpiry((prev) => ({ ...prev, [expiryField]: e.target.value }))}
+                            className="w-full px-3 py-1.5 rounded-xl border text-[11px]"
+                            aria-label={`${label} expiry date`}
+                          />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={kycUploading}
+                    onClick={submitKycDocuments}
+                    className="px-5 py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer"
+                    style={{ backgroundColor: 'var(--bg-noir)' }}
+                  >
+                    {kycUploading ? 'Uploading...' : 'Upload KYC Documents'}
+                  </button>
+                </div>
+              )}
 
-          {tab === 'profile' && (
-            <div className="themed-card rounded-[26px] p-5 space-y-2 text-xs">
-              <h3 className="font-editorial text-2xl font-bold">Rider Profile</h3>
-              <p><strong>{partner?.fullName}</strong> ({partner?.email} · {partner?.phone})</p>
-              <p>Account Status: <strong>{partner?.status}</strong> · Online: <strong>{partner?.isOnline ? 'YES' : 'NO'}</strong></p>
-              <p>Operating Zones Assigned: <strong>{partner?.operatingZones?.length || 0}</strong></p>
-            </div>
-          )}
+              {/* PAGE 8: MY VEHICLE */}
+              {tab === 'vehicle' && (
+                <div className="themed-card rounded-[26px] p-5 space-y-4 text-xs">
+                  <div>
+                    <h3 className="font-editorial text-2xl font-bold">Registered Vehicle Details</h3>
+                    <p className="opacity-70 mt-0.5">Vehicle details used for 10 KM order eligibility and batch routing.</p>
+                  </div>
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="p-4 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      <div className="opacity-70">Vehicle Type</div>
+                      <div className="text-base font-extrabold mt-1">{partner?.vehicleType || 'N/A'}</div>
+                    </div>
+                    <div className="p-4 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      <div className="opacity-70">Registration Plate</div>
+                      <div className="text-base font-extrabold mt-1">{partner?.vehicleNumber || 'N/A'}</div>
+                    </div>
+                    <div className="p-4 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      <div className="opacity-70">Max Batch Capacity</div>
+                      <div className="text-base font-extrabold mt-1">{partner?.maxBatchCapacity ?? 1} order(s)</div>
+                    </div>
+                    <div className="p-4 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      <div className="opacity-70">Active Order Slots</div>
+                      <div className="text-base font-extrabold mt-1">{partner?.activeOrderCount ?? 0} assigned</div>
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-2xl border space-y-1 opacity-85">
+                    <div>Shift Hours: <strong>{partner?.shiftSchedule?.shiftName || 'Standard'}</strong> ({partner?.shiftSchedule?.startTime || '08:00'} - {partner?.shiftSchedule?.endTime || '22:00'})</div>
+                    <div>Operating Zones Assigned: <strong>{partner?.operatingZones?.length || 0}</strong></div>
+                  </div>
+                </div>
+              )}
 
-          {['help', 'settings'].includes(tab) && (
-            <div className="themed-card rounded-[26px] p-5 space-y-3 text-xs">
-              <h3 className="font-editorial text-2xl font-bold">{tab === 'help' ? 'Support & Dispatch Help' : 'Companion Settings'}</h3>
-              <label className="flex items-center gap-2 font-bold cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={soundEnabled}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setSoundEnabled(next);
-                    localStorage.setItem('waynemart_delivery_sound', String(next));
-                  }}
-                />
-                Play sound chime when a new 10 KM dispatch offer arrives
-              </label>
-              <p className="opacity-75">
-                Runtime Mode: <strong>{runtimeConfig.nodeEnv}</strong> · KYC Test Mode: <strong>{runtimeConfig.deliveryTestMode ? 'ON' : 'OFF'}</strong> · GPS Threshold: <strong>{runtimeConfig.gpsAccuracyThresholdMeters}m</strong>
-              </p>
-            </div>
-          )}
-        </main>
+              {/* PAGE 9: PROFILE */}
+              {tab === 'profile' && (
+                <div className="themed-card rounded-[26px] p-5 space-y-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-editorial text-2xl font-bold">{partner?.fullName}</h3>
+                      <p className="opacity-75 mt-0.5">{partner?.email || user?.email} · {partner?.phone}</p>
+                    </div>
+                    <span className="px-3 py-1 rounded-full font-extrabold bg-emerald-100 text-emerald-900">
+                      {partner?.status} · {partner?.isOnline ? 'ONLINE' : 'OFFLINE'}
+                    </span>
+                  </div>
+                  <div className="grid sm:grid-cols-3 gap-3">
+                    <div className="p-3.5 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      <div className="opacity-70">Reliability Score</div>
+                      <div className="text-lg font-extrabold mt-0.5">{partner?.metrics?.reliabilityScore ?? 98}%</div>
+                    </div>
+                    <div className="p-3.5 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      <div className="opacity-70">Acceptance Rate</div>
+                      <div className="text-lg font-extrabold mt-0.5">{acceptanceRate}%</div>
+                    </div>
+                    <div className="p-3.5 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      <div className="opacity-70">Customer Rating</div>
+                      <div className="text-lg font-extrabold mt-0.5">★ {Number(partner?.metrics?.ratingAverage || 0).toFixed(1)}</div>
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-2xl border space-y-1.5">
+                    <div className="font-bold">GPS &amp; Territory Profile</div>
+                    <div>Operating Zones Assigned: <strong>{partner?.operatingZones?.length || 0}</strong></div>
+                    <div>
+                      Last Verified GPS:{' '}
+                      <strong>
+                        {previousVerifiedObj?.coordinates?.length === 2
+                          ? `${Number(previousVerifiedObj.coordinates[1]).toFixed(5)}, ${Number(previousVerifiedObj.coordinates[0]).toFixed(5)} (${Math.round(Number(previousVerifiedObj.accuracy || 0))}m)`
+                          : 'None recorded yet'}
+                      </strong>
+                    </div>
+                    {locationTelemetry.resolvedAddress?.fullAddress && (
+                      <div>Resolved Area: <strong>{locationTelemetry.resolvedAddress.fullAddress}</strong></div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* PAGE 10: HELP & SUPPORT */}
+              {tab === 'help' && (
+                <div className="space-y-4 text-xs">
+                  <div className="themed-card rounded-[26px] p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-editorial text-2xl font-bold">GPS &amp; Dispatch Help</h3>
+                      <button
+                        type="button"
+                        onClick={() => setShowLocationHelpModal(true)}
+                        className="px-4 py-2 rounded-full text-xs font-extrabold text-white cursor-pointer"
+                        style={{ backgroundColor: 'var(--bg-noir)' }}
+                      >
+                        Enable Location Guide
+                      </button>
+                    </div>
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      <div className="p-4 rounded-2xl space-y-1.5" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                        <div className="font-extrabold">Why does Laptop Wi-Fi show &gt;100m in Production?</div>
+                        <p className="opacity-80 leading-relaxed">
+                          Desktop and laptop browsers lack dedicated GNSS/GPS chips and rely on Wi-Fi triangulation (typically 105–120m). In production, WayneMart strictly requires verified &le; 100m accuracy; open WayneMart Rider on Android Chrome outdoors or near a window for &le; 50m GNSS precision.
+                        </p>
+                      </div>
+                      <div className="p-4 rounded-2xl space-y-1.5" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                        <div className="font-extrabold">Chrome Site Permission Steps</div>
+                        <p className="opacity-80 leading-relaxed">
+                          On Desktop Chrome click the Lock/Tune icon left of the URL → Set Location to Allow. On Android Chrome tap ⋮ → Settings → Site settings → Location → Allow.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* PAGE 11: SETTINGS */}
+              {tab === 'settings' && (
+                <div className="space-y-4 text-xs">
+                  <div className="themed-card rounded-[26px] p-5 space-y-4">
+                    <h3 className="font-editorial text-2xl font-bold">Companion Settings</h3>
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      <div>
+                        <div className="font-bold">Color Theme</div>
+                        <div className="opacity-70">Switch between Mocha and Velvet interface palettes.</div>
+                      </div>
+                      <ThemeSwitcher />
+                    </div>
+                    <label className="flex items-center gap-2 font-bold cursor-pointer p-3.5 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                      <input
+                        type="checkbox"
+                        checked={soundEnabled}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setSoundEnabled(next);
+                          localStorage.setItem('waynemart_delivery_sound', String(next));
+                        }}
+                      />
+                      Play sound chime when a new 10 KM dispatch offer arrives
+                    </label>
+                    <p className="opacity-75">
+                      Runtime Mode: <strong>{runtimeConfig.nodeEnv}</strong> · KYC Test Mode: <strong>{runtimeConfig.deliveryTestMode ? 'ON' : 'OFF'}</strong> · GPS Threshold: <strong>{runtimeConfig.gpsAccuracyThresholdMeters}m</strong> · Window: <strong>{Math.round((gpsAcquisitionWindowRef.current || 30000) / 1000)}s</strong>
+                    </p>
+                  </div>
+
+                  {!partner?.isOnline && (
+                    <div className="themed-card rounded-[26px] p-5 space-y-3">
+                      <div className="font-bold text-sm">Offline Manual Coordinate Fallback</div>
+                      <p className="opacity-75">Save approximate coordinates while offline without bypassing live GPS verification for dispatch.</p>
+                      {renderManualFallbackForm()}
+                    </div>
+                  )}
+                </div>
+              )}
+            </main>
+          </div>
         </div>
       )}
 
