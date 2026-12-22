@@ -135,6 +135,7 @@ function DeliveryPartnerApp() {
   const [locationTelemetry, setLocationTelemetry] = useState({
     latestGpsReading: null,
     lastVerifiedLocation: null,
+    resolvedAddress: null,
     gpsIsStale: true,
     preferredAccuracyMeters: 50,
     gpsGracePeriodMs: 120000,
@@ -147,6 +148,8 @@ function DeliveryPartnerApp() {
     preferredAccuracyMeters: 50,
     gpsAccuracyThresholdMeters: 100,
     gpsGracePeriodMs: 120000,
+    mapboxConfigured: false,
+    mapboxPublicToken: '',
     nodeEnv: 'development',
   });
 
@@ -244,6 +247,7 @@ function DeliveryPartnerApp() {
           ...prev,
           latestGpsReading: d.locationState?.latestGpsReading ?? prev.latestGpsReading,
           lastVerifiedLocation: d.locationState?.lastVerifiedLocation ?? prev.lastVerifiedLocation,
+          resolvedAddress: d.locationState?.resolvedAddress ?? prev.resolvedAddress,
           gpsIsStale: d.locationState?.gpsIsStale ?? true,
           preferredAccuracyMeters: d.runtime?.preferredAccuracyMeters || 50,
           gpsGracePeriodMs: d.runtime?.gpsGracePeriodMs || 120000,
@@ -658,6 +662,7 @@ function DeliveryPartnerApp() {
     setLocationTelemetry((prev) => ({
       ...prev,
       latestGpsReading: readingObj,
+      resolvedAddress: serverData?.resolvedAddress ?? prev.resolvedAddress,
       // Only update verified location when server explicitly returns a fresh verified fix or client threshold accepted it;
       // never overwrite lastVerifiedLocation with unverified (>threshold) readings.
       lastVerifiedLocation: serverData?.lastVerifiedLocation ?? (cls.accepted
@@ -1732,6 +1737,11 @@ function DeliveryPartnerApp() {
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/15 text-white/90">
                     {deviceProfile.label}
                   </span>
+                  {runtimeConfig.mapboxConfigured && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-400/20 text-sky-100 border border-sky-300/35">
+                      Mapbox API Connected
+                    </span>
+                  )}
                   {Number.isFinite(Number(activeReadingAccuracy)) && gpsStatus.state !== 'DENIED' && activeReadingConfidence.label !== gpsUiStatusLabel && (
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
@@ -1806,6 +1816,11 @@ function DeliveryPartnerApp() {
                         ? new Date(locationTelemetry.latestGpsReading.capturedAt).toLocaleTimeString()
                         : 'Never')}
                   </div>
+                  {locationTelemetry.resolvedAddress?.fullAddress && (
+                    <div className="text-sky-200 font-medium truncate" title={locationTelemetry.resolvedAddress.fullAddress}>
+                      Mapbox Area: {locationTelemetry.resolvedAddress.fullAddress}
+                    </div>
+                  )}
                 </div>
 
                 <div className="rounded-xl bg-white/10 px-3 py-2 space-y-0.5">
@@ -1873,8 +1888,29 @@ function DeliveryPartnerApp() {
                     ? 'Manual Location Fallback'
                     : 'Previous Verified Location'
                 }
+                resolvedAddress={locationTelemetry.resolvedAddress}
+                mapboxToken={runtimeConfig.mapboxPublicToken}
                 isOnline={Boolean(partner?.isOnline)}
                 activeOrder={activeOrders[0]}
+                onPickFallbackLocation={
+                  !partner?.isOnline
+                    ? async (pickedLat, pickedLng) => {
+                        setManualFallbackForm({ lat: String(pickedLat), lng: String(pickedLng) });
+                        try {
+                          const geoRes = await api.get(`/delivery/mapbox/reverse?lat=${pickedLat}&lng=${pickedLng}`);
+                          if (geoRes.data?.data?.resolvedAddress) {
+                            setLocationTelemetry((prev) => ({
+                              ...prev,
+                              resolvedAddress: geoRes.data.data.resolvedAddress,
+                            }));
+                            notify(`Pinned fallback: ${geoRes.data.data.resolvedAddress.fullAddress}`);
+                          }
+                        } catch {
+                          // fallback coords still captured
+                        }
+                      }
+                    : null
+                }
               />
             </Suspense>
           </div>

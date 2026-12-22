@@ -3,7 +3,11 @@ const assert = require('node:assert/strict');
 const DeliveryPartner = require('../src/models/DeliveryPartner');
 const { ensureDispatchGeoIndex, findEligibleCandidates } = require('../src/services/dispatchService');
 const { haversineDistanceKm } = require('../src/services/pricingService');
-const { computeRouteStats, getOrderTrackingSnapshot } = require('../src/services/trackingService');
+const {
+  computeRouteStats,
+  reverseGeocodeWithMapbox,
+  getOrderTrackingSnapshot,
+} = require('../src/services/trackingService');
 
 test('nearby rider discovery applies the strict 10 km and live-verified eligibility filters in production', async (t) => {
   const prevEnv = process.env.NODE_ENV;
@@ -175,6 +179,136 @@ test('tracking reports no route ETA when both route providers fail', async () =>
     assert.equal(route, null);
   } finally {
     global.fetch = originalFetch;
+  }
+});
+
+test('computeRouteStats uses Mapbox Directions API first when token is configured and falls back cleanly', async () => {
+  const originalFetch = global.fetch;
+  const prevKey = process.env.MAPBOX_MAPS_API_KEY;
+  process.env.MAPBOX_MAPS_API_KEY = 'pk.test_mapbox_directions_token';
+  const requestedUrls = [];
+
+  global.fetch = async (url) => {
+    requestedUrls.push(String(url));
+    if (String(url).includes('/directions/v5/mapbox/driving-traffic/')) {
+      return {
+        ok: true,
+        json: async () => ({
+          routes: [
+            {
+              distance: 2450,
+              duration: 540,
+              geometry: {
+                coordinates: [
+                  [77.641111, 12.971111],
+                  [77.645555, 12.974444],
+                  [77.651111, 12.978888],
+                ],
+              },
+            },
+          ],
+        }),
+      };
+    }
+    return { ok: false, json: async () => ({}) };
+  };
+
+  try {
+    const route = await computeRouteStats([77.641111, 12.971111], [77.651111, 12.978888]);
+    assert.ok(requestedUrls.some((u) => u.includes('api.mapbox.com/directions/v5/mapbox/driving-traffic/')));
+    assert.deepEqual(route, {
+      distanceKm: 2.45,
+      etaMinutes: 9,
+      polyline: [
+        [12.971111, 77.641111],
+        [12.974444, 77.645555],
+        [12.978888, 77.651111],
+      ],
+      provider: 'MAPBOX',
+    });
+
+    // Fallback check when Mapbox fails on both profiles and OSRM responds
+    requestedUrls.length = 0;
+    global.fetch = async (url) => {
+      requestedUrls.push(String(url));
+      if (String(url).includes('router.project-osrm.org')) {
+        return {
+          ok: true,
+          json: async () => ({
+            routes: [
+              {
+                distance: 1800,
+                duration: 300,
+                geometry: {
+                  coordinates: [
+                    [77.661111, 12.981111],
+                    [77.671111, 12.988888],
+                  ],
+                },
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: false, json: async () => ({}) };
+    };
+
+    const fallbackRoute = await computeRouteStats([77.661111, 12.981111], [77.671111, 12.988888]);
+    assert.ok(requestedUrls.some((u) => u.includes('api.mapbox.com/directions/v5/mapbox/driving-traffic/')));
+    assert.ok(requestedUrls.some((u) => u.includes('api.mapbox.com/directions/v5/mapbox/driving/')));
+    assert.equal(fallbackRoute?.provider, 'OSRM');
+    assert.equal(fallbackRoute?.distanceKm, 1.8);
+  } finally {
+    global.fetch = originalFetch;
+    if (prevKey === undefined) delete process.env.MAPBOX_MAPS_API_KEY;
+    else process.env.MAPBOX_MAPS_API_KEY = prevKey;
+  }
+});
+
+test('reverseGeocodeWithMapbox parses Mapbox v6 fullAddress, area, city and pincode', async () => {
+  const originalFetch = global.fetch;
+  const prevKey = process.env.MAPBOX_MAPS_API_KEY;
+  process.env.MAPBOX_MAPS_API_KEY = 'pk.test_mapbox_reverse_token';
+  let capturedUrl = '';
+
+  global.fetch = async (url) => {
+    capturedUrl = String(url);
+    return {
+      ok: true,
+      json: async () => ({
+        features: [
+          {
+            properties: {
+              name: '100 Feet Road',
+              full_address: '100 Feet Road, Indiranagar, Bengaluru 560038, India',
+              context: {
+                locality: { name: 'Indiranagar' },
+                place: { name: 'Bengaluru' },
+                postcode: { name: '560038' },
+              },
+            },
+          },
+        ],
+      }),
+    };
+  };
+
+  try {
+    const place = await reverseGeocodeWithMapbox(12.978432, 77.640812);
+    assert.ok(capturedUrl.includes('api.mapbox.com/search/geocode/v6/reverse'));
+    assert.ok(capturedUrl.includes('longitude=77.640812&latitude=12.978432'));
+    assert.deepEqual(place, {
+      fullAddress: '100 Feet Road, Indiranagar, Bengaluru 560038, India',
+      street: '100 Feet Road',
+      area: 'Indiranagar',
+      city: 'Bengaluru',
+      pincode: '560038',
+      provider: 'MAPBOX',
+    });
+  } finally {
+    global.fetch = originalFetch;
+    if (prevKey === undefined) delete process.env.MAPBOX_MAPS_API_KEY;
+    else process.env.MAPBOX_MAPS_API_KEY = prevKey;
   }
 });
 

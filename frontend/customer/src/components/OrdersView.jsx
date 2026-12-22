@@ -332,7 +332,7 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
                           {order.trackingMeta.trackingPhase.replace(/_/g, ' ')}
                         </span>
                       )}
-                      {['GOOGLE_MAPS', 'OSRM'].includes(order.trackingMeta?.routeProvider) &&
+                      {['MAPBOX', 'GOOGLE_MAPS', 'OSRM'].includes(order.trackingMeta?.routeProvider) &&
                         order.trackingMeta?.riderToCustomerEtaMin != null && (
                         <span className="inline-flex items-center gap-1 font-bold">
                           <Clock className="w-3.5 h-3.5" /> ETA {order.trackingMeta.riderToCustomerEtaMin}m

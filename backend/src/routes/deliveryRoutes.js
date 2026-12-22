@@ -24,6 +24,8 @@ router.post('/availability', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), validat
 router.patch('/availability', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), validateDeliveryPartner(), deliveryController.toggleOnlineAndHeartbeat);
 router.post('/location', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), validateDeliveryPartner(), deliveryController.updateDeliveryLocation);
 router.patch('/location', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), validateDeliveryPartner(), deliveryController.updateDeliveryLocation);
+router.get('/mapbox/reverse', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), deliveryController.getMapboxReverseGeocode);
+router.get('/mapbox/route', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), deliveryController.getMapboxRoute);
 router.post('/assignments/:assignmentId/ack', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), validateDeliveryPartner(), deliveryController.ackAssignmentReceipt);
 router.post('/assignments/:assignmentId/respond', authorizeRole('DELIVERY_PARTNER', 'ADMIN'), validateDeliveryPartner({ requireActive: true }), deliveryController.respondAssignment);
 router.post('/orders/:orderId/arrived', authorizeRole('DELIVERY_PARTNER'), validateDeliveryPartner({ requireActive: true }), deliveryController.markArrivedAtStore);

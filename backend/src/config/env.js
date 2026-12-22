@@ -71,6 +71,13 @@ const env = {
   razorpayKeyId: process.env.RAZORPAY_KEY_ID || '',
   razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || '',
   razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || 'waynemart_webhook_secret_dev',
+  get mapboxApiKey() {
+    return String(process.env.MAPBOX_MAPS_API_KEY || process.env.MAPBOX_API_KEY || '').trim();
+  },
+  get mapboxPublicToken() {
+    const key = String(process.env.MAPBOX_MAPS_API_KEY || process.env.MAPBOX_API_KEY || '').trim();
+    return key.startsWith('pk.') ? key : '';
+  },
   googleMapsApiKey: process.env.GOOGLE_MAPS_API_KEY || '',
   redisUrl: process.env.REDIS_URL || '',
   firebaseServiceAccount: process.env.FIREBASE_SERVICE_ACCOUNT || '',

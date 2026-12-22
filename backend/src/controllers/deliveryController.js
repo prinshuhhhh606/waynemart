@@ -13,7 +13,12 @@ const { privateDeliveryUploadsDir } = require('../middleware/upload');
 const { createLedgerEntry } = require('../services/paymentService');
 const { sendNotification } = require('../services/notificationService');
 const { emitDomainEvent, recordAudit } = require('../services/auditService');
-const { isValidCoordinates, updateOrderTrackingTelemetry } = require('../services/trackingService');
+const {
+  isValidCoordinates,
+  updateOrderTrackingTelemetry,
+  computeRouteStats,
+  reverseGeocodeWithMapbox,
+} = require('../services/trackingService');
 const { parseOptionalCoordinates, hasValidGeoPoint } = require('../services/addressValidationService');
 const { haversineDistanceKm } = require('../services/pricingService');
 const {
@@ -354,6 +359,8 @@ async function getDeliveryDashboard(req, res, next) {
             preferredAccuracyMeters: PREFERRED_GPS_ACCURACY_METERS,
             gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
             gpsGracePeriodMs: env.deliveryGpsGracePeriodMs,
+            mapboxConfigured: Boolean(env.mapboxApiKey),
+            mapboxPublicToken: env.mapboxPublicToken,
             nodeEnv: env.nodeEnv,
           },
           kpis: {
@@ -418,7 +425,7 @@ async function getDeliveryDashboard(req, res, next) {
         status: { $in: ['READY_FOR_PICKUP', 'PICKED_UP', 'OUT_FOR_DELIVERY'] },
       })
         .select(
-          'orderNumber status priceSnapshot.grandTotal priceSnapshot.deliveryFeeEarning deliveryAddress.line1 deliveryAddress.city deliveryAddress.location deliveryAddress.phone deliveryAddress.contactlessDelivery store paymentMethod trackingMeta.trackingPhase createdAt'
+          'orderNumber status estimatedMinutes priceSnapshot.grandTotal priceSnapshot.deliveryFeeEarning deliveryAddress.line1 deliveryAddress.city deliveryAddress.location deliveryAddress.phone deliveryAddress.contactlessDelivery store paymentMethod trackingMeta.trackingPhase trackingMeta.routePolyline trackingMeta.routeProvider trackingMeta.riderToStoreKm trackingMeta.riderToStoreEtaMin trackingMeta.riderToCustomerKm trackingMeta.riderToCustomerEtaMin createdAt'
         )
         .populate('store', 'name address location phone')
         .sort({ createdAt: -1 })
@@ -460,6 +467,16 @@ async function getDeliveryDashboard(req, res, next) {
         Number(partner.lastLocationAccuracy) <= env.deliveryGpsAccuracyThresholdMeters
     );
 
+    const activeDashCoords =
+      locationState?.latestGpsReading?.coordinates ||
+      locationState?.lastVerifiedLocation?.coordinates ||
+      partner.currentLocation?.coordinates ||
+      null;
+    const resolvedAddress =
+      env.mapboxApiKey && isValidCoordinates(activeDashCoords)
+        ? await reverseGeocodeWithMapbox(activeDashCoords[1], activeDashCoords[0]).catch(() => null)
+        : null;
+
     return sendSuccess(res, {
       data: {
         needsOnboarding: false,
@@ -471,9 +488,11 @@ async function getDeliveryDashboard(req, res, next) {
           preferredAccuracyMeters: PREFERRED_GPS_ACCURACY_METERS,
           gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
           gpsGracePeriodMs: env.deliveryGpsGracePeriodMs,
+          mapboxConfigured: Boolean(env.mapboxApiKey),
+          mapboxPublicToken: env.mapboxPublicToken,
           nodeEnv: env.nodeEnv,
         },
-        locationState,
+        locationState: resolvedAddress ? { ...locationState, resolvedAddress } : locationState,
         kpis: {
           isOnline: partner.isOnline,
           accountStatus: partner.status,
@@ -531,7 +550,9 @@ async function getDeliveryStatus(req, res, next) {
           kycVerified: false,
           deliveryTestMode: env.deliveryTestMode,
           gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
-          gpsPermissionGranted: false,
+          mapboxConfigured: Boolean(env.mapboxApiKey),
+          mapboxPublicToken: env.mapboxPublicToken,
+          gpsPermissionGranted: Boolean(partner?.gpsPermissionGranted),
           currentLocation: null,
           locationUpdatedAt: null,
           lastLocationAccuracy: null,
@@ -559,6 +580,8 @@ async function getDeliveryStatus(req, res, next) {
         preferredAccuracyMeters: PREFERRED_GPS_ACCURACY_METERS,
         gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
         gpsGracePeriodMs: env.deliveryGpsGracePeriodMs,
+        mapboxConfigured: Boolean(env.mapboxApiKey),
+        mapboxPublicToken: env.mapboxPublicToken,
         gpsPermissionGranted: Boolean(partner.gpsPermissionGranted),
         currentLocation: partner.currentLocation || null,
         locationUpdatedAt: partner.locationUpdatedAt || null,
@@ -806,6 +829,14 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
     }
 
     const locationState = buildPartnerLocationState(partner, env.deliveryGpsGracePeriodMs, accuracyThreshold);
+    const activeCoordsForGeocode =
+      locationState?.latestGpsReading?.coordinates ||
+      partner.currentLocation?.coordinates ||
+      null;
+    const resolvedAddress =
+      env.mapboxApiKey && isValidCoordinates(activeCoordsForGeocode)
+        ? await reverseGeocodeWithMapbox(activeCoordsForGeocode[1], activeCoordsForGeocode[0]).catch(() => null)
+        : null;
     return sendSuccess(res, {
       message: readingClassification?.statusMessage || 'Partner status & GPS updated',
       data: {
@@ -816,6 +847,9 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
         accuracyThresholdMeters: accuracyThreshold,
         deliveryTestMode: env.deliveryTestMode,
         kycTestModeBypass: Boolean(env.deliveryTestMode && partner.status === 'ACTIVE' && !hasVerifiedDeliveryKyc(partner)),
+        mapboxConfigured: Boolean(env.mapboxApiKey),
+        mapboxPublicToken: env.mapboxPublicToken,
+        resolvedAddress,
         currentLocation: partner.currentLocation,
         locationUpdatedAt: partner.locationUpdatedAt,
         lastLocationAccuracy: partner.lastLocationAccuracy,
@@ -1259,6 +1293,54 @@ async function reportDeliveryIssue(req, res, next) {
   }
 }
 
+async function getMapboxReverseGeocode(req, res, next) {
+  try {
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+    if (!isValidCoordinates([lng, lat])) {
+      return sendError(res, {
+        status: 400,
+        message: 'Valid latitude and longitude are required for Mapbox address lookup.',
+        code: 'INVALID_COORDINATES',
+      });
+    }
+    const resolved = await reverseGeocodeWithMapbox(lat, lng);
+    return sendSuccess(res, {
+      data: {
+        lat,
+        lng,
+        mapboxConfigured: Boolean(env.mapboxApiKey),
+        resolvedAddress: resolved,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function getMapboxRoute(req, res, next) {
+  try {
+    const fromCoords = [Number(req.query.fromLng), Number(req.query.fromLat)];
+    const toCoords = [Number(req.query.toLng), Number(req.query.toLat)];
+    if (!isValidCoordinates(fromCoords) || !isValidCoordinates(toCoords)) {
+      return sendError(res, {
+        status: 400,
+        message: 'Valid origin and destination coordinates are required.',
+        code: 'INVALID_COORDINATES',
+      });
+    }
+    const route = await computeRouteStats(fromCoords, toCoords);
+    return sendSuccess(res, {
+      data: {
+        mapboxConfigured: Boolean(env.mapboxApiKey),
+        route: route || null,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 module.exports = {
   setDeliverySocketIo,
   registerDeliveryPartner,
@@ -1269,6 +1351,8 @@ module.exports = {
   getDeliveryHistory,
   toggleOnlineAndHeartbeat,
   updateDeliveryLocation,
+  getMapboxReverseGeocode,
+  getMapboxRoute,
   ackAssignmentReceipt,
   respondAssignment,
   markArrivedAtStore,

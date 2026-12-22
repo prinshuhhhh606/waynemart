@@ -19,7 +19,8 @@ function isValidCoordinates(coords) {
 }
 
 /**
- * Computes road route polyline and duration from Google Directions or OSRM.
+ * Computes road route polyline and duration from Mapbox Directions (preferred),
+ * Google Directions, or OSRM fallback.
  */
 async function computeRouteStats(fromCoords, toCoords) {
   if (!isValidCoordinates(fromCoords) || !isValidCoordinates(toCoords)) {
@@ -31,9 +32,44 @@ async function computeRouteStats(fromCoords, toCoords) {
   const routeKey = `route:${lat1.toFixed(3)},${lng1.toFixed(3)}:${lat2.toFixed(3)},${lng2.toFixed(3)}`;
   const cachedRoute = await cacheGet(routeKey).catch(() => null);
   if (cachedRoute?.unavailable) return null;
-  if (['GOOGLE_MAPS', 'OSRM'].includes(cachedRoute?.provider)) return cachedRoute;
+  if (['MAPBOX', 'GOOGLE_MAPS', 'OSRM'].includes(cachedRoute?.provider)) return cachedRoute;
 
-  // 1. Google Maps Directions API if key is configured
+  // 1. Mapbox Directions API (driving-traffic with driving fallback)
+  if (env.mapboxApiKey) {
+    for (const profile of ['driving-traffic', 'driving']) {
+      try {
+        const url = `https://api.mapbox.com/directions/v5/mapbox/${profile}/${lng1},${lat1};${lng2},${lat2}?geometries=geojson&overview=full&access_token=${encodeURIComponent(
+          env.mapboxApiKey
+        )}`;
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 3500);
+        const res = await fetch(url, { signal: ctrl.signal });
+        clearTimeout(t);
+        if (!res.ok) continue;
+        const json = await res.json();
+        const route = json?.routes?.[0];
+        if (
+          route &&
+          Number.isFinite(route.distance) &&
+          route.distance > 0 &&
+          Number.isFinite(route.duration) &&
+          route.duration > 0 &&
+          route.geometry?.coordinates?.length >= 2
+        ) {
+          const distanceKm = Number((route.distance / 1000).toFixed(2));
+          const etaMinutes = Math.max(1, Math.round(route.duration / 60));
+          const polyline = (route.geometry?.coordinates || []).map(([lng, lat]) => [lat, lng]);
+          const out = { distanceKm, etaMinutes, polyline, provider: 'MAPBOX' };
+          await cacheSet(routeKey, out, 30).catch(() => {});
+          return out;
+        }
+      } catch {
+        // try driving fallback or next provider
+      }
+    }
+  }
+
+  // 2. Google Maps Directions API if key is configured
   if (env.googleMapsApiKey) {
     try {
       const url = `https://maps.googleapis.com/maps/api/directions/json?origin=${lat1},${lng1}&destination=${lat2},${lng2}&departure_time=now&key=${env.googleMapsApiKey}`;
@@ -234,12 +270,12 @@ async function getOrderTrackingSnapshot(orderDoc) {
 
   const isPostPickup = ['PICKED_UP', 'OUT_FOR_DELIVERY', 'DELIVERED'].includes(order.status);
   let routeProvider = order.trackingMeta?.routeProvider || '';
-  const hasVerifiedRoute = ['GOOGLE_MAPS', 'OSRM'].includes(routeProvider);
+  const hasVerifiedRoute = ['MAPBOX', 'GOOGLE_MAPS', 'OSRM'].includes(routeProvider);
   let riderToStoreKm = hasVerifiedRoute ? order.trackingMeta?.riderToStoreKm ?? null : null;
   let riderToStoreEtaMin = hasVerifiedRoute ? order.trackingMeta?.riderToStoreEtaMin ?? null : null;
   let riderToCustomerKm = hasVerifiedRoute ? order.trackingMeta?.riderToCustomerKm ?? null : null;
   let riderToCustomerEtaMin = hasVerifiedRoute ? order.trackingMeta?.riderToCustomerEtaMin ?? null : null;
-  let routePolyline = ['GOOGLE_MAPS', 'OSRM'].includes(routeProvider) ? order.trackingMeta?.routePolyline || [] : [];
+  let routePolyline = ['MAPBOX', 'GOOGLE_MAPS', 'OSRM'].includes(routeProvider) ? order.trackingMeta?.routePolyline || [] : [];
 
   const lastUpdateMs = rider?.locationUpdatedAt
     ? new Date(rider.locationUpdatedAt).getTime()
@@ -352,10 +388,58 @@ async function getOrderTrackingSnapshot(orderDoc) {
   };
 }
 
+async function reverseGeocodeWithMapbox(lat, lng) {
+  const numLat = Number(lat);
+  const numLng = Number(lng);
+  if (!env.mapboxApiKey || !isValidCoordinates([numLng, numLat])) {
+    return null;
+  }
+  const cacheKey = `geocode:mb:${numLat.toFixed(4)}:${numLng.toFixed(4)}`;
+  const cached = await cacheGet(cacheKey).catch(() => null);
+  if (cached) return cached.unavailable ? null : cached;
+
+  try {
+    const url = `https://api.mapbox.com/search/geocode/v6/reverse?longitude=${encodeURIComponent(
+      numLng
+    )}&latitude=${encodeURIComponent(numLat)}&limit=1&access_token=${encodeURIComponent(env.mapboxApiKey)}`;
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 2800);
+    const res = await fetch(url, { signal: ctrl.signal });
+    clearTimeout(t);
+    if (!res.ok) {
+      await cacheSet(cacheKey, { unavailable: true }, 60).catch(() => {});
+      return null;
+    }
+    const json = await res.json();
+    const feature = json?.features?.[0];
+    const props = feature?.properties || {};
+    const ctx = props?.context || {};
+    const fullAddress =
+      props.full_address ||
+      [props.name, ctx.locality?.name || ctx.neighborhood?.name, ctx.place?.name, ctx.postcode?.name]
+        .filter(Boolean)
+        .join(', ');
+    if (!fullAddress) return null;
+    const out = {
+      fullAddress,
+      street: props.name || '',
+      area: ctx.locality?.name || ctx.neighborhood?.name || '',
+      city: ctx.place?.name || '',
+      pincode: ctx.postcode?.name || '',
+      provider: 'MAPBOX',
+    };
+    await cacheSet(cacheKey, out, 300).catch(() => {});
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 module.exports = {
   setTrackingSocketIo,
   isValidCoordinates,
   computeRouteStats,
+  reverseGeocodeWithMapbox,
   updateOrderTrackingTelemetry,
   getOrderTrackingSnapshot,
   deriveTrackingPhase,

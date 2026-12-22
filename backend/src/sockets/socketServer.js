@@ -7,7 +7,7 @@ const QuickOrder = require('../models/QuickOrder');
 const DeliveryPartner = require('../models/DeliveryPartner');
 const DeliveryAssignment = require('../models/DeliveryAssignment');
 const { ADMIN_ROLES } = require('../middleware/authorizeRole');
-const { isValidCoordinates, updateOrderTrackingTelemetry } = require('../services/trackingService');
+const { isValidCoordinates, updateOrderTrackingTelemetry, reverseGeocodeWithMapbox } = require('../services/trackingService');
 const { buildOfferPayload } = require('../services/dispatchService');
 const { classifyGpsAccuracy, normalizeLocationSource, validateLiveGpsInput } = require('../services/gpsTelemetryHelper');
 
@@ -262,6 +262,12 @@ function initSocketServer(httpServer) {
             updatedAt: partner.locationUpdatedAt,
           });
         }
+        const resolvedAddress = env.mapboxApiKey
+          ? await Promise.race([
+              reverseGeocodeWithMapbox(coords[1], coords[0]),
+              new Promise((r) => setTimeout(() => r(null), 900)),
+            ]).catch(() => null)
+          : null;
         ack({
           ok: true,
           updatedAt,
@@ -270,6 +276,8 @@ function initSocketServer(httpServer) {
           gpsTierLabel: gpsClass.tierLabel,
           accuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
           preferredAccuracyMeters: 50,
+          mapboxConfigured: Boolean(env.mapboxApiKey),
+          resolvedAddress,
           latestGpsReading: partner.latestGpsReading,
           lastVerifiedLocation: partner.lastVerifiedLocation,
           locationUpdatedAt: partner.locationUpdatedAt,
