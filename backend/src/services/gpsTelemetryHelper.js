@@ -49,6 +49,7 @@ function validateLiveGpsInput({
   heading,
   speedKmh,
   capturedAt,
+  timestamp,
   gracePeriodMs = 120000,
   acceptedLimitMeters = MODERATE_GPS_ACCURACY_METERS,
 } = {}) {
@@ -94,8 +95,9 @@ function validateLiveGpsInput({
     }
   }
 
-  if (capturedAt !== undefined && capturedAt !== null && capturedAt !== '') {
-    const capturedMs = typeof capturedAt === 'number' ? capturedAt : new Date(capturedAt).getTime();
+  const effectiveTimestamp = capturedAt !== undefined && capturedAt !== null && capturedAt !== '' ? capturedAt : timestamp;
+  if (effectiveTimestamp !== undefined && effectiveTimestamp !== null && effectiveTimestamp !== '') {
+    const capturedMs = typeof effectiveTimestamp === 'number' ? effectiveTimestamp : new Date(effectiveTimestamp).getTime();
     const nowMs = Date.now();
     if (!Number.isFinite(capturedMs) || capturedMs > nowMs + 30000) {
       return { ok: false, code: 'INVALID_GPS_TIMESTAMP', message: 'GPS reading timestamp is invalid' };

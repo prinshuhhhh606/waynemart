@@ -358,6 +358,7 @@ async function getDeliveryDashboard(req, res, next) {
             kycTestModeBypass: false,
             preferredAccuracyMeters: PREFERRED_GPS_ACCURACY_METERS,
             gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
+            gpsAcquisitionWindowMs: env.deliveryGpsAcquisitionWindowMs,
             gpsGracePeriodMs: env.deliveryGpsGracePeriodMs,
             mapboxConfigured: Boolean(env.mapboxApiKey),
             mapboxPublicToken: env.mapboxPublicToken,
@@ -487,6 +488,7 @@ async function getDeliveryDashboard(req, res, next) {
           kycTestModeBypass: Boolean(env.deliveryTestMode && partner.status === 'ACTIVE' && !kycVerified),
           preferredAccuracyMeters: PREFERRED_GPS_ACCURACY_METERS,
           gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
+          gpsAcquisitionWindowMs: env.deliveryGpsAcquisitionWindowMs,
           gpsGracePeriodMs: env.deliveryGpsGracePeriodMs,
           mapboxConfigured: Boolean(env.mapboxApiKey),
           mapboxPublicToken: env.mapboxPublicToken,
@@ -550,6 +552,7 @@ async function getDeliveryStatus(req, res, next) {
           kycVerified: false,
           deliveryTestMode: env.deliveryTestMode,
           gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
+          gpsAcquisitionWindowMs: env.deliveryGpsAcquisitionWindowMs,
           mapboxConfigured: Boolean(env.mapboxApiKey),
           mapboxPublicToken: env.mapboxPublicToken,
           gpsPermissionGranted: Boolean(partner?.gpsPermissionGranted),
@@ -579,6 +582,7 @@ async function getDeliveryStatus(req, res, next) {
         deliveryTestMode: env.deliveryTestMode,
         preferredAccuracyMeters: PREFERRED_GPS_ACCURACY_METERS,
         gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
+        gpsAcquisitionWindowMs: env.deliveryGpsAcquisitionWindowMs,
         gpsGracePeriodMs: env.deliveryGpsGracePeriodMs,
         mapboxConfigured: Boolean(env.mapboxApiKey),
         mapboxPublicToken: env.mapboxPublicToken,
@@ -605,6 +609,7 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
   try {
     const partner = req.deliveryPartner;
     const {
+      riderId,
       isOnline,
       lat,
       lng,
@@ -616,6 +621,13 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
       source,
       manualFallback,
     } = req.body || {};
+    if (riderId !== undefined && riderId !== null && String(riderId).trim() !== '' && String(riderId) !== String(partner._id)) {
+      return sendError(res, {
+        status: 403,
+        message: 'riderId does not match the authenticated delivery partner',
+        code: 'RIDER_ID_MISMATCH',
+      });
+    }
     const now = new Date();
     partner.lastHeartbeatAt = now;
 
@@ -713,7 +725,7 @@ async function toggleOnlineAndHeartbeat(req, res, next) {
         accuracy,
         heading,
         speedKmh,
-        capturedAt: req.body?.capturedAt,
+        capturedAt: req.body?.capturedAt ?? req.body?.timestamp,
         gracePeriodMs: env.deliveryGpsGracePeriodMs,
         acceptedLimitMeters: accuracyThreshold,
       });

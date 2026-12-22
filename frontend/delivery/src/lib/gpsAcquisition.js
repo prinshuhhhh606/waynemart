@@ -1,8 +1,18 @@
 /**
- * Multi-sample GPS acquisition & device-profile helper for WayneMart Delivery Partner.
- * - Strictly uses navigator.geolocation.watchPosition with enableHighAccuracy: true.
- * - Never modifies, fakes, or lowers reported GPS accuracy.
+ * Multi-sample GPS acquisition, permission bootstrap, & persistent watcher controller
+ * for WayneMart Delivery Partner.
+ *
+ * Rules:
+ * - Strictly uses native navigator.geolocation (getCurrentPosition + watchPosition).
+ * - Never fakes permissions, coordinates, or GPS accuracy.
+ * - Uses enableHighAccuracy: true, maximumAge: 0, timeout: 20000.
+ * - Maintains a single continuous watcher across multi-sample refinement (up to 30s configurable)
+ *   to avoid restarting GNSS / Wi-Fi fusion unnecessarily.
  */
+
+export const DEFAULT_ACQUISITION_WINDOW_MS = 30000;
+export const MAX_ACQUISITION_WINDOW_MS = 30000;
+export const GEOLOCATION_REQUEST_TIMEOUT_MS = 20000;
 
 export function detectDeviceLocationProfile(nav = typeof navigator !== 'undefined' ? navigator : null) {
   const ua = String(nav?.userAgent || '');
@@ -14,17 +24,20 @@ export function detectDeviceLocationProfile(nav = typeof navigator !== 'undefine
       type: isAndroid ? 'ANDROID_MOBILE' : 'MOBILE_GPS',
       label: isAndroid ? 'Android Mobile GPS (GNSS)' : 'Mobile Device GPS',
       hasDedicatedGpsHardware: true,
-      sampleWindowMs: 5000,
+      acquisitionWindowMs: DEFAULT_ACQUISITION_WINDOW_MS,
+      goodFixSettleMs: 1800,
+      minVerifiedSamplesForEarlyFinish: 2,
       preferredStopAccuracy: 50,
-      maxSamples: 4,
+      maxSamples: 10,
       geolocationOptions: {
         enableHighAccuracy: true,
-        timeout: 15000,
+        timeout: GEOLOCATION_REQUEST_TIMEOUT_MS,
         maximumAge: 0,
       },
-      retryDelayMs: 7000,
-      maxAutoRetries: 4,
-      guidance: 'Keep device GPS enabled near open sky / window so GNSS locks at <= 100 m (<= 50 m preferred).',
+      retryDelayMs: 6000,
+      maxAutoRetries: 3,
+      guidance:
+        'Android GPS (GNSS) active: move to an open area away from thick concrete roofs so GPS locks at <= 100 m (<= 50 m preferred).',
     };
   }
 
@@ -32,18 +45,20 @@ export function detectDeviceLocationProfile(nav = typeof navigator !== 'undefine
     type: 'LAPTOP_WIFI',
     label: 'Laptop Browser (Wi-Fi / OS Location)',
     hasDedicatedGpsHardware: false,
-    sampleWindowMs: 8500,
+    acquisitionWindowMs: DEFAULT_ACQUISITION_WINDOW_MS,
+    goodFixSettleMs: 1200,
+    minVerifiedSamplesForEarlyFinish: 2,
     preferredStopAccuracy: 50,
-    maxSamples: 6,
+    maxSamples: 10,
     geolocationOptions: {
       enableHighAccuracy: true,
-      timeout: 20000,
+      timeout: GEOLOCATION_REQUEST_TIMEOUT_MS,
       maximumAge: 0,
     },
-    retryDelayMs: 9000,
+    retryDelayMs: 7000,
     maxAutoRetries: 3,
     guidance:
-      'Laptops do not have dedicated GPS hardware and estimate position via Wi-Fi / OS Location Services. Turn Wi-Fi & OS Location ON (or use Android mobile GPS when exceeding 100 m in production).',
+      'Desktop/Laptop browsers estimate location via Wi-Fi / OS Location Services (no dedicated GPS hardware). Keep Wi-Fi & OS Location ON, or open WayneMart Rider on Android Chrome if production Wi-Fi exceeds 100 m.',
   };
 }
 
@@ -57,6 +72,26 @@ export function isValidBrowserReading(reading) {
   if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false;
   if (acc <= 0 || acc > 100000) return false;
   return true;
+}
+
+export function posToGpsReading(pos, source = 'BROWSER_WATCH') {
+  const capturedAt = Number(pos?.timestamp) || Date.now();
+  return {
+    lat: Number(pos?.coords?.latitude),
+    lng: Number(pos?.coords?.longitude),
+    accuracy: Number(pos?.coords?.accuracy),
+    heading:
+      pos?.coords?.heading !== null && pos?.coords?.heading !== undefined && Number.isFinite(Number(pos.coords.heading))
+        ? Number(pos.coords.heading)
+        : undefined,
+    speedKmh:
+      pos?.coords?.speed !== null && pos?.coords?.speed !== undefined && Number.isFinite(Number(pos.coords.speed))
+        ? Math.round(Number(pos.coords.speed) * 3.6)
+        : undefined,
+    source,
+    capturedAt,
+    timestamp: capturedAt,
+  };
 }
 
 export function selectBestGpsSample(samples = []) {
@@ -83,7 +118,7 @@ export function formatGeolocationError(err, profile) {
       code: 'PERMISSION_DENIED',
       title: 'GPS Permission Denied',
       message:
-        'Location permission was denied. Allow location access in your browser site settings and tap Sync GPS (or save Manual Fallback coordinates while offline).',
+        'Location access is blocked in Chrome. Enable Location permission in Chrome site settings for WayneMart, then tap Enable Location.',
     };
   }
   if (code === 3) {
@@ -92,8 +127,8 @@ export function formatGeolocationError(err, profile) {
       code: 'TIMEOUT',
       title: 'GPS Acquisition Timeout',
       message: isLaptop
-        ? 'Laptop OS/Wi-Fi location lookup timed out. Ensure Wi-Fi and System Location Services are enabled, then retrying automatically.'
-        : 'High-accuracy GPS lock timed out. Move to an open area away from thick roofs; retrying automatically.',
+        ? 'Laptop OS/Wi-Fi location lookup timed out after 20s. Ensure Wi-Fi and System Location Services are ON; retrying automatically.'
+        : 'High-accuracy GPS lock timed out. Move to an open area away from thick roofs; searching for a better GPS signal...',
     };
   }
   return {
@@ -101,18 +136,384 @@ export function formatGeolocationError(err, profile) {
     code: 'POSITION_UNAVAILABLE',
     title: 'GPS Unavailable',
     message: isLaptop
-      ? 'Laptop location signal is unavailable. Enable OS Location Services + Wi-Fi or enter Manual Fallback while offline.'
-      : 'Device GPS signal is currently unavailable. Check that GPS / Location mode is turned ON.',
+      ? 'Desktop Wi-Fi / OS location signal is unavailable. Enable System Location Services + Wi-Fi or save Manual Fallback while offline.'
+      : 'Device GPS signal is unavailable. Turn ON Device Location / High Accuracy mode.',
+  };
+}
+
+export async function queryGeolocationPermissionState(nav = typeof navigator !== 'undefined' ? navigator : null) {
+  if (!nav?.permissions || typeof nav.permissions.query !== 'function') {
+    return { state: 'unsupported', statusObj: null };
+  }
+  try {
+    const statusObj = await nav.permissions.query({ name: 'geolocation' });
+    return { state: statusObj?.state || 'prompt', statusObj };
+  } catch {
+    return { state: 'unsupported', statusObj: null };
+  }
+}
+
+/**
+ * Triggers native browser getCurrentPosition() cleanly (triggers Chrome's
+ * "Allow WayneMart to know your location?" dialog when permission state is 'prompt').
+ */
+export function requestInitialPositionPermission({
+  geolocationApi = typeof navigator !== 'undefined' ? navigator.geolocation : null,
+  profile = detectDeviceLocationProfile(),
+  timeout = GEOLOCATION_REQUEST_TIMEOUT_MS,
+} = {}) {
+  return new Promise((resolve) => {
+    if (!geolocationApi || typeof geolocationApi.getCurrentPosition !== 'function') {
+      resolve({
+        ok: false,
+        error: {
+          state: 'UNAVAILABLE',
+          code: 'UNAVAILABLE',
+          title: 'GPS Unavailable',
+          message: 'Browser geolocation API is not supported on this device.',
+        },
+      });
+      return;
+    }
+
+    geolocationApi.getCurrentPosition(
+      (pos) => {
+        const reading = posToGpsReading(pos, 'BROWSER_SYNC');
+        if (!isValidBrowserReading(reading)) {
+          resolve({ ok: false, error: formatGeolocationError({ code: 2 }, profile) });
+          return;
+        }
+        resolve({ ok: true, reading });
+      },
+      (err) => {
+        const mapped = formatGeolocationError(err, profile);
+        resolve({
+          ok: false,
+          permissionDenied: mapped.code === 'PERMISSION_DENIED',
+          error: mapped,
+        });
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: Number(timeout) || GEOLOCATION_REQUEST_TIMEOUT_MS,
+        maximumAge: 0,
+      }
+    );
+  });
+}
+
+export function clampAcquisitionWindowMs(value, fallback = DEFAULT_ACQUISITION_WINDOW_MS) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.min(MAX_ACQUISITION_WINDOW_MS, Math.max(2000, Math.round(num)));
+}
+
+/**
+ * Single persistent watcher + up-to-30s multi-sample acquisition session controller.
+ * - Never opens duplicate watchPosition watchers.
+ * - Avoids restarting watchPosition when transitioning from weak readings -> good readings -> online live stream.
+ * - Stops watchPosition cleanly via clearWatch on go-offline, permission denial, logout, or destroy().
+ */
+export function createGpsSessionController({
+  geolocationApi = typeof navigator !== 'undefined' ? navigator.geolocation : null,
+  profile = detectDeviceLocationProfile(),
+  getAcceptedLimitMeters = () => 100,
+  getAcquisitionWindowMs = () => profile.acquisitionWindowMs || DEFAULT_ACQUISITION_WINDOW_MS,
+  onSampleUpdate,
+  onVerifiedReading,
+  onWindowWeak,
+  onContinuousReading,
+  onPermissionDenied,
+  onTransientError,
+} = {}) {
+  let watchId = null;
+  let acquisition = null;
+  let continuousOnline = false;
+  let destroyed = false;
+
+  const clearWatcher = () => {
+    if (watchId !== null && geolocationApi && typeof geolocationApi.clearWatch === 'function') {
+      try {
+        geolocationApi.clearWatch(watchId);
+      } catch {}
+    }
+    watchId = null;
+  };
+
+  const clearAcquisitionTimers = () => {
+    if (!acquisition) return;
+    if (acquisition.windowTimerId !== null) {
+      clearTimeout(acquisition.windowTimerId);
+      acquisition.windowTimerId = null;
+    }
+    if (acquisition.settleTimerId !== null) {
+      clearTimeout(acquisition.settleTimerId);
+      acquisition.settleTimerId = null;
+    }
+  };
+
+  const cancelAcquisition = () => {
+    clearAcquisitionTimers();
+    acquisition = null;
+  };
+
+  const stopIfIdle = () => {
+    if (!continuousOnline && !acquisition) {
+      clearWatcher();
+    }
+  };
+
+  const handlePositionEvent = (reading) => {
+    if (destroyed || !isValidBrowserReading(reading)) return;
+    const limitMeters = Math.max(100, Number(getAcceptedLimitMeters?.() || 100));
+
+    if (acquisition && !acquisition.settled) {
+      const acq = acquisition;
+      acq.samples.push(reading);
+      const roundedAcc = Math.round(reading.accuracy);
+      if (acq.accuracyTrail[acq.accuracyTrail.length - 1] !== roundedAcc || acq.accuracyTrail.length === 0) {
+        acq.accuracyTrail.push(roundedAcc);
+        if (acq.accuracyTrail.length > 8) acq.accuracyTrail.shift();
+      }
+      const best = selectBestGpsSample(acq.samples);
+      const remainingMs = Math.max(0, acq.startedAt + acq.windowMs - Date.now());
+
+      if (typeof onSampleUpdate === 'function') {
+        onSampleUpdate({
+          best,
+          latest: reading,
+          samplesCount: acq.samples.length,
+          accuracyTrail: [...acq.accuracyTrail],
+          isWeak: best.accuracy > limitMeters,
+          limitMeters,
+          remainingMs,
+          windowMs: acq.windowMs,
+        });
+      }
+
+      if (best.accuracy <= limitMeters) {
+        const earlyPreferredDone =
+          best.accuracy <= profile.preferredStopAccuracy &&
+          acq.samples.length >= profile.minVerifiedSamplesForEarlyFinish;
+
+        if (earlyPreferredDone || acq.samples.length >= profile.maxSamples) {
+          completeAcquisitionVerified(best);
+          return;
+        }
+
+        if (acq.settleTimerId === null) {
+          const settleDelay = Math.max(100, Math.min(profile.goodFixSettleMs || 1500, Math.max(100, remainingMs)));
+          acq.settleTimerId = setTimeout(() => {
+            if (!acquisition || acquisition !== acq || acq.settled || destroyed) return;
+            const finalBest = selectBestGpsSample(acq.samples);
+            if (finalBest && finalBest.accuracy <= Math.max(100, Number(getAcceptedLimitMeters?.() || 100))) {
+              completeAcquisitionVerified(finalBest);
+            }
+          }, settleDelay);
+        }
+      }
+    }
+
+    if (continuousOnline && typeof onContinuousReading === 'function') {
+      onContinuousReading(reading);
+    }
+  };
+
+  const completeAcquisitionVerified = (bestReading) => {
+    const acq = acquisition;
+    if (!acq || acq.settled || destroyed) return;
+    acq.settled = true;
+    clearAcquisitionTimers();
+    const snapshot = {
+      reading: bestReading,
+      samplesCount: acq.samples.length,
+      accuracyTrail: [...acq.accuracyTrail],
+      elapsedMs: Date.now() - acq.startedAt,
+      wantOnline: acq.wantOnline,
+      source: acq.source,
+    };
+    acquisition = null;
+    if (!acq.wantOnline) {
+      stopIfIdle();
+    }
+    if (typeof onVerifiedReading === 'function') {
+      onVerifiedReading(snapshot);
+    }
+  };
+
+  const completeAcquisitionWeak = () => {
+    const acq = acquisition;
+    if (!acq || acq.settled || destroyed) return;
+    acq.settled = true;
+    clearAcquisitionTimers();
+    const best = selectBestGpsSample(acq.samples);
+    const snapshot = {
+      best,
+      samplesCount: acq.samples.length,
+      accuracyTrail: [...acq.accuracyTrail],
+      elapsedMs: Date.now() - acq.startedAt,
+      windowMs: acq.windowMs,
+      limitMeters: Math.max(100, Number(getAcceptedLimitMeters?.() || 100)),
+      wantOnline: acq.wantOnline,
+      source: acq.source,
+    };
+    acquisition = null;
+    stopIfIdle();
+    if (typeof onWindowWeak === 'function') {
+      onWindowWeak(snapshot);
+    }
+  };
+
+  const ensureWatcherRunning = (sourceHint = 'BROWSER_WATCH') => {
+    if (destroyed) return false;
+    if (!geolocationApi || typeof geolocationApi.watchPosition !== 'function') {
+      if (typeof onTransientError === 'function') {
+        onTransientError({
+          state: 'UNAVAILABLE',
+          code: 'UNAVAILABLE',
+          title: 'GPS Unavailable',
+          message: 'Browser geolocation API is not supported on this device.',
+        });
+      }
+      return false;
+    }
+    if (watchId !== null) return true;
+
+    const { enableHighAccuracy, timeout, maximumAge } = profile.geolocationOptions;
+    watchId = geolocationApi.watchPosition(
+      (pos) => {
+        const reading = posToGpsReading(pos, acquisition?.source || sourceHint || 'BROWSER_WATCH');
+        handlePositionEvent(reading);
+      },
+      (geoErr) => {
+        if (destroyed) return;
+        const mapped = formatGeolocationError(geoErr, profile);
+        if (mapped.code === 'PERMISSION_DENIED') {
+          continuousOnline = false;
+          cancelAcquisition();
+          clearWatcher();
+          if (typeof onPermissionDenied === 'function') {
+            onPermissionDenied(mapped);
+          }
+          return;
+        }
+        // Only abort current acquisition on timeout/unavailable if window already has no remaining time;
+        // otherwise notify UI and keep listening up to the 30s acquisition window.
+        if (typeof onTransientError === 'function') {
+          onTransientError(mapped);
+        }
+      },
+      {
+        enableHighAccuracy: Boolean(enableHighAccuracy),
+        timeout: Number(timeout) || GEOLOCATION_REQUEST_TIMEOUT_MS,
+        maximumAge: Number.isFinite(Number(maximumAge)) ? Number(maximumAge) : 0,
+      }
+    );
+    return watchId !== null;
+  };
+
+  const startAcquisition = ({
+    wantOnline = false,
+    source = 'BROWSER_SYNC',
+    initialReading = null,
+    windowMsOverride = null,
+  } = {}) => {
+    if (destroyed) return false;
+
+    // If an acquisition session is already running, promote wantOnline without resetting samples or restarting watcher!
+    if (acquisition && !acquisition.settled) {
+      if (wantOnline) acquisition.wantOnline = true;
+      if (source) acquisition.source = source;
+      if (initialReading && isValidBrowserReading(initialReading)) {
+        handlePositionEvent(initialReading);
+      }
+      return ensureWatcherRunning(source);
+    }
+
+    const windowMs = clampAcquisitionWindowMs(
+      windowMsOverride ?? getAcquisitionWindowMs?.() ?? profile.acquisitionWindowMs,
+      DEFAULT_ACQUISITION_WINDOW_MS
+    );
+
+    const acq = {
+      id: `${Date.now()}-${Math.random()}`,
+      startedAt: Date.now(),
+      windowMs,
+      wantOnline: Boolean(wantOnline),
+      source,
+      samples: [],
+      accuracyTrail: [],
+      windowTimerId: null,
+      settleTimerId: null,
+      settled: false,
+    };
+    acquisition = acq;
+
+    acq.windowTimerId = setTimeout(() => {
+      if (acquisition === acq && !acq.settled && !destroyed) {
+        completeAcquisitionWeak();
+      }
+    }, windowMs);
+
+    const watcherStarted = ensureWatcherRunning(source);
+    if (!watcherStarted) {
+      cancelAcquisition();
+      return false;
+    }
+
+    if (initialReading && isValidBrowserReading(initialReading)) {
+      handlePositionEvent(initialReading);
+    }
+    return true;
+  };
+
+  const setOnlineTracking = (online) => {
+    if (destroyed) return;
+    continuousOnline = Boolean(online);
+    if (continuousOnline) {
+      ensureWatcherRunning('BROWSER_WATCH');
+    } else {
+      stopIfIdle();
+    }
+  };
+
+  const stopAll = () => {
+    continuousOnline = false;
+    cancelAcquisition();
+    clearWatcher();
+  };
+
+  const destroy = () => {
+    destroyed = true;
+    stopAll();
+  };
+
+  return {
+    startAcquisition,
+    setOnlineTracking,
+    cancelAcquisition,
+    stopAll,
+    destroy,
+    getState: () => ({
+      hasActiveWatcher: watchId !== null,
+      isAcquiring: Boolean(acquisition && !acquisition.settled),
+      continuousOnline,
+      watchId,
+      samplesCount: acquisition?.samples?.length || 0,
+      accuracyTrail: acquisition ? [...acquisition.accuracyTrail] : [],
+    }),
   };
 }
 
 /**
- * Acquires multiple live readings from navigator.geolocation.watchPosition({ enableHighAccuracy: true, maximumAge: 0 })
- * and resolves with the reading reporting the lowest valid accuracy in meters.
+ * Legacy promise wrapper built on createGpsSessionController for single-call usage / unit tests.
  */
 export function acquireBestGpsReading({
   profile = detectDeviceLocationProfile(),
   geolocationApi = typeof navigator !== 'undefined' ? navigator.geolocation : null,
+  acceptedLimitMeters = 100,
+  acquisitionWindowMs = profile.acquisitionWindowMs || DEFAULT_ACQUISITION_WINDOW_MS,
+  initialReading = null,
   onSample,
   signal,
   source = 'BROWSER_WATCH',
@@ -127,153 +528,76 @@ export function acquireBestGpsReading({
       });
       return;
     }
-
     if (signal?.aborted) {
       reject({ state: 'ABORTED', code: 'ABORTED', message: 'GPS acquisition cancelled.' });
       return;
     }
 
-    let watchId = null;
-    let windowTimerId = null;
-    let safetyTimerId = null;
     let settled = false;
-    const validSamples = [];
-
-    const cleanup = () => {
-      if (watchId !== null) {
-        try {
-          geolocationApi.clearWatch(watchId);
-        } catch {}
-        watchId = null;
-      }
-      if (windowTimerId !== null) {
-        clearTimeout(windowTimerId);
-        windowTimerId = null;
-      }
-      if (safetyTimerId !== null) {
-        clearTimeout(safetyTimerId);
-        safetyTimerId = null;
-      }
-      if (signal && onAbort) {
-        signal.removeEventListener('abort', onAbort);
-      }
-    };
-
-    const finishWithBest = (reason) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      const best = selectBestGpsSample(validSamples);
-      if (!best) {
-        reject({
-          state: 'UNAVAILABLE',
-          code: 'NO_VALID_SAMPLES',
-          title: 'GPS Unavailable',
-          message: 'No valid GPS coordinates were received.',
+    const controller = createGpsSessionController({
+      geolocationApi,
+      profile,
+      getAcceptedLimitMeters: () => acceptedLimitMeters,
+      getAcquisitionWindowMs: () => acquisitionWindowMs,
+      onSampleUpdate: (payload) => {
+        if (typeof onSample === 'function') onSample(payload);
+      },
+      onVerifiedReading: (snapshot) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve({
+          reading: snapshot.reading,
+          samplesCount: snapshot.samplesCount,
+          accuracyTrail: snapshot.accuracyTrail,
+          stopReason: 'verified',
         });
-        return;
-      }
-      resolve({
-        reading: best,
-        samplesCount: validSamples.length,
-        latestReading: validSamples[validSamples.length - 1],
-        stopReason: reason,
-      });
-    };
-
-    const fail = (mappedErr) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(mappedErr);
-    };
+      },
+      onWindowWeak: (snapshot) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (!snapshot.best) {
+          reject({
+            state: 'UNAVAILABLE',
+            code: 'NO_VALID_SAMPLES',
+            title: 'GPS Unavailable',
+            message: 'No valid GPS coordinates were received.',
+          });
+          return;
+        }
+        resolve({
+          reading: snapshot.best,
+          samplesCount: snapshot.samplesCount,
+          accuracyTrail: snapshot.accuracyTrail,
+          stopReason: 'acquisition_window_elapsed',
+        });
+      },
+      onPermissionDenied: (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      },
+    });
 
     const onAbort = () => {
-      fail({ state: 'ABORTED', code: 'ABORTED', message: 'GPS acquisition stopped.' });
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject({ state: 'ABORTED', code: 'ABORTED', message: 'GPS acquisition stopped.' });
     };
 
-    if (signal) {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
+    const cleanup = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      controller.destroy();
+    };
 
-    const { enableHighAccuracy, timeout, maximumAge } = profile.geolocationOptions;
-    const totalBudgetMs = (Number(timeout) || 15000) + (Number(profile.sampleWindowMs) || 5000) + 1000;
-
-    safetyTimerId = setTimeout(() => {
-      if (validSamples.length > 0) {
-        finishWithBest('window_complete');
-      } else {
-        fail(formatGeolocationError({ code: 3 }, profile));
-      }
-    }, totalBudgetMs);
-
-    watchId = geolocationApi.watchPosition(
-      (pos) => {
-        if (settled) return;
-        const candidate = {
-          lat: Number(pos?.coords?.latitude),
-          lng: Number(pos?.coords?.longitude),
-          accuracy: Number(pos?.coords?.accuracy),
-          heading: pos?.coords?.heading !== null && pos?.coords?.heading !== undefined ? Number(pos.coords.heading) : undefined,
-          speedKmh:
-            pos?.coords?.speed !== null && pos?.coords?.speed !== undefined && Number.isFinite(Number(pos.coords.speed))
-              ? Math.round(Number(pos.coords.speed) * 3.6)
-              : undefined,
-          source,
-          capturedAt: Number(pos?.timestamp) || Date.now(),
-        };
-
-        if (!isValidBrowserReading(candidate)) {
-          return;
-        }
-
-        validSamples.push(candidate);
-        const bestSoFar = selectBestGpsSample(validSamples);
-        if (typeof onSample === 'function') {
-          onSample({
-            best: bestSoFar,
-            latest: candidate,
-            samplesCount: validSamples.length,
-            maxSamples: profile.maxSamples,
-          });
-        }
-
-        if (bestSoFar.accuracy <= profile.preferredStopAccuracy) {
-          finishWithBest('preferred_accuracy_reached');
-          return;
-        }
-
-        if (validSamples.length >= profile.maxSamples) {
-          finishWithBest('max_samples_reached');
-          return;
-        }
-
-        if (windowTimerId === null) {
-          windowTimerId = setTimeout(() => {
-            finishWithBest('sample_window_elapsed');
-          }, profile.sampleWindowMs);
-        }
-      },
-      (geoErr) => {
-        if (settled) return;
-        const mapped = formatGeolocationError(geoErr, profile);
-        // If permission was explicitly denied, fail immediately even if an earlier fix existed
-        if (mapped.code === 'PERMISSION_DENIED') {
-          fail(mapped);
-          return;
-        }
-        // If we already captured at least 1 valid sample before a later timeout/blip, return best sample
-        if (validSamples.length > 0) {
-          finishWithBest('fallback_to_best_collected_sample');
-          return;
-        }
-        fail(mapped);
-      },
-      {
-        enableHighAccuracy: Boolean(enableHighAccuracy),
-        timeout: Number(timeout) || 15000,
-        maximumAge: Number.isFinite(Number(maximumAge)) ? Number(maximumAge) : 0,
-      }
-    );
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    controller.startAcquisition({
+      source,
+      initialReading,
+      windowMsOverride: acquisitionWindowMs,
+    });
   });
 }

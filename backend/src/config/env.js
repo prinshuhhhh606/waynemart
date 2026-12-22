@@ -93,6 +93,13 @@ const env = {
   get deliveryGpsAccuracyThresholdMeters() {
     return getEffectiveDeliveryGpsThresholdMeters();
   },
+  get deliveryGpsAcquisitionWindowMs() {
+    const raw = Number(process.env.DELIVERY_GPS_ACQUISITION_WINDOW_MS);
+    if (Number.isFinite(raw) && raw >= 5000) {
+      return Math.min(30000, raw);
+    }
+    return 30000;
+  },
   deliveryGpsGracePeriodMs: Math.max(30000, Number(process.env.DELIVERY_GPS_GRACE_PERIOD_MS) || 120000),
   dispatchRecoveryIntervalMs: Math.min(
     30000,

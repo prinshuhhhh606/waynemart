@@ -161,7 +161,7 @@ function initSocketServer(httpServer) {
       }
     });
 
-    socket.on('delivery:location_ping', async ({ lat, lng, accuracy, heading, speedKmh, source }, acknowledge) => {
+    socket.on('delivery:location_ping', async ({ riderId, lat, lng, accuracy, heading, speedKmh, source, capturedAt, timestamp }, acknowledge) => {
       const ack = typeof acknowledge === 'function' ? acknowledge : () => {};
       let partnerExists = Boolean(linkedPartnerId);
       if (!partnerExists && (role === 'DELIVERY_PARTNER' || ADMIN_ROLES.includes(role))) {
@@ -175,6 +175,10 @@ function initSocketServer(httpServer) {
         ack({ ok: false, code: 'FORBIDDEN' });
         return;
       }
+      if (riderId && linkedPartnerId && String(riderId) !== String(linkedPartnerId)) {
+        ack({ ok: false, code: 'RIDER_ID_MISMATCH' });
+        return;
+      }
 
       try {
         const gpsCheck = validateLiveGpsInput({
@@ -183,6 +187,8 @@ function initSocketServer(httpServer) {
           accuracy,
           heading,
           speedKmh,
+          capturedAt,
+          timestamp,
           gracePeriodMs: env.deliveryGpsGracePeriodMs,
           acceptedLimitMeters: env.deliveryGpsAccuracyThresholdMeters,
         });
