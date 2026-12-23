@@ -25,10 +25,10 @@ jobs:
         ports:
           - 27017:27017
         options: >-
-          --health-cmd "mongosh --quiet --eval 'db.adminCommand(\"ping\").ok'"
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ ping: 1 }).ok'"
           --health-interval 10s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 10
 
     defaults:
       run:
@@ -49,8 +49,8 @@ jobs:
         run: npm ci
 
       - name: Install delivery test dependencies
-        run: npm ci --prefix ../frontend/delivery
-
+        working-directory: frontend/delivery
+        run: npm ci
 
       - name: Run backend tests
         run: npm test
