@@ -101,6 +101,10 @@ async function startServer() {
 }
 
 if (require.main === module) {
+  process.on('unhandledRejection', (reason) => {
+    console.error('[WayneMart Backend] Unhandled Promise Rejection:', reason);
+  });
+
   startServer().catch((err) => {
     console.error('[WayneMart Backend] Startup failed:', err);
     process.exit(1);

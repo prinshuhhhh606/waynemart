@@ -161,6 +161,17 @@ const storeSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+storeSchema.set('toJSON', {
+  transform: (_doc, ret) => {
+    if (ret.bankDetails && typeof ret.bankDetails === 'object') {
+      ret.bankDetails = {
+        accountNumberMasked: ret.bankDetails.accountNumberMasked || '',
+      };
+    }
+    return ret;
+  },
+});
+
 storeSchema.index({ location: '2dsphere' });
 storeSchema.index({ status: 1, isPaused: 1 });
 storeSchema.index({ status: 1, 'address.city': 1, storeCategory: 1 });

@@ -1,4 +1,4 @@
-﻿name: WayneMart CI
+name: WayneMart CI
 
 on:
   push:
@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,7 +18,11 @@ jobs:
     runs-on: ubuntu-latest
 
     env:
-      TEST_MONGODB_URI: mongodb://127.0.0.1:27017/waynemart_ci_test
+      NODE_ENV: test
+      TEST_MONGODB_URI: ${{ secrets.TEST_MONGODB_URI || 'mongodb://127.0.0.1:27017/waynemart_ci_test' }}
+      JWT_SECRET: ${{ secrets.TEST_JWT_SECRET || 'waynemart_ci_only_access_secret_not_for_production' }}
+      JWT_REFRESH_SECRET: ${{ secrets.TEST_JWT_REFRESH_SECRET || 'waynemart_ci_only_refresh_secret_not_for_production' }}
+      RAZORPAY_WEBHOOK_SECRET: ${{ secrets.TEST_RAZORPAY_WEBHOOK_SECRET || 'waynemart_ci_only_razorpay_webhook_secret' }}
 
     services:
       mongodb:
@@ -43,16 +48,21 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: backend/package-lock.json
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/delivery/package-lock.json
 
-      - name: Install dependencies
+      - name: Install backend dependencies
         run: npm ci
 
       - name: Install delivery test dependencies
         working-directory: frontend/delivery
         run: npm ci
 
-      - name: Run backend tests
+      - name: Run JavaScript syntax check
+        run: npm run check
+
+      - name: Run backend tests sequentially
         run: npm test
 
   frontend-build:

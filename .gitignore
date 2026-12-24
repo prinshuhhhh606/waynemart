@@ -25,3 +25,7 @@ logs/
 # OS
 .DS_Store
 Thumbs.db
+
+
+# Private seller documents
+/backend/private_uploads/

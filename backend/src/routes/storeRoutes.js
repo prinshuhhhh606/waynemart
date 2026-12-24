@@ -5,6 +5,7 @@ const { authorizeRole } = require('../middleware/authorizeRole');
 const { validateStore } = require('../middleware/validateStore');
 const { requireSellerApproved } = require('../middleware/requireSellerApproved');
 const { sellerDocumentUpload } = require('../middleware/upload');
+const { parseSellerRegistrationForm } = require('../middleware/parseSellerRegistrationForm');
 const { sendError } = require('../views/apiResponseView');
 
 const router = express.Router();
@@ -17,7 +18,7 @@ function requireSellerCorrection(req, res, next) {
 }
 
 router.use(authenticate);
-router.post('/register', authorizeRole('SELLER', 'ADMIN'), storeController.registerStore);
+router.post('/register', authorizeRole('SELLER', 'ADMIN'), sellerDocumentUpload.fields([{ name: 'identityDocument', maxCount: 1 }, { name: 'businessDocument', maxCount: 1 }]), parseSellerRegistrationForm, storeController.registerStore);
 router.get('/my-stores', authorizeRole('SELLER', 'SELLER_STAFF', 'ADMIN'), storeController.getMyStores);
 router.get('/dashboard', authorizeRole('SELLER', 'SELLER_STAFF', 'ADMIN'), requireSellerApproved, validateStore(), storeController.getSellerDashboard);
 router.patch('/settings', authorizeRole('SELLER', 'ADMIN'), requireSellerApproved, validateStore({ requireActive: true }), storeController.updateStoreSettings);

@@ -41,10 +41,14 @@ const sellerDocumentUpload = multer({
     },
   }),
   limits: { fileSize: 5 * 1024 * 1024 },
-  fileFilter: upload.options?.fileFilter || ((_req, file, cb) => {
+  fileFilter: (_req, file, cb) => {
     const allowed = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
-    cb(null, allowed.includes(file.mimetype));
-  }),
+    if (allowed.includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(Object.assign(new Error('Upload a JPG, PNG, WebP or PDF document'), { status: 400, code: 'INVALID_FILE_TYPE' }), false);
+    }
+  },
 });
 
 const deliveryDocumentUpload = multer({

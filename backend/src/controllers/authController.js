@@ -18,6 +18,12 @@ const {
   validateLiveGpsInput,
   applyPartnerGpsReading,
 } = require('../services/gpsTelemetryHelper');
+const {
+  sanitizeSellerDocumentMetadata,
+  buildUploadedSellerDocuments,
+  mapSellerDocumentsForStore,
+  cleanupUploadedFiles,
+} = require('../services/documentSecurityService');
 
 const REFRESH_COOKIE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -184,15 +190,18 @@ async function registerSeller(req, res, next) {
 
     const cleanPhone = String(phone || '').trim();
     if (!storeName || !address || lat === undefined || lng === undefined) {
+      cleanupUploadedFiles(req.files);
       return sendError(res, { status: 400, message: 'Store name, complete address, and actual store GPS pin are required for seller registration.', code: 'SELLER_STORE_DETAILS_REQUIRED' });
     }
     if (!(req.files?.identityDocument || []).length || !(req.files?.businessDocument || []).length) {
+      cleanupUploadedFiles(req.files);
       return sendError(res, { status: 400, message: 'Upload both identity and business registration documents.', code: 'SELLER_DOCUMENTS_REQUIRED' });
     }
     const existing = await User.findOne({
       $or: [{ email: email.toLowerCase().trim() }, ...(cleanPhone ? [{ phone: cleanPhone }] : [])],
     });
     if (existing) {
+      cleanupUploadedFiles(req.files);
       return sendError(res, {
         status: 409,
         message: 'Email or mobile already registered. Please sign in and register your store from Seller Console.',
@@ -246,13 +255,9 @@ async function registerSeller(req, res, next) {
         addressVerified: false,
         ...(validCoords ? { location: { type: 'Point', coordinates: validCoords } } : {}),
         documents: {
-          // Keep applicant supplied document metadata, but never accept externally
-          // supplied document URLs as proof. Only private uploaded files are reviewable.
-          ...documents,
-          documentUrls: [
-            ...(req.files?.identityDocument || []).map((file) => ({ name: 'Identity Document', url: file.filename })),
-            ...(req.files?.businessDocument || []).map((file) => ({ name: 'Business Registration Document', url: file.filename })),
-          ],
+          // Keep allowlisted applicant metadata only; never accept client-injected documentUrls or verified flags.
+          ...sanitizeSellerDocumentMetadata(documents),
+          documentUrls: buildUploadedSellerDocuments(req.files),
         },
         bankDetails: {
           accountHolder: bankDetails?.accountHolder || user.name,
@@ -263,11 +268,7 @@ async function registerSeller(req, res, next) {
         },
         status: 'PENDING_APPROVAL',
       });
-      store.documents.documentUrls = store.documents.documentUrls.map((doc) => ({
-        name: doc.name,
-        verified: doc.verified,
-        url: `/admin/sellers/${store._id}/documents/${doc.url}`,
-      }));
+      store.documents.documentUrls = mapSellerDocumentsForStore(store._id, store.documents.documentUrls);
       await store.save();
     }
 
@@ -292,6 +293,7 @@ async function registerSeller(req, res, next) {
       data: { user: presentUser(user), store, ...tokens },
     });
   } catch (err) {
+    cleanupUploadedFiles(req.files);
     if (err.code === 11000) return sendError(res, { status: 409, message: 'Email, mobile, or seller registration is already in use.', code: 'ACCOUNT_EXISTS' });
     return next(err);
   }

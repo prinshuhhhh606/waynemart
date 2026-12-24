@@ -114,6 +114,17 @@ const deliveryPartnerSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+deliveryPartnerSchema.set('toJSON', {
+  transform: (_doc, ret) => {
+    if (ret.bankDetails && typeof ret.bankDetails === 'object') {
+      ret.bankDetails = {
+        accountNumberMasked: ret.bankDetails.accountNumberMasked || '',
+      };
+    }
+    return ret;
+  },
+});
+
 deliveryPartnerSchema.index({ currentLocation: '2dsphere' });
 deliveryPartnerSchema.index({ status: 1, isOnline: 1, activeOrderCount: 1 });
 

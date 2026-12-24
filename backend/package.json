@@ -8,8 +8,9 @@
     "start": "node server.js",
     "dev": "nodemon server.js",
     "seed": "node src/seed/seedData.js",
+    "check": "node -e \"const fs=require('fs'),cp=require('child_process'),path=require('path');const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith('.js')?[path.join(d,e.name)]:[]);for(const f of ['server.js',...walk('src'),...walk('tests')]){const r=cp.spawnSync(process.execPath,['--check',f],{stdio:'inherit'});if(r.status!==0)process.exit(r.status);}\"",
     "test": "node --test --test-concurrency=1 tests/*.test.js",
-    "test:e2e": "node --test tests/e2e.test.js"
+    "test:e2e": "node --test --test-concurrency=1 tests/e2e.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

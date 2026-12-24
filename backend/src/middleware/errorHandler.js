@@ -28,6 +28,14 @@ function errorHandler(err, _req, res, _next) {
     });
   }
 
+  if (err.name === 'MulterError') {
+    return sendError(res, {
+      status: 400,
+      message: err.code === 'LIMIT_FILE_SIZE' ? 'Uploaded file exceeds the 5 MB limit.' : err.message,
+      code: 'UPLOAD_ERROR',
+    });
+  }
+
   if (err.name === 'CastError') {
     return sendError(res, {
       status: 400,

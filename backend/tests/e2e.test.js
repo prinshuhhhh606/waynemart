@@ -21,8 +21,7 @@ let seededProducts = [];
 let createdOrderId;
 let createdStoreId;
 
-function registerSellerForm(payload) {
-  let req = request(app).post('/api/v1/auth/register-seller');
+function attachSellerDocumentsForm(req, payload) {
   for (const [key, value] of Object.entries(payload)) {
     req = req.field(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
   }
@@ -32,14 +31,21 @@ function registerSellerForm(payload) {
     .attach('businessDocument', fixture, { filename: 'business-test.pdf', contentType: 'application/pdf' });
 }
 
+function registerSellerForm(payload) {
+  return attachSellerDocumentsForm(request(app).post('/api/v1/auth/register-seller'), payload);
+}
+
 function resolveSafeTestMongoUri() {
-  if (process.env.TEST_MONGODB_URI) return process.env.TEST_MONGODB_URI;
-  const rawUri = String(env.mongodbUri || '');
-  if (!rawUri || process.env.ALLOW_LIVE_TEST_RESET === 'true') return rawUri;
-  if (rawUri.startsWith('mongodb+srv://') || !rawUri.includes('127.0.0.1')) {
-    return rawUri.replace(/\/([^/?]+)(\?|$)/, '/waynemart_ci_test$2');
+  const rawCandidate = process.env.TEST_MONGODB_URI || String(env.mongodbUri || '');
+  if (!rawCandidate || process.env.ALLOW_LIVE_TEST_RESET === 'true') return rawCandidate;
+  if (/\/waynemartdb(?:\?|$)/i.test(rawCandidate)) {
+    return rawCandidate.replace(/\/([^/?]+)(\?|$)/, '/waynemart_ci_test$2');
   }
-  return rawUri;
+  if (process.env.TEST_MONGODB_URI) return process.env.TEST_MONGODB_URI;
+  if (rawCandidate.startsWith('mongodb+srv://') || !rawCandidate.includes('127.0.0.1')) {
+    return rawCandidate.replace(/\/([^/?]+)(\?|$)/, '/waynemart_ci_test$2');
+  }
+  return rawCandidate;
 }
 
 test.before(async () => {
@@ -84,9 +90,24 @@ test('2. Customer geospatial store discovery & multi-store cart checkout split',
   assert.ok(nearby.body.data.length >= 2);
 
   // Add products from 2 different stores to test automatic multi-store order splitting
-  const pStore1 = seededProducts[0];
-  const pStore2 = await Product.findOne({ store: { $ne: pStore1.store }, availableStock: { $gt: 4 } }).lean();
-  assert.ok(pStore2);
+  const pStore1 = await Product.findOne({
+  availableStock: { $gt: 4 },
+  sellingPrice: { $gte: 75 },
+})
+  .sort({ sellingPrice: -1, _id: 1 })
+  .lean();
+
+assert.ok(pStore1, 'Test 2 requires a product priced at ₹75 or more');
+
+const pStore2 = await Product.findOne({
+  store: { $ne: pStore1.store },
+  availableStock: { $gt: 4 },
+  sellingPrice: { $gte: 75 },
+})
+  .sort({ sellingPrice: -1, _id: 1 })
+  .lean();
+
+assert.ok(pStore2, 'Test 2 requires a second-store product priced at ₹75 or more');
 
   await request(app)
     .post('/api/v1/cart/items')
@@ -101,6 +122,42 @@ test('2. Customer geospatial store discovery & multi-store cart checkout split',
   const cartRes = await request(app).get('/api/v1/cart').set('Authorization', `Bearer ${customerToken}`);
   assert.equal(cartRes.status, 200);
   assert.equal(cartRes.body.data.storeBuckets.length, 2);
+console.log('\n========== TEST 2 CART DEBUG ==========');
+
+console.log('Selected Product 1:', {
+  id: String(pStore1._id),
+  name: pStore1.name,
+  sellingPrice: pStore1.sellingPrice,
+  storeId: String(pStore1.store),
+});
+
+console.log('Selected Product 2:', {
+  id: String(pStore2._id),
+  name: pStore2.name,
+  sellingPrice: pStore2.sellingPrice,
+  storeId: String(pStore2.store),
+});
+
+console.log(
+  'Cart Store Buckets:',
+  JSON.stringify(
+    cartRes.body.data.storeBuckets.map((bucket) => ({
+      storeName: bucket.store.name,
+      minOrderValue: bucket.store.minOrderValue,
+      itemSubtotal: bucket.priceSnapshot.itemSubtotal,
+      items: bucket.items.map((item) => ({
+        name: item.product.name,
+        quantity: item.quantity,
+        unitPrice: item.priced.unitPrice,
+        lineTotal: item.priced.lineTotal,
+      })),
+    })),
+    null,
+    2
+  )
+);
+
+console.log('=======================================\n');
 
   // An explicitly selected city without its own GPS must not reuse the
   // default address coordinates or fail the whole cart request.
@@ -193,13 +250,21 @@ test('2. Customer geospatial store discovery & multi-store cart checkout split',
   assert.equal(manualCheckout.body.data.orders[0].deliveryAddress.pincode, manualAddress.pincode);
   assert.equal(manualCheckout.body.data.orders[0].deliveryAddress.location, undefined);
 });
-
 test('3. Concurrent inventory race condition protection (stock never goes negative)', async () => {
-  const lowStockProd = await Product.findOneAndUpdate(
-    { store: createdStoreId },
-    { $set: { availableStock: 2, isOutOfStock: false, isAvailable: true } },
-    { new: true }
-  );
+const lowStockProd = await Product.findOneAndUpdate(
+  {
+    store: createdStoreId,
+    sellingPrice: { $gte: 50 },
+    availableStock: { $gt: 1 },
+  },
+  { $set: { availableStock: 2, isOutOfStock: false, isAvailable: true } },
+  { new: true, sort: { sellingPrice: -1 } }
+);
+
+assert.ok(
+  lowStockProd,
+  'Test 3 requires a product priced at ₹50 or more with sufficient stock'
+);
 
   // Verify atomic reservation via cart + concurrent checkouts
   const user2Res = await request(app).post('/api/v1/auth/register').send({
@@ -320,9 +385,14 @@ test('4. Seller fulfilment -> Automatic Dispatch -> Delivery Partner OTP Pickup 
 });
 
 test('5. Order cancellation restores stock & refunds wallet + Tax Invoice HTML view + Support ticket', async () => {
-  const prod = await Product.findOne({ store: createdStoreId, availableStock: { $gt: 5 } });
-  const stockBefore = prod.availableStock;
+const prod = await Product.findOne({
+  store: createdStoreId,
+  availableStock: { $gt: 5 }
+});
 
+assert.ok(prod, 'Test 5 requires a product with more than 5 available units');
+
+const stockBefore = prod.availableStock;
   await request(app)
     .post('/api/v1/cart/items')
     .set('Authorization', `Bearer ${customerToken}`)
@@ -366,36 +436,179 @@ test('5. Order cancellation restores stock & refunds wallet + Tax Invoice HTML v
   assert.ok(invRes.text.includes('WAYNEMART QUICK COMMERCE'));
 
   // Seller store registration -> Admin approval workflow
-  const newStoreRes = await request(app)
-    .post('/api/v1/seller/stores/register')
-    .set('Authorization', `Bearer ${sellerToken}`)
-    .send({
+  const newStoreRes = await attachSellerDocumentsForm(
+    request(app)
+      .post('/api/v1/seller/stores/register')
+      .set('Authorization', `Bearer ${sellerToken}`),
+    {
       name: 'WayneMart Test Branch',
       storeCategory: 'Groceries',
-      address: { line1: 'MG Road', city: 'Bengaluru', pincode: '560001' },
-    });
-  assert.equal(newStoreRes.status, 201);
-  assert.equal(newStoreRes.body.data.status, 'PENDING_APPROVAL');
+      address: {
+        line1: 'MG Road',
+        city: 'Bengaluru',
+        state: 'Karnataka',
+        pincode: '560001',
+      },
+      lat: 12.9718,
+      lng: 77.6412,
+      documents: {
+        gstNumber: '29AABCS1234F1Z2',
+        documentUrls: [{ name: 'Identity Document', url: '/admin/sellers/000000000000000000000000/documents/injected.pdf', verified: true }],
+        verified: true,
+      },
+      bankDetails: {
+        accountHolder: 'Secret Account Holder',
+        accountNumber: '987654321012',
+        ifscCode: 'HDFC0001234',
+        upiId: 'branch@upi',
+      },
+    }
+  );
 
-  const approveRes = await request(app)
-    .patch(`/api/v1/admin/sellers/${newStoreRes.body.data._id}/status`)
-    .set('Authorization', `Bearer ${adminToken}`)
-    .send({ status: 'ACTIVE' });
-  assert.equal(approveRes.status, 200);
-  assert.equal(approveRes.body.data.status, 'ACTIVE');
+if (newStoreRes.status !== 201) {
+  console.log(
+    'STORE REGISTER ERROR:',
+    newStoreRes.status,
+    JSON.stringify(newStoreRes.body, null, 2)
+  );
+}
+
+assert.equal(newStoreRes.status, 201);
+assert.equal(newStoreRes.body.data.status, 'PENDING_APPROVAL');
+assert.deepEqual(newStoreRes.body.data.bankDetails, { accountNumberMasked: 'XXXX1012' });
+// Seller private document access security tests
+const registeredStoreId = String(newStoreRes.body.data._id);
+const uploadedDocuments = newStoreRes.body.data.documents?.documentUrls || [];
+
+assert.ok(uploadedDocuments.length >= 2, 'Seller documents must be uploaded');
+
+const identityDoc = uploadedDocuments.find((doc) =>
+  /identity/i.test(doc.name || '')
+);
+
+assert.ok(identityDoc?.url, 'Identity document URL must exist');
+assert.equal(identityDoc.verified, false);
+assert.ok(!identityDoc.url.includes('injected.pdf'), 'Client must not inject documentUrls');
+
+const documentPath = `/api/v1${identityDoc.url}`;
+const identityFilename = identityDoc.url.split('/').pop();
+
+// Private upload directory must NOT be exposed publicly
+const publicLeakRes = await request(app).get(`/private_uploads/seller-documents/${identityFilename}`);
+assert.equal(publicLeakRes.status, 404);
+
+// Customer must not access private seller documents
+const customerDocumentAccess = await request(app)
+  .get(documentPath)
+  .set('Authorization', `Bearer ${customerToken}`);
+
+assert.equal(customerDocumentAccess.status, 403);
+
+// Seller must not access private admin document endpoint
+const sellerDocumentAccess = await request(app)
+  .get(documentPath)
+  .set('Authorization', `Bearer ${sellerToken}`);
+
+assert.equal(sellerDocumentAccess.status, 403);
+
+// Invalid filename / encoded traversal must be rejected
+const invalidFilename = await request(app)
+  .get(`/api/v1/admin/sellers/${registeredStoreId}/documents/../secret.pdf`)
+  .set('Authorization', `Bearer ${adminToken}`);
+
+assert.ok(
+  [400, 404].includes(invalidFilename.status),
+  `Unexpected invalid filename response: ${invalidFilename.status}`
+);
+
+const encodedTraversal = await request(app)
+  .get(`/api/v1/admin/sellers/${registeredStoreId}/documents/%2e%2e%2fsecret.pdf`)
+  .set('Authorization', `Bearer ${adminToken}`);
+assert.equal(encodedTraversal.status, 400);
+
+const badStoreIdDoc = await request(app)
+  .get(`/api/v1/admin/sellers/not-a-valid-id/documents/${identityFilename}`)
+  .set('Authorization', `Bearer ${adminToken}`);
+assert.equal(badStoreIdDoc.status, 400);
+
+// Wrong store ID (non-existent or a different valid store) must not expose the document
+const wrongStoreAccess = await request(app)
+  .get(`/api/v1/admin/sellers/000000000000000000000000/documents/${identityFilename}`)
+  .set('Authorization', `Bearer ${adminToken}`);
+
+assert.equal(wrongStoreAccess.status, 404);
+
+const otherStoreAccess = await request(app)
+  .get(`/api/v1/admin/sellers/${createdStoreId}/documents/${identityFilename}`)
+  .set('Authorization', `Bearer ${adminToken}`);
+assert.equal(otherStoreAccess.status, 404);
+
+// Authorized admin must access the uploaded PDF with private no-store cache headers
+const adminDocumentAccess = await request(app)
+  .get(documentPath)
+  .set('Authorization', `Bearer ${adminToken}`);
+
+assert.equal(adminDocumentAccess.status, 200);
+assert.equal(adminDocumentAccess.headers['cache-control'], 'private, no-store');
+assert.match(adminDocumentAccess.headers['content-type'], /application\/pdf/);
+assert.ok(adminDocumentAccess.body.length > 0);
+// Find active Bengaluru service zone
+const zonesRes = await request(app)
+  .get('/api/v1/admin/zones')
+  .set('Authorization', `Bearer ${adminToken}`);
+
+assert.equal(zonesRes.status, 200, JSON.stringify(zonesRes.body));
+
+const activeZone = zonesRes.body.data.find((zone) =>
+  zone.isActive === true &&
+  zone.zoneCode === 'BLR-IND' &&
+  zone.city === 'Bengaluru' &&
+  zone.state === 'Karnataka'
+);
+
+assert.ok(activeZone, 'Active BLR-IND service zone should exist');
+
+// Assign service zone
+const assignZoneRes = await request(app)
+  .patch(`/api/v1/admin/sellers/${newStoreRes.body.data._id}/service-zone`)
+  .set('Authorization', `Bearer ${adminToken}`)
+  .send({ zoneId: activeZone._id });
+
+assert.equal(assignZoneRes.status, 200, JSON.stringify(assignZoneRes.body));
+
+// Approve store
+const approveRes = await request(app)
+  .patch(`/api/v1/admin/sellers/${newStoreRes.body.data._id}/status`)
+  .set('Authorization', `Bearer ${adminToken}`)
+  .send({ status: 'ACTIVE' });
+
+if (approveRes.status !== 200) {
+  console.log(
+    'STORE APPROVAL ERROR:',
+    approveRes.status,
+    JSON.stringify(approveRes.body, null, 2)
+  );
+}
+
+
+assert.equal(approveRes.status, 200);
+assert.equal(approveRes.body.data.status, 'ACTIVE');
 });
 
 test('6. Strict 10 KM dispatch boundary, Live Tracking ETA, OTP security & Admin Moderation', async () => {
-  // Verify Seller live deliveries & Customer tracking endpoint on active order
+  // Verify seller live deliveries
   const sellerTrack = await request(app)
     .get('/api/v1/seller/stores/live-deliveries')
     .set('Authorization', `Bearer ${sellerToken}`);
+
   assert.equal(sellerTrack.status, 200);
   assert.ok(sellerTrack.body.data.stats);
 
+    // Verify customer live tracking
   const custTrack = await request(app)
     .get(`/api/v1/orders/${createdOrderId}/tracking`)
     .set('Authorization', `Bearer ${customerToken}`);
+
   assert.equal(custTrack.status, 200);
   assert.ok(Array.isArray(custTrack.body.data.routePolyline));
 
@@ -430,7 +643,14 @@ test('6. Strict 10 KM dispatch boundary, Live Tracking ETA, OTP security & Admin
   const hb = await request(app)
     .post('/api/v1/delivery/heartbeat')
     .set('Authorization', `Bearer ${riderToken}`)
-    .send({ isOnline: true, lat: 12.976, lng: 77.641 });
+ .send({
+  isOnline: true,
+  lat: 12.976,
+  lng: 77.641,
+  accuracy: 12,
+  gpsPermissionGranted: true,
+  capturedAt: new Date().toISOString(),
+});
   assert.equal(hb.status, 200);
 
   const retry = await request(app)
@@ -544,15 +764,19 @@ test('7. Four-panel Authentication, HTTP-only Cookie Refresh Rotation, Pending S
     password: 'Password@123',
     storeName: 'Pending Express Store',
     storeCategory: 'Groceries',
-    address: { line1: 'MG Road', city: 'Bengaluru', pincode: '560038' },
+    address: { line1: 'MG Road', city: 'Bengaluru', state: 'Karnataka', pincode: '560038' },
     lat: 12.9784,
     lng: 77.6408,
   });
   assert.equal(regSeller.status, 201);
   assert.equal(regSeller.body.data.user.role, 'SELLER');
   assert.equal(regSeller.body.data.store.status, 'PENDING_APPROVAL');
+  assert.equal(regSeller.body.data.store.bankDetails?.accountNumberEncrypted, undefined);
+  assert.equal(regSeller.body.data.store.bankDetails?.ifscCode, undefined);
   const pendingSellerTok = regSeller.body.data.accessToken;
   const pendingStoreId = regSeller.body.data.store._id;
+  const pendingIdentityDocUrl = (regSeller.body.data.store.documents?.documentUrls || []).find((d) => /identity/i.test(d.name || ''))?.url;
+  assert.ok(pendingIdentityDocUrl);
 
   // Pending seller blocked from creating products or updating store settings
   const blockedProd = await request(app)
@@ -574,11 +798,36 @@ test('7. Four-panel Authentication, HTTP-only Cookie Refresh Rotation, Pending S
   assert.equal(blockedSettings.status, 403);
 
   // Admin approves store -> Seller can now create product
-  const approveStore = await request(app)
-    .patch(`/api/v1/admin/sellers/${pendingStoreId}/status`)
-    .set('Authorization', `Bearer ${adminToken}`)
-    .send({ status: 'ACTIVE' });
-  assert.equal(approveStore.status, 200);
+  // Find active Bengaluru service zone
+const pendingZonesRes = await request(app)
+  .get('/api/v1/admin/zones')
+  .set('Authorization', `Bearer ${adminToken}`);
+
+assert.equal(pendingZonesRes.status, 200);
+
+const pendingActiveZone = pendingZonesRes.body.data.find((zone) =>
+  zone.isActive === true &&
+  zone.zoneCode === 'BLR-IND' &&
+  zone.city === 'Bengaluru' &&
+  zone.state === 'Karnataka'
+);
+
+assert.ok(pendingActiveZone, 'Active BLR-IND zone required');
+
+const pendingAssignRes = await request(app)
+  .patch(`/api/v1/admin/sellers/${pendingStoreId}/service-zone`)
+  .set('Authorization', `Bearer ${adminToken}`)
+  .send({ zoneId: pendingActiveZone._id });
+
+assert.equal(pendingAssignRes.status, 200, JSON.stringify(pendingAssignRes.body));
+
+// Admin approves store
+const approveStore = await request(app)
+  .patch(`/api/v1/admin/sellers/${pendingStoreId}/status`)
+  .set('Authorization', `Bearer ${adminToken}`)
+  .send({ status: 'ACTIVE' });
+
+assert.equal(approveStore.status, 200);
 
   const allowedProd = await request(app)
     .post(`/api/v1/seller/products?storeId=${pendingStoreId}`)
@@ -643,16 +892,110 @@ test('7. Four-panel Authentication, HTTP-only Cookie Refresh Rotation, Pending S
   const superOv = await request(app).get('/api/v1/admin/super/overview').set('Authorization', `Bearer ${superToken}`);
   assert.equal(superOv.status, 200);
 
+  const opsEmail = `ops_${Date.now()}@waynemart.com`;
   const createStaff = await request(app)
     .post('/api/v1/admin/staff')
     .set('Authorization', `Bearer ${superToken}`)
     .send({
       name: 'Verified Ops Lead',
-      email: `ops_${Date.now()}@waynemart.com`,
+      email: opsEmail,
       phone: `9888${String(Date.now()).slice(-6)}`,
+      password: 'Password@123',
       role: 'OPS_ADMIN',
     });
   assert.equal(createStaff.status, 201);
+
+  // OPS_ADMIN (admin role without APPROVE_SELLERS / APPROVE_DELIVERY) cannot access private seller/delivery docs
+  const opsLeadLogin = await request(app).post('/api/v1/auth/login').send({
+    email: opsEmail,
+    password: 'Password@123',
+    portal: 'admin',
+  });
+  assert.equal(opsLeadLogin.status, 200);
+  const opsLeadToken = opsLeadLogin.body.data.accessToken;
+
+  const opsSellerDocDeny = await request(app)
+    .get(`/api/v1${pendingIdentityDocUrl}`)
+    .set('Authorization', `Bearer ${opsLeadToken}`);
+  assert.equal(opsSellerDocDeny.status, 403);
+
+  const opsSellerApproveDeny = await request(app)
+    .patch(`/api/v1/admin/sellers/${pendingStoreId}/status`)
+    .set('Authorization', `Bearer ${opsLeadToken}`)
+    .send({ status: 'ACTIVE' });
+  assert.equal(opsSellerApproveDeny.status, 403);
+
+  const opsDeliveryDocDeny = await request(app)
+    .get('/api/v1/admin/delivery-partners/000000000000000000000000/documents/governmentId')
+    .set('Authorization', `Bearer ${opsLeadToken}`);
+  assert.equal(opsDeliveryDocDeny.status, 403);
+
+  const opsSellerList = await request(app)
+    .get('/api/v1/admin/sellers')
+    .set('Authorization', `Bearer ${opsLeadToken}`);
+  assert.equal(opsSellerList.status, 200);
+  assert.equal(opsSellerList.body.data.every((s) => s.documents === undefined), true);
+
+  // Malformed multipart JSON returns safe 400 without server crash
+  const malformedSellerRes = await request(app)
+    .post('/api/v1/auth/register-seller')
+    .field('name', 'Broken Form')
+    .field('email', `broken_${Date.now()}@waynemart.com`)
+    .field('phone', '9871112233')
+    .field('password', 'Password@123')
+    .field('storeName', 'Broken Store')
+    .field('address', '{invalid-json')
+    .field('lat', '12.97')
+    .field('lng', '77.64')
+    .attach('identityDocument', Buffer.from('%PDF-1.4\n%%EOF'), { filename: 'identity-bad.pdf', contentType: 'application/pdf' })
+    .attach('businessDocument', Buffer.from('%PDF-1.4\n%%EOF'), { filename: 'business-bad.pdf', contentType: 'application/pdf' });
+  assert.equal(malformedSellerRes.status, 400);
+  assert.equal(malformedSellerRes.body.code, 'INVALID_SELLER_FORM');
+
+  // Delivery partner KYC document authorization & private Cache-Control verification
+  const docRiderRes = await request(app)
+    .post('/api/v1/auth/register-delivery')
+    .send({
+      name: 'Doc Security Rider',
+      email: `doc_rider_${Date.now()}@waynemart.com`,
+      phone: `9891${String(Date.now()).slice(-6)}`,
+      password: 'Password@123',
+      vehicleType: 'BIKE',
+      vehicleNumber: `KA01DS${String(Date.now()).slice(-4)}`,
+      bankDetails: {
+        accountHolder: 'Rider Secret',
+        accountNumber: '112233445566',
+        ifscCode: 'SBIN0000123',
+        upiId: 'riderdoc@upi',
+      },
+    });
+  assert.equal(docRiderRes.status, 201);
+  assert.deepEqual(docRiderRes.body.data.partner.bankDetails, { accountNumberMasked: 'XXXX5566' });
+  const docRiderToken = docRiderRes.body.data.accessToken;
+  const docPartnerId = docRiderRes.body.data.partner._id;
+
+  const uploadKycRes = await request(app)
+    .post('/api/v1/delivery/documents')
+    .set('Authorization', `Bearer ${docRiderToken}`)
+    .attach('governmentId', Buffer.from('%PDF-1.4\nGovt ID\n%%EOF'), { filename: 'govt-id.pdf', contentType: 'application/pdf' });
+  assert.equal(uploadKycRes.status, 200);
+
+  const riderSelfDoc = await request(app)
+    .get('/api/v1/delivery/documents/governmentId')
+    .set('Authorization', `Bearer ${docRiderToken}`);
+  assert.equal(riderSelfDoc.status, 200);
+  assert.equal(riderSelfDoc.headers['cache-control'], 'private, no-store');
+
+  const adminRiderDoc = await request(app)
+    .get(`/api/v1/admin/delivery-partners/${docPartnerId}/documents/governmentId`)
+    .set('Authorization', `Bearer ${superToken}`);
+  assert.equal(adminRiderDoc.status, 200);
+  assert.equal(adminRiderDoc.headers['cache-control'], 'private, no-store');
+
+  const opsRiderDocDeny = await request(app)
+    .get(`/api/v1/admin/delivery-partners/${docPartnerId}/documents/governmentId`)
+    .set('Authorization', `Bearer ${opsLeadToken}`);
+  assert.equal(opsRiderDocDeny.status, 403);
 });
 
 test('8. Admin Product Approval & Publishing Workflow (pending -> review -> approve/reject -> re-approval -> customer visibility)', async () => {
@@ -847,15 +1190,21 @@ test('9. Dynamic Customer & Seller Address System (no hardcoded Bengaluru, CRUD,
     .set('Authorization', `Bearer ${adminToken}`)
     .send({ city: 'Jaipur', state: 'Rajasthan', isQuickCommerceActive: true, maxDeliveryRadiusKm: 10, minOrderValue: 99 })
     .expect(201);
-  await request(app)
-    .post('/api/v1/admin/zones')
-    .set('Authorization', `Bearer ${adminToken}`)
-    .send({
-      city: 'Jaipur', state: 'Rajasthan', zoneName: 'Jaipur Test Coverage', zoneCode: `JPR-${String(uniqueTag).slice(-6)}`,
-      center: { type: 'Point', coordinates: [75.79, 26.915] }, radiusKm: 10, pincodes: ['302001'], isActive: true,
-    })
-    .expect(201);
+const jaipurZoneRes = await request(app)
+  .post('/api/v1/admin/zones')
+  .set('Authorization', `Bearer ${adminToken}`)
+  .send({
+    city: 'Jaipur',
+    state: 'Rajasthan',
+    zoneName: 'Jaipur Test Coverage',
+    zoneCode: `JPR-${String(uniqueTag).slice(-6)}`,
+    center: { type: 'Point', coordinates: [75.79, 26.915] },
+    radiusKm: 10,
+    pincodes: ['302001'],
+    isActive: true,
+  });
 
+assert.equal(jaipurZoneRes.status, 201, JSON.stringify(jaipurZoneRes.body));
   // 1) New customer registers -> addresses MUST be empty (no automatic default address)
   const regCust = await request(app).post('/api/v1/auth/register').send({
     name: 'Jaipur Shopper',
@@ -897,11 +1246,21 @@ test('9. Dynamic Customer & Seller Address System (no hardcoded Bengaluru, CRUD,
   assert.deepEqual(jaipurStore.location.coordinates, [75.7873, 26.9124]);
 
   // Approve Jaipur store & add an approved product
-  const approveJaipurStore = await request(app)
-    .patch(`/api/v1/admin/sellers/${jaipurStore._id}/status`)
-    .set('Authorization', `Bearer ${adminToken}`)
-    .send({ status: 'ACTIVE' });
-  assert.equal(approveJaipurStore.status, 200);
+// Assign Jaipur service zone to the store
+const jaipurAssignRes = await request(app)
+  .patch(`/api/v1/admin/sellers/${jaipurStore._id}/service-zone`)
+  .set('Authorization', `Bearer ${adminToken}`)
+  .send({ zoneId: jaipurZoneRes.body.data._id });
+
+assert.equal(jaipurAssignRes.status, 200, JSON.stringify(jaipurAssignRes.body));
+
+// Approve Jaipur store
+const approveJaipurStore = await request(app)
+  .patch(`/api/v1/admin/sellers/${jaipurStore._id}/status`)
+  .set('Authorization', `Bearer ${adminToken}`)
+  .send({ status: 'ACTIVE' });
+
+assert.equal(approveJaipurStore.status, 200);
   assert.equal(approveJaipurStore.body.data.addressVerified, true);
 
   const prodSubmit = await request(app)
@@ -1066,7 +1425,7 @@ test('9. Dynamic Customer & Seller Address System (no hardcoded Bengaluru, CRUD,
     .set('Authorization', `Bearer ${custTok}`)
     .send({ addressId: puneAddr._id, paymentMethod: 'COD', idempotencyKey: `PUNE-${uniqueTag}` });
   assert.equal(mismatchManualCheckout.status, 400);
-  assert.equal(mismatchManualCheckout.body.code, 'CUSTOMER_GPS_REQUIRED');
+  assert.equal(mismatchManualCheckout.body.code, 'CITY_NOT_LAUNCHED');
 
   // 7) Checkout succeeds with serviceable Jaipur address and preserves actual address & coords
   const validCheckout = await request(app)
@@ -1125,11 +1484,37 @@ test('10. Checkout 400 validation, cart blockers, legacy/8-digit phone resilienc
   const sTok = regSeller.body.data.accessToken;
   const storeId = regSeller.body.data.store._id;
 
-  await request(app)
-    .patch(`/api/v1/admin/sellers/${storeId}/status`)
-    .set('Authorization', `Bearer ${adminToken}`)
-    .send({ status: 'ACTIVE' })
-    .expect(200);
+  // Find active Bengaluru service zone
+const speedZonesRes = await request(app)
+  .get('/api/v1/admin/zones')
+  .set('Authorization', `Bearer ${adminToken}`);
+
+assert.equal(speedZonesRes.status, 200);
+
+const speedActiveZone = speedZonesRes.body.data.find((zone) =>
+  zone.isActive === true &&
+  zone.zoneCode === 'BLR-IND' &&
+  zone.city === 'Bengaluru' &&
+  zone.state === 'Karnataka'
+);
+
+assert.ok(speedActiveZone, 'Active BLR-IND zone required');
+
+// Assign service zone
+const speedAssignRes = await request(app)
+  .patch(`/api/v1/admin/sellers/${storeId}/service-zone`)
+  .set('Authorization', `Bearer ${adminToken}`)
+  .send({ zoneId: speedActiveZone._id });
+
+assert.equal(speedAssignRes.status, 200, JSON.stringify(speedAssignRes.body));
+
+// Approve store
+const speedApproveRes = await request(app)
+  .patch(`/api/v1/admin/sellers/${storeId}/status`)
+  .set('Authorization', `Bearer ${adminToken}`)
+  .send({ status: 'ACTIVE' });
+
+assert.equal(speedApproveRes.status, 200, JSON.stringify(speedApproveRes.body));
 
   await request(app)
     .patch(`/api/v1/seller/stores/settings?storeId=${storeId}`)

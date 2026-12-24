@@ -21,6 +21,12 @@ const {
   didStoreLocationChange,
   hasValidGeoPoint,
 } = require('../services/addressValidationService');
+const {
+  sanitizeSellerDocumentMetadata,
+  buildUploadedSellerDocuments,
+  mapSellerDocumentsForStore,
+  cleanupUploadedFiles,
+} = require('../services/documentSecurityService');
 
 let ioInstance = null;
 function setStoreSocketIo(io) {
@@ -32,11 +38,15 @@ async function registerStore(req, res, next) {
     // New seller accounts must go through /auth/register-seller, which requires
     // identity/business documents and a pinned store GPS location.
     if (req.user.role === 'CUSTOMER') {
+      cleanupUploadedFiles(req.files);
       return sendError(res, { status: 403, message: 'Use Seller Registration to submit your business documents and store GPS for Admin approval.', code: 'SELLER_REGISTRATION_REQUIRED' });
     }
     if (req.user.role === 'SELLER' && req.user.sellerApprovalStatus !== 'APPROVED') {
       const existingApplication = await Store.exists({ owner: req.user._id });
-      if (existingApplication) return sendError(res, { status: 403, message: 'Your seller application is already submitted. Use store address correction to update it while awaiting Admin review.', code: 'SELLER_APPROVAL_REQUIRED' });
+      if (existingApplication) {
+        cleanupUploadedFiles(req.files);
+        return sendError(res, { status: 403, message: 'Your seller application is already submitted. Use store address correction to update it while awaiting Admin review.', code: 'SELLER_APPROVAL_REQUIRED' });
+      }
     }
     const {
       name,
@@ -88,6 +98,8 @@ async function registerStore(req, res, next) {
 
     const acct = bankDetails?.accountNumber || '';
     const maskedAcct = acct.length > 4 ? `XXXX${acct.slice(-4)}` : 'XXXX0000';
+    const safeDocuments = sanitizeSellerDocumentMetadata(documents);
+    const uploadedDocs = buildUploadedSellerDocuments(req.files);
 
     const store = await Store.create({
       owner: req.user._id,
@@ -114,7 +126,10 @@ async function registerStore(req, res, next) {
       serviceRadiusKm,
       prepTimeMinutes,
       minOrderValue,
-      documents: documents || {},
+      documents: {
+        ...safeDocuments,
+        ...(uploadedDocs.length > 0 ? { documentUrls: uploadedDocs } : {}),
+      },
       bankDetails: {
         accountHolder: bankDetails?.accountHolder || req.user.name,
         accountNumberMasked: maskedAcct,
@@ -125,6 +140,11 @@ async function registerStore(req, res, next) {
       operatingHours: operatingHours?.length ? operatingHours : undefined,
       status: 'PENDING_APPROVAL',
     });
+
+    if (uploadedDocs.length > 0) {
+      store.documents.documentUrls = mapSellerDocumentsForStore(store._id, store.documents.documentUrls);
+      await store.save();
+    }
 
     if (req.user.role === 'CUSTOMER') {
       await User.findByIdAndUpdate(req.user._id, { $set: { role: 'SELLER', sellerApprovalStatus: 'PENDING_APPROVAL' } });
@@ -144,6 +164,7 @@ async function registerStore(req, res, next) {
       data: store,
     });
   } catch (err) {
+    cleanupUploadedFiles(req.files);
     return next(err);
   }
 }
@@ -332,6 +353,7 @@ async function updateStoreAddress(req, res, next) {
 async function updateSellerApplicationDocuments(req, res, next) {
   try {
     if (req.user.role !== 'SELLER' || req.user.sellerApprovalStatus !== 'CORRECTION_REQUESTED') {
+      cleanupUploadedFiles(req.files);
       return sendError(res, { status: 403, message: 'Document updates are available only while Admin has requested application corrections.', code: 'SELLER_CORRECTION_REQUIRED' });
     }
     const identity = req.files?.identityDocument?.[0];
@@ -352,7 +374,10 @@ async function updateSellerApplicationDocuments(req, res, next) {
     ];
     await req.store.save();
     return sendSuccess(res, { message: 'Application documents uploaded securely. Submit your corrected store details for Admin review.', data: { documentCount: req.store.documents.documentUrls.length } });
-  } catch (err) { return next(err); }
+  } catch (err) {
+    cleanupUploadedFiles(req.files);
+    return next(err);
+  }
 }
 
 async function addStoreStaff(req, res, next) {

@@ -89,7 +89,7 @@ async function getNearbyStores(req, res, next) {
     }
     const stores = await Store.find(query)
       .populate('owner', 'sellerApprovalStatus isActive')
-      .select('-bankDetails -documents.panNumber')
+      .select('-bankDetails -documents')
       .limit(40)
       .lean();
 

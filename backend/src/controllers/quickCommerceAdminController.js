@@ -1,6 +1,8 @@
 const DeliveryPartner = require('../models/DeliveryPartner');
 const path = require('path');
 const { privateDeliveryUploadsDir } = require('../middleware/upload');
+const { sendPrivateDocumentFile } = require('../services/documentSecurityService');
+const { hasPermission } = require('../middleware/authorizeRole');
 const QuickOrder = require('../models/QuickOrder');
 const Store = require('../models/Store');
 const GlobalProduct = require('../models/GlobalProduct');
@@ -66,6 +68,7 @@ async function listSellers(req, res, next) {
   try {
     const filter = {};
     if (req.query.status && req.query.status !== 'ALL') filter.status = req.query.status;
+    const canViewDocuments = hasPermission(req.user, 'APPROVE_SELLERS');
     const stores = await Store.find(filter).populate('owner', 'name email phone').populate('cityZone', 'city state zoneName zoneCode isActive center radiusKm geofencePolygon').sort({ createdAt: -1 }).lean();
     const launches = await CityLaunch.find({}).select('city state isQuickCommerceActive').lean();
     const launchesByKey = new Map(launches.map((launch) => [cityKey(launch.city, launch.state), launch]));
@@ -79,7 +82,13 @@ async function listSellers(req, res, next) {
       else if (!cityLaunch?.isQuickCommerceActive) locationConfigStatus = 'CITY_NOT_LAUNCHED';
       else if (!zoneContainsCoordinates(store.cityZone, store.location.coordinates)) locationConfigStatus = 'OUTSIDE_ZONE';
       else if (!store.addressVerified) locationConfigStatus = 'GPS_NOT_VERIFIED';
-      return { ...store, cityLaunchStatus: cityLaunch?.isQuickCommerceActive ? 'ACTIVE' : 'NOT_LAUNCHED', locationConfigStatus, requiredDocumentsPresent: hasUploadedSellerDocuments(store) };
+      const requiredDocumentsPresent = hasUploadedSellerDocuments(store);
+      const safeStore = {
+        ...store,
+        bankDetails: { accountNumberMasked: store.bankDetails?.accountNumberMasked || '' },
+        ...(canViewDocuments ? {} : { documents: undefined }),
+      };
+      return { ...safeStore, cityLaunchStatus: cityLaunch?.isQuickCommerceActive ? 'ACTIVE' : 'NOT_LAUNCHED', locationConfigStatus, requiredDocumentsPresent };
     });
     return sendSuccess(res, { data: diagnosed });
   } catch (err) {
@@ -253,13 +262,23 @@ async function assignStoreServiceZone(req, res, next) {
 
 async function getSellerApplicationDocument(req, res, next) {
   try {
-    const filename = path.basename(req.params.filename || '');
-    if (!filename || filename !== req.params.filename) return sendError(res, { status: 400, message: 'Invalid document path.', code: 'INVALID_DOCUMENT_PATH' });
-    const storeId = req.params.storeId;
+    const storeId = String(req.params.storeId || '');
+    if (!/^[a-f\d]{24}$/i.test(storeId)) {
+      return sendError(res, { status: 400, message: 'Invalid store ID.', code: 'INVALID_STORE_ID' });
+    }
+    const rawFilename = String(req.params.filename || '');
+    const filename = path.basename(rawFilename);
+    if (!filename || filename !== rawFilename || rawFilename.includes('..') || !/^[a-zA-Z0-9._-]+$/.test(filename)) {
+      return sendError(res, { status: 400, message: 'Invalid document path.', code: 'INVALID_DOCUMENT_PATH' });
+    }
     const expectedUrl = `/admin/sellers/${storeId}/documents/${filename}`;
     const store = await Store.findOne({ _id: storeId, 'documents.documentUrls.url': expectedUrl }).select('_id').lean();
     if (!store) return sendError(res, { status: 404, message: 'Seller application document not found.', code: 'DOCUMENT_NOT_FOUND' });
-    return res.sendFile(path.join(privateSellerUploadsDir, filename), (err) => { if (err && !res.headersSent) next(err); });
+    return sendPrivateDocumentFile(res, next, {
+      rootDir: privateSellerUploadsDir,
+      filename,
+      notFoundMessage: 'Seller application document not found.',
+    });
   } catch (err) { return next(err); }
 }
 
@@ -276,6 +295,7 @@ async function listDeliveryPartners(req, res, next) {
   try {
     const filter = {};
     if (req.query.status && req.query.status !== 'ALL') filter.status = req.query.status;
+    const canViewDocuments = hasPermission(req.user, 'APPROVE_DELIVERY');
     const partners = await DeliveryPartner.find(filter)
       .populate('user', 'name email phone')
       .populate('operatingZones', 'city state zoneName')
@@ -286,6 +306,8 @@ async function listDeliveryPartners(req, res, next) {
       const kycTestModeBypass = Boolean(env.deliveryTestMode && p.status === 'ACTIVE' && !kycVerified);
       return {
         ...p,
+        bankDetails: { accountNumberMasked: p.bankDetails?.accountNumberMasked || '' },
+        ...(canViewDocuments ? {} : { documents: { verified: kycVerified, verificationStatus: p.documents?.verificationStatus || 'NOT_SUBMITTED' } }),
         kycTestModeBypass,
         deliveryTestMode: env.deliveryTestMode,
         gpsAccuracyThresholdMeters: env.deliveryGpsAccuracyThresholdMeters,
@@ -368,6 +390,10 @@ async function updateDeliveryPartnerStatus(req, res, next) {
 
 async function getDeliveryPartnerDocument(req, res, next) {
   try {
+    const partnerId = String(req.params.partnerId || '');
+    if (!/^[a-f\d]{24}$/i.test(partnerId)) {
+      return sendError(res, { status: 400, message: 'Invalid delivery partner ID.', code: 'INVALID_PARTNER_ID' });
+    }
     const fields = {
       governmentId: 'governmentIdUrl',
       drivingLicence: 'drivingLicenceUrl',
@@ -376,10 +402,14 @@ async function getDeliveryPartnerDocument(req, res, next) {
     };
     const field = fields[req.params.documentType];
     if (!field) return sendError(res, { status: 400, message: 'Unknown delivery document type.', code: 'INVALID_DOCUMENT_TYPE' });
-    const partner = await DeliveryPartner.findById(req.params.partnerId).select(`documents.${field}`).lean();
+    const partner = await DeliveryPartner.findById(partnerId).select(`documents.${field}`).lean();
     const filename = partner?.documents?.[field];
-    if (!filename || path.basename(filename) !== filename) return sendError(res, { status: 404, message: 'Delivery document not found.', code: 'DOCUMENT_NOT_FOUND' });
-    return res.sendFile(path.join(privateDeliveryUploadsDir, filename), (err) => { if (err && !res.headersSent) next(err); });
+    if (!filename) return sendError(res, { status: 404, message: 'Delivery document not found.', code: 'DOCUMENT_NOT_FOUND' });
+    return sendPrivateDocumentFile(res, next, {
+      rootDir: privateDeliveryUploadsDir,
+      filename,
+      notFoundMessage: 'Delivery document not found.',
+    });
   } catch (err) {
     return next(err);
   }

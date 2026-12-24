@@ -116,14 +116,17 @@ async function createAndPackCustomerOrder(tag) {
 }
 
 function resolveSafeTestMongoUri() {
-  if (process.env.TEST_MONGODB_URI) return process.env.TEST_MONGODB_URI;
-  const rawUri = String(env.mongodbUri || '');
-  if (!rawUri || process.env.ALLOW_LIVE_TEST_RESET === 'true') return rawUri;
+  const rawCandidate = process.env.TEST_MONGODB_URI || String(env.mongodbUri || '');
+  if (!rawCandidate || process.env.ALLOW_LIVE_TEST_RESET === 'true') return rawCandidate;
   // Isolate tests into a dedicated CI database so running tests never wipes live marketplace data
-  if (rawUri.startsWith('mongodb+srv://') || !rawUri.includes('127.0.0.1')) {
-    return rawUri.replace(/\/([^/?]+)(\?|$)/, '/waynemart_ci_test$2');
+  if (/\/waynemartdb(?:\?|$)/i.test(rawCandidate)) {
+    return rawCandidate.replace(/\/([^/?]+)(\?|$)/, '/waynemart_ci_test$2');
   }
-  return rawUri;
+  if (process.env.TEST_MONGODB_URI) return process.env.TEST_MONGODB_URI;
+  if (rawCandidate.startsWith('mongodb+srv://') || !rawCandidate.includes('127.0.0.1')) {
+    return rawCandidate.replace(/\/([^/?]+)(\?|$)/, '/waynemart_ci_test$2');
+  }
+  return rawCandidate;
 }
 
 test.before(async () => {

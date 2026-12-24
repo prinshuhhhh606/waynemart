@@ -47,14 +47,19 @@ function authorizeRole(...allowedRoles) {
   };
 }
 
+function hasPermission(user, permission) {
+  if (!user) return false;
+  const rolePerms = ROLE_DEFAULT_PERMISSIONS[user.role] || [];
+  const customPerms = user.customPermissions || [];
+  return rolePerms.includes('*') || rolePerms.includes(permission) || customPerms.includes(permission);
+}
+
 function authorizePermission(permission) {
   return (req, res, next) => {
     if (!req.user) {
       return sendError(res, { status: 401, message: 'Authentication required', code: 'UNAUTHORIZED' });
     }
-    const rolePerms = ROLE_DEFAULT_PERMISSIONS[req.user.role] || [];
-    const customPerms = req.user.customPermissions || [];
-    if (rolePerms.includes('*') || rolePerms.includes(permission) || customPerms.includes(permission)) {
+    if (hasPermission(req.user, permission)) {
       return next();
     }
     return sendError(res, {
@@ -67,6 +72,7 @@ function authorizePermission(permission) {
 
 module.exports = {
   ADMIN_ROLES,
+  hasPermission,
   authorizeRole,
   authorizePermission,
 };

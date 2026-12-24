@@ -10,6 +10,7 @@ const { sendSuccess, sendError, presentOrderForRole } = require('../views/apiRes
 const { respondToAssignment, isPartnerKycEligible, hasVerifiedDeliveryKyc } = require('../services/dispatchService');
 const env = require('../config/env');
 const { privateDeliveryUploadsDir } = require('../middleware/upload');
+const { sendPrivateDocumentFile } = require('../services/documentSecurityService');
 const { createLedgerEntry } = require('../services/paymentService');
 const { sendNotification } = require('../services/notificationService');
 const { emitDomainEvent, recordAudit } = require('../services/auditService');
@@ -73,9 +74,12 @@ async function getDeliveryDocument(req, res, next) {
     if (!schemaField) return sendError(res, { status: 400, message: 'Unknown delivery document type.', code: 'INVALID_DOCUMENT_TYPE' });
     const partner = req.deliveryPartner;
     const storedFilename = partner.documents?.[schemaField];
-    if (!storedFilename || path.basename(storedFilename) !== storedFilename) return sendError(res, { status: 404, message: 'Document not found.', code: 'DOCUMENT_NOT_FOUND' });
-    const filename = storedFilename;
-    return res.sendFile(path.join(privateDeliveryUploadsDir, filename), (err) => { if (err && !res.headersSent) next(err); });
+    if (!storedFilename) return sendError(res, { status: 404, message: 'Document not found.', code: 'DOCUMENT_NOT_FOUND' });
+    return sendPrivateDocumentFile(res, next, {
+      rootDir: privateDeliveryUploadsDir,
+      filename: storedFilename,
+      notFoundMessage: 'Document not found.',
+    });
   } catch (err) {
     return next(err);
   }
