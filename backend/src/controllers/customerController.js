@@ -4,6 +4,8 @@ const Coupon = require('../models/Coupon');
 const Membership = require('../models/Membership');
 const QuickOrder = require('../models/QuickOrder');
 const { sendSuccess, sendError, presentUser } = require('../views/apiResponseView');
+const { recordAudit } = require('../services/auditService');
+const { cleanupUploadedFiles } = require('../services/documentSecurityService');
 const { createLedgerEntry } = require('../services/paymentService');
 const { PUBLIC_PRODUCT_FILTER, isProductPubliclyVisible, addProductAvailability, getPublicStoreIds } = require('../services/productVisibilityService');
 const {
@@ -213,6 +215,8 @@ async function getWishlist(req, res, next) {
       .select('wishlist')
       .populate({
         path: 'wishlist',
+        select:
+          'name brand sku category unitLabel images sellingPrice mrp discountPercent availableStock minStockAlert isAvailable store approvalStatus publicationStatus isPublished isDeleted deletedAt',
         populate: { path: 'store', select: 'name deliveryTimeMinutes status isPaused owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } },
       })
       .lean();
@@ -220,6 +224,139 @@ async function getWishlist(req, res, next) {
       .filter((p) => isProductPubliclyVisible(p, p?.store))
       .map((product) => addProductAvailability(product, product.store));
     return sendSuccess(res, { data: visibleWishlist });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+function sanitizeAvatarUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (/^\/uploads\/[a-zA-Z0-9._-]+$/.test(trimmed)) return trimmed;
+  if (/^https?:\/\//i.test(trimmed) && trimmed.length <= 500) return trimmed;
+  return null;
+}
+
+async function updateProfile(req, res, next) {
+  try {
+    const user = await User.findById(req.user._id);
+    if (!user) {
+      cleanupUploadedFiles(req.file ? [req.file] : []);
+      return sendError(res, { status: 404, message: 'User not found', code: 'USER_NOT_FOUND' });
+    }
+
+    const { name, phone, avatar, removeAvatar, notificationPreferences } = req.body || {};
+
+    if (name !== undefined) {
+      const cleanName = String(name || '').trim();
+      if (cleanName.length < 2 || cleanName.length > 80) {
+        cleanupUploadedFiles(req.file ? [req.file] : []);
+        return sendError(res, { status: 400, message: 'Full name must be between 2 and 80 characters.', code: 'INVALID_NAME' });
+      }
+      user.name = cleanName;
+    }
+
+    let unsetPhone = false;
+    if (phone !== undefined) {
+      const rawPhone = String(phone || '').trim();
+      if (!rawPhone) {
+        user.phone = undefined;
+        unsetPhone = true;
+      } else {
+        const cleanPhone = normalizePhoneNumber(rawPhone, { required: true });
+        const duplicate = await User.findOne({ phone: cleanPhone, _id: { $ne: user._id } }).select('_id').lean();
+        if (duplicate) {
+          cleanupUploadedFiles(req.file ? [req.file] : []);
+          return sendError(res, { status: 409, message: 'This mobile number is already linked to another account.', code: 'ACCOUNT_EXISTS' });
+        }
+        user.phone = cleanPhone;
+      }
+    }
+
+    if (req.file) {
+      user.avatar = `/uploads/${req.file.filename}`;
+    } else if (removeAvatar === true || removeAvatar === 'true' || avatar === '') {
+      user.avatar = '';
+    } else if (avatar !== undefined) {
+      const safeAvatar = sanitizeAvatarUrl(avatar);
+      if (safeAvatar === null) {
+        return sendError(res, { status: 400, message: 'Provide a valid HTTP(S) image URL or upload an image file.', code: 'INVALID_AVATAR_URL' });
+      }
+      user.avatar = safeAvatar;
+    }
+
+    if (notificationPreferences !== undefined) {
+      let parsedPrefs = notificationPreferences;
+      if (typeof parsedPrefs === 'string') {
+        try {
+          parsedPrefs = JSON.parse(parsedPrefs);
+        } catch {
+          cleanupUploadedFiles(req.file ? [req.file] : []);
+          return sendError(res, { status: 400, message: 'Invalid notification preferences payload.', code: 'INVALID_PREFERENCES' });
+        }
+      }
+      if (parsedPrefs && typeof parsedPrefs === 'object' && !Array.isArray(parsedPrefs)) {
+        const currentPrefs = user.notificationPreferences?.toObject ? user.notificationPreferences.toObject() : (user.notificationPreferences || {});
+        for (const key of ['inApp', 'push', 'email', 'sms', 'whatsapp']) {
+          if (parsedPrefs[key] !== undefined) {
+            currentPrefs[key] = Boolean(parsedPrefs[key] === true || parsedPrefs[key] === 'true');
+          }
+        }
+        user.notificationPreferences = currentPrefs;
+      }
+    }
+
+    await user.save();
+    if (unsetPhone) {
+      await User.updateOne({ _id: user._id }, { $unset: { phone: 1 } });
+    }
+
+    await recordAudit({
+      actor: user._id,
+      actorRole: user.role,
+      action: 'CUSTOMER_PROFILE_UPDATED',
+      resourceType: 'User',
+      resourceId: user._id,
+      ipAddress: req.ip,
+    });
+
+    return sendSuccess(res, { message: 'Profile updated successfully', data: { user: presentUser(user) } });
+  } catch (err) {
+    cleanupUploadedFiles(req.file ? [req.file] : []);
+    if (err.code === 11000) {
+      return sendError(res, { status: 409, message: 'This mobile number is already registered with another account.', code: 'ACCOUNT_EXISTS' });
+    }
+    return next(err);
+  }
+}
+
+async function changePassword(req, res, next) {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+    if (!currentPassword || !newPassword || String(newPassword).length < 6) {
+      return sendError(res, { status: 400, message: 'Provide your current password and a new password of at least 6 characters.', code: 'INVALID_PASSWORD_INPUT' });
+    }
+    const user = await User.findById(req.user._id).select('+password');
+    if (!user) return sendError(res, { status: 404, message: 'User not found', code: 'USER_NOT_FOUND' });
+
+    const matches = await user.comparePassword(String(currentPassword));
+    if (!matches) {
+      return sendError(res, { status: 400, message: 'Current password is incorrect.', code: 'INVALID_CURRENT_PASSWORD' });
+    }
+
+    user.password = String(newPassword);
+    await user.save();
+
+    await recordAudit({
+      actor: user._id,
+      actorRole: user.role,
+      action: 'CUSTOMER_PASSWORD_CHANGED',
+      resourceType: 'User',
+      resourceId: user._id,
+      ipAddress: req.ip,
+    });
+
+    return sendSuccess(res, { message: 'Password updated successfully.' });
   } catch (err) {
     return next(err);
   }
@@ -377,6 +514,8 @@ async function getRecommendations(req, res, next) {
 }
 
 module.exports = {
+  updateProfile,
+  changePassword,
   addAddress,
   editAddress,
   setDefaultAddress,

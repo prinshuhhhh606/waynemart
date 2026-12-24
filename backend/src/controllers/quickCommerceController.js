@@ -8,8 +8,9 @@ const { parseOptionalCoordinates } = require('../services/addressValidationServi
 const { haversineDistanceKm } = require('../services/pricingService');
 const { PUBLIC_PRODUCT_FILTER, isProductPubliclyVisible, addProductAvailability, getPublicStoreIds } = require('../services/productVisibilityService');
 const { cacheGet, cacheSet } = require('../config/redis');
-const { getCustomerDeliveryCoverage, getStoreDeliveryCoverage } = require('../services/cityLaunchService');
+const { getCustomerDeliveryCoverage } = require('../services/cityLaunchService');
 const { computeRouteStats } = require('../services/trackingService');
+const { cityKey, pointInGeometry, zoneContainsCoordinates } = require('../services/storeZoneService');
 const { QUICK_COMMERCE_IMAGES } = require('../seed/quickCommerceCatalog');
 
 const QUICK_CATEGORIES = [
@@ -93,20 +94,35 @@ async function getNearbyStores(req, res, next) {
       .limit(40)
       .lean();
 
+    const zoneIds = Array.from(new Set(stores.map((s) => s.cityZone).filter(Boolean).map(String)));
+    const activeZones = zoneIds.length
+      ? await CityZone.find({ _id: { $in: zoneIds }, isActive: true }).lean()
+      : [];
+    const zoneById = new Map(activeZones.map((z) => [String(z._id), z]));
+    const launchCityKey = cityKey(launch.city, launch.state);
+
     const eligibleStores = [];
     for (const store of stores) {
       if (store.owner?.isActive === false || (store.owner?.sellerApprovalStatus && store.owner.sellerApprovalStatus !== 'APPROVED')) continue;
-      try {
-        const storeCoverage = await getStoreDeliveryCoverage(store);
-        if (String(storeCoverage.launch._id) !== String(launch._id)) continue;
-        const distanceKm = haversineDistanceKm(validCoords, store.location.coordinates);
-        const storeRadiusKm = Math.min(radiusKm, Number(store.serviceRadiusKm || radiusKm));
-        if (distanceKm > storeRadiusKm) continue;
-        eligibleStores.push({ store, distanceKm, storeRadiusKm });
-      } catch { /* Inactive city/zone or invalid store GPS is not deliverable. */ }
+      const coords = store?.location?.coordinates;
+      if (!Array.isArray(coords) || coords.length !== 2) continue;
+      if (launch.boundary && !pointInGeometry(launch.boundary, coords)) continue;
+      const zone = store.cityZone ? zoneById.get(String(store.cityZone)) : null;
+      if (!zone || cityKey(zone.city, zone.state) !== launchCityKey || !zoneContainsCoordinates(zone, coords)) continue;
+      const distanceKm = haversineDistanceKm(validCoords, coords);
+      const storeRadiusKm = Math.min(radiusKm, Number(store.serviceRadiusKm || radiusKm));
+      if (distanceKm > storeRadiusKm) continue;
+      eligibleStores.push({ store, distanceKm, storeRadiusKm });
     }
-    const enriched = await Promise.all(eligibleStores.slice(0, 20).map(async ({ store, distanceKm, storeRadiusKm }) => {
-      const route = await computeRouteStats(store.location.coordinates, validCoords).catch(() => null);
+
+    eligibleStores.sort((a, b) => a.distanceKm - b.distanceKm);
+    const enriched = await Promise.all(eligibleStores.slice(0, 20).map(async ({ store, distanceKm, storeRadiusKm }, index) => {
+      const route = index < 8
+        ? await Promise.race([
+            computeRouteStats(store.location.coordinates, validCoords).catch(() => null),
+            new Promise((resolve) => setTimeout(() => resolve(null), 1200)),
+          ])
+        : null;
       return {
         ...store,
         distanceKm,
@@ -219,14 +235,22 @@ async function getProducts(req, res, next) {
     }
 
     const skip = (pageNum - 1) * limitNum;
-    const products = await Product.find(filter)
+    const productsQuery = Product.find(filter)
       .select(LIST_PRODUCT_PROJECTION)
       .populate({ path: 'store', select: 'name slug deliveryTimeMinutes storeCategory address isPaused status ratingAverage owner', populate: { path: 'owner', select: 'sellerApprovalStatus isActive' } })
       .sort(sortMap[sort] || sortMap.popular)
       .skip(skip)
       .limit(limitNum)
       .lean();
-    const total = skip === 0 && products.length < limitNum ? products.length : await Product.countDocuments(filter);
+    const [products, countedTotal] = await Promise.all([
+      productsQuery,
+      skip > 0 ? Product.countDocuments(filter) : Promise.resolve(null),
+    ]);
+    const total = countedTotal !== null
+      ? countedTotal
+      : products.length < limitNum
+      ? products.length
+      : await Product.countDocuments(filter);
 
     const payload = {
       data: products.map((product) => addProductAvailability(product, product.store)),

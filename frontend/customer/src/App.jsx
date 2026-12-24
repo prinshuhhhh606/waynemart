@@ -80,6 +80,7 @@ import {
   OrdersListSkeleton,
   useDelayedLoading,
 } from './components/Skeleton.jsx';
+import { NotificationBell, NotificationToast } from './components/NotificationCenter.jsx';
 
 const RoleAuthPage = lazy(() =>
   import('./components/RoleAuthPage.jsx').then((m) => ({ default: m.RoleAuthPage }))
@@ -591,9 +592,21 @@ function CustomerExperience({ onSwitchPortal }) {
     };
   }, []);
 
+  const toastTimerRef = useRef(null);
+  const skipInitialWishlistFetchRef = useRef(false);
+
+  const wishlistIdSet = useMemo(
+    () => new Set((user?.wishlist || []).map((id) => String(id))),
+    [user?.wishlist]
+  );
+
   const showToast = (msg) => {
     setToast(msg);
-    setTimeout(() => setToast(''), 2800);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast('');
+    }, 3200);
   };
 
   const fetchCart = async (overrideLat, overrideLng, overrideCity) => {
@@ -656,17 +669,36 @@ function CustomerExperience({ onSwitchPortal }) {
     if (token || refresh) {
       setCheckingSession(true);
       try {
-        const meRes = await api.get('/auth/me');
-        const u = meRes.data.data.user;
-        syncUserAndAddressState(u);
-        try {
-          const notifRes = await api.get('/notifications');
-          setUnreadNotifs(notifRes.data.data.unreadCount || 0);
-          setNotifications(notifRes.data.data.notifications || []);
-        } catch {
-          setUnreadNotifs(0);
-          setNotifications([]);
+        let u;
+        let notifData = null;
+        let wishlistData = null;
+        if (token) {
+          const [meRes, notifRes, wishRes] = await Promise.allSettled([
+            api.get('/auth/me'),
+            api.get('/notifications'),
+            api.get('/customer/wishlist'),
+          ]);
+          if (meRes.status !== 'fulfilled') throw meRes.reason;
+          u = meRes.value.data.data.user;
+          if (notifRes.status === 'fulfilled') notifData = notifRes.value.data?.data;
+          if (wishRes.status === 'fulfilled') wishlistData = wishRes.value.data?.data;
+        } else {
+          const meRes = await api.get('/auth/me');
+          u = meRes.data.data.user;
+          const [notifRes, wishRes] = await Promise.allSettled([
+            api.get('/notifications'),
+            api.get('/customer/wishlist'),
+          ]);
+          if (notifRes.status === 'fulfilled') notifData = notifRes.value.data?.data;
+          if (wishRes.status === 'fulfilled') wishlistData = wishRes.value.data?.data;
         }
+        if (Array.isArray(wishlistData)) {
+          skipInitialWishlistFetchRef.current = true;
+          setWishlistProducts(wishlistData);
+        }
+        syncUserAndAddressState(u);
+        setUnreadNotifs(notifData?.unreadCount || 0);
+        setNotifications(notifData?.notifications || []);
       } catch {
         localStorage.removeItem('waynemart_customer_token');
         localStorage.removeItem('waynemart_customer_refresh');
@@ -813,12 +845,54 @@ function CustomerExperience({ onSwitchPortal }) {
 
   useEffect(() => {
     bootstrapSession();
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
   }, []);
+
+  useEffect(() => {
+    if (!user?.id) return undefined;
+    const token = localStorage.getItem('waynemart_customer_token');
+    if (!token) return undefined;
+    let active = true;
+    let socketInstance = null;
+    let socketMod = null;
+
+    const onNewNotif = (notif) => {
+      if (!notif?._id) return;
+      setNotifications((prev) =>
+        prev.some((n) => String(n._id) === String(notif._id)) ? prev : [notif, ...prev].slice(0, 40)
+      );
+      if (!notif.isRead) setUnreadNotifs((c) => c + 1);
+      if (notif.title) showToast(`${notif.title}${notif.body ? ` — ${notif.body}` : ''}`);
+    };
+
+    import('./lib/socket.js').then((mod) => {
+      if (!active) return;
+      socketMod = mod;
+      socketInstance = mod.acquireCustomerSocket(token);
+      socketInstance?.on('notification:new', onNewNotif);
+    });
+
+    return () => {
+      active = false;
+      if (socketInstance && socketMod) {
+        socketInstance.off('notification:new', onNewNotif);
+        socketMod.releaseCustomerSocket(socketInstance);
+      }
+    };
+  }, [user?.id]);
 
   useEffect(() => {
     fetchDiscovery();
     fetchCart();
-    if (user?.id) fetchWishlistProducts();
+    if (user?.id) {
+      if (skipInitialWishlistFetchRef.current) {
+        skipInitialWishlistFetchRef.current = false;
+      } else {
+        fetchWishlistProducts();
+      }
+    }
   }, [coords.lat, coords.lng, user?.id, selectedAddress?._id, selectedAddress?.city]);
 
   const prevFilterSigRef = useRef('');
@@ -1061,12 +1135,40 @@ function CustomerExperience({ onSwitchPortal }) {
   }, [user, navigateTab, handleAddToCart, handleBuyNow, handleToggleWishlist]);
 
   const handleMarkNotifRead = async (id) => {
+    if (!id) return;
+    if (id === 'all') {
+      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      setUnreadNotifs(0);
+    } else {
+      let wasUnread = false;
+      setNotifications((prev) =>
+        prev.map((n) => {
+          if (String(n._id) === String(id)) {
+            if (!n.isRead) wasUnread = true;
+            return { ...n, isRead: true };
+          }
+          return n;
+        })
+      );
+      if (wasUnread) setUnreadNotifs((c) => Math.max(0, c - 1));
+    }
     try {
-      await api.patch(`/notifications/${id}/read`);
-      setNotifications((prev) => prev.map((n) => (n._id === id ? { ...n, isRead: true } : n)));
-      setUnreadNotifs((c) => Math.max(0, c - 1));
+      const res = await api.patch(`/notifications/${id}/read`);
+      if (typeof res.data?.data?.unreadCount === 'number') {
+        setUnreadNotifs(res.data.data.unreadCount);
+      }
     } catch {
       // ignore notification sync error
+    }
+  };
+
+  const handleSelectNotification = (notif) => {
+    setNotifOpen(false);
+    const type = String(notif?.eventType || '').toUpperCase();
+    if (type.includes('ORDER') || type.includes('DISPATCH') || type.includes('DELIVERY') || type.includes('REFUND')) {
+      navigateTab('orders');
+    } else {
+      navigateTab('account');
     }
   };
 
@@ -1338,54 +1440,22 @@ function CustomerExperience({ onSwitchPortal }) {
 
             {user ? (
               <div className="flex items-center gap-2 relative" onClick={(e) => e.stopPropagation()}>
-                <button
-                  type="button"
-                  onClick={() => {
+                <NotificationBell
+                  open={notifOpen}
+                  onToggle={() => {
                     setAddressMenuOpen(false);
                     setCategoryMenuOpen(false);
                     setSortMenuOpen(false);
                     setAccountMenuOpen(false);
                     setNotifOpen((v) => !v);
                   }}
-                  className="relative w-9 h-9 rounded-full hover:bg-[#F4F5F7] flex items-center justify-center cursor-pointer text-[#3D4152]"
-                  title="Notifications"
-                >
-                  <Bell className={`w-[18px] h-[18px] ${unreadNotifs > 0 ? 'text-[#FF5200]' : ''}`} />
-                  {unreadNotifs > 0 && (
-                    <span className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-[#FF5200] text-white text-[9px] font-extrabold flex items-center justify-center">
-                      {unreadNotifs}
-                    </span>
-                  )}
-                </button>
-                {notifOpen && (
-                  <div className="absolute right-0 top-full mt-3 w-72 max-w-[calc(100vw-2rem)] rounded-2xl p-3 shadow-2xl border border-[#E2E2E7] bg-white z-50 text-[#02060C]">
-                    <div className="text-xs font-extrabold mb-2 flex justify-between">
-                      <span>Alerts &amp; Updates</span>
-                      <button type="button" onClick={() => setNotifOpen(false)} className="opacity-60 hover:opacity-100 cursor-pointer">
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    {notifications.length === 0 ? (
-                      <p className="text-xs opacity-70 py-3 text-center">No notifications yet.</p>
-                    ) : (
-                      <div className="space-y-1.5 max-h-60 overflow-y-auto">
-                        {notifications.slice(0, 6).map((n) => (
-                          <button
-                            key={n._id}
-                            type="button"
-                            onClick={() => handleMarkNotifRead(n._id)}
-                            className={`w-full text-left p-2 rounded-xl text-[11px] cursor-pointer ${
-                              n.isRead ? 'opacity-65' : 'font-semibold bg-[#FFF2EB]'
-                            }`}
-                          >
-                            <div className="font-bold">{n.title}</div>
-                            <div className="opacity-80 line-clamp-2">{n.message}</div>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
+                  onClose={() => setNotifOpen(false)}
+                  notifications={notifications}
+                  unreadCount={unreadNotifs}
+                  onMarkRead={handleMarkNotifRead}
+                  onMarkAllRead={() => handleMarkNotifRead('all')}
+                  onSelectNotification={handleSelectNotification}
+                />
 
                 <div className="relative">
                   <button
@@ -1402,7 +1472,15 @@ function CustomerExperience({ onSwitchPortal }) {
                     className="inline-flex items-center gap-1.5 hover:text-[#FF5200] transition-colors cursor-pointer whitespace-nowrap"
                     title="Customer Account Menu"
                   >
-                    <UserIcon className="w-[18px] h-[18px]" />
+                    {user.avatar ? (
+                      <img
+                        src={resolveMediaUrl(user.avatar)}
+                        alt=""
+                        className="w-6 h-6 rounded-full object-cover border border-[#E2E2E7]"
+                      />
+                    ) : (
+                      <UserIcon className="w-[18px] h-[18px]" />
+                    )}
                     <span className="hidden sm:inline max-w-[96px] truncate">{user.name?.split(' ')[0] || 'Account'}</span>
                     <ChevronDown className="w-3.5 h-3.5 opacity-75" />
                   </button>
@@ -1410,12 +1488,39 @@ function CustomerExperience({ onSwitchPortal }) {
                   {accountMenuOpen && (
                     <div
                       role="menu"
-                      className="absolute right-0 top-full mt-3 w-60 max-w-[calc(100vw-2rem)] rounded-2xl p-2 shadow-2xl border border-[#E2E2E7] bg-white z-50 space-y-1 text-[#02060C]"
+                      className="absolute right-0 top-full mt-3 w-64 max-w-[calc(100vw-2rem)] rounded-2xl p-2 shadow-2xl border border-[#E2E2E7] bg-white z-50 space-y-1 text-[#02060C]"
                     >
-                      <div className="px-3 py-2 border-b border-[#F0F0F5]">
-                        <div className="text-xs font-extrabold truncate">{user.name}</div>
-                        <div className="text-[10px] opacity-65 truncate">{user.email}</div>
+                      <div className="px-3 py-2 border-b border-[#F0F0F5] flex items-center gap-2.5">
+                        {user.avatar ? (
+                          <img
+                            src={resolveMediaUrl(user.avatar)}
+                            alt=""
+                            className="w-8 h-8 rounded-full object-cover border border-[#E2E2E7] shrink-0"
+                          />
+                        ) : (
+                          <div className="w-8 h-8 rounded-full bg-[#FFF2EB] text-[#FF5200] text-xs font-extrabold flex items-center justify-center shrink-0">
+                            {(user.name || 'U').charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold truncate">{user.name}</div>
+                          <div className="text-[10px] opacity-65 truncate">{user.email}</div>
+                        </div>
                       </div>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          navigateTab('account');
+                          setTimeout(() => {
+                            document.getElementById('customer-profile-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }, 80);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-xl text-xs font-bold hover:bg-[#F4F5F7] flex items-center gap-2 cursor-pointer"
+                      >
+                        <UserIcon className="w-3.5 h-3.5 text-[#FF5200]" /> Edit Profile &amp; Preferences
+                      </button>
 
                       <button
                         type="button"
@@ -1681,18 +1786,7 @@ function CustomerExperience({ onSwitchPortal }) {
         )}
       </header>
 
-      <AnimatePresence>
-        {toast && (
-          <motion.div
-            initial={{ y: 20, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            exit={{ y: 20, opacity: 0 }}
-            className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl text-xs font-bold text-white shadow-xl bg-[#02060C] max-w-[calc(100vw-2rem)] text-center"
-          >
-            {toast}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <NotificationToast message={toast} onDismiss={() => setToast('')} />
 
       <div className="relative z-20 pb-24 pt-4 sm:pt-6 bg-white">
         <main className="max-w-[1220px] mx-auto px-4 sm:px-6 space-y-8 sm:space-y-10">
@@ -2285,7 +2379,7 @@ function CustomerExperience({ onSwitchPortal }) {
                         key={product._id}
                         product={product}
                         priority={idx < 4}
-                        wished={user?.wishlist?.includes(product._id) || false}
+                        wished={wishlistIdSet.has(String(product._id))}
                         added={Boolean(justAddedMap[product._id])}
                         wishPending={Boolean(pendingActionMap[`wish:${product._id}`])}
                         cartPending={Boolean(pendingActionMap[`cart:${product._id}`])}

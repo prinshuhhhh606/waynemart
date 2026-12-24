@@ -24,7 +24,8 @@ async function markAsRead(req, res, next) {
         { $set: { isRead: true, readAt: new Date() } }
       );
     }
-    return sendSuccess(res, { message: 'Marked as read' });
+    const unreadCount = await Notification.countDocuments({ recipient: req.user._id, isRead: false });
+    return sendSuccess(res, { message: 'Marked as read', data: { unreadCount } });
   } catch (err) {
     return next(err);
   }

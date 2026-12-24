@@ -413,7 +413,11 @@ async function getSellerDashboard(req, res, next) {
     startOfDay.setHours(0, 0, 0, 0);
 
     const [orders, lowStockCount, outOfStockCount, settlements] = await Promise.all([
-      QuickOrder.find({ store: store._id }).sort({ createdAt: -1 }).limit(100).lean(),
+      QuickOrder.find({ store: store._id })
+        .select('orderNumber status priceSnapshot createdAt deliveryPartner items.productName')
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean(),
       Product.countDocuments({ store: store._id, $expr: { $and: [{ $gt: ['$availableStock', 0] }, { $lte: ['$availableStock', '$minStockAlert'] }] } }),
       Product.countDocuments({ store: store._id, availableStock: 0 }),
       Settlement.find({ store: store._id }).sort({ createdAt: -1 }).limit(10).lean(),

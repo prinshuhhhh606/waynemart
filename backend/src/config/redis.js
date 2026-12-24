@@ -63,8 +63,18 @@ async function cacheSet(key, value, ttlSeconds = 60) {
 async function cacheDel(prefixOrKey) {
   const client = getRedisClient();
   if (client && client.status === 'ready') {
-    const keys = await client.keys(`${prefixOrKey}*`);
-    if (keys.length) await client.del(keys);
+    const stream = client.scanStream({ match: `${prefixOrKey}*`, count: 100 });
+    const batch = [];
+    await new Promise((resolve) => {
+      stream.on('data', (keys) => {
+        if (keys.length) batch.push(...keys);
+      });
+      stream.on('end', resolve);
+      stream.on('error', resolve);
+    });
+    if (batch.length) {
+      await (typeof client.unlink === 'function' ? client.unlink(...batch) : client.del(...batch));
+    }
     return;
   }
   for (const key of memoryCache.keys()) {

@@ -35,6 +35,7 @@ import {
 import { api, API_BASE, SOCKET_URL, CUSTOMER_PORTAL_URL, resolveMediaUrl } from './lib/api.js';
 import { ThemeProvider, ThemeSwitcher } from './context/ThemeContext.jsx';
 import { ApiErrorBanner, SellerDashboardSkeleton, SkeletonBox, useDelayedLoading } from './components/Skeleton.jsx';
+import { PanelNotificationBell, PanelToast } from './components/PanelNotificationWidget.jsx';
 
 const LiveTrackingMap = lazy(() =>
   import('./components/LiveTrackingMap.jsx').then((m) => ({ default: m.LiveTrackingMap }))
@@ -234,6 +235,10 @@ function SellerConsole() {
     description: '',
   });
   const [toast, setToast] = useState('');
+  const [notifications, setNotifications] = useState([]);
+  const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const toastTimerRef = useRef(null);
   const activeStoreIdRef = useRef('');
   const tabRef = useRef('overview');
   const socketConnectedRef = useRef(false);
@@ -249,12 +254,26 @@ function SellerConsole() {
 
   const notify = (m) => {
     setToast(m);
-    setTimeout(() => setToast(''), 4000);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast('');
+    }, 4000);
   };
+
+  useEffect(() => {
+    const onDocClick = () => setNotifOpen(false);
+    document.addEventListener('click', onDocClick);
+    return () => {
+      document.removeEventListener('click', onDocClick);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e) => {
       if (e.key === 'Escape') {
+        setNotifOpen(false);
         setRejectModalOrder(null);
         setDeleteConfirmProduct(null);
         setEditProductModal(null);
@@ -322,7 +341,7 @@ function SellerConsole() {
       if (legacyApproved) setUser((current) => current ? { ...current, sellerApprovalStatus: 'APPROVED' } : current);
 
       const q = `?storeId=${sid}`;
-      const [dashRes, ordRes, prodRes, invRes, repRes, liveRes, tktRes] = await Promise.all([
+      const [dashRes, ordRes, prodRes, invRes, repRes, liveRes, tktRes, notifRes] = await Promise.all([
         api.get(`/seller/stores/dashboard${q}`),
         api.get(`/seller/stores/orders${q}`),
         api.get(`/seller/products${q}`),
@@ -330,6 +349,7 @@ function SellerConsole() {
         api.get(`/seller/stores/reports${q}`),
         api.get(`/seller/stores/live-deliveries${q}`),
         api.get('/support/tickets').catch(() => ({ data: { data: [] } })),
+        api.get('/notifications').catch(() => ({ data: { data: { notifications: [], unreadCount: 0 } } })),
       ]);
       setKpis(dashRes.data.data.kpis || {});
       setSettlements(dashRes.data.data.settlements || []);
@@ -345,6 +365,8 @@ function SellerConsole() {
         setSelectedLiveOrderId((deliveriesList.find((d) => d.status !== 'DELIVERED') || deliveriesList[0]).orderId);
       }
       setTickets(tktRes.data.data || []);
+      setNotifications(notifRes.data.data?.notifications || []);
+      setUnreadNotifs(notifRes.data.data?.unreadCount || 0);
     } catch (err) {
       setLoadError(err?.response?.data?.message || 'Unable to load Seller Studio metrics. Please retry.');
     } finally {
@@ -423,7 +445,16 @@ function SellerConsole() {
       socketConnectedRef.current = false;
       console.warn('[Seller Panel] Socket connection failed:', error.message);
     });
-    socket.on('notification:new', refreshOrdersQuick);
+    socket.on('notification:new', (notif) => {
+      if (notif?._id) {
+        setNotifications((prev) =>
+          prev.some((n) => String(n._id) === String(notif._id)) ? prev : [notif, ...prev].slice(0, 40)
+        );
+        if (!notif.isRead) setUnreadNotifs((c) => c + 1);
+        if (notif.title) notify(`${notif.title}${notif.body ? ` — ${notif.body}` : ''}`);
+      }
+      refreshOrdersQuick();
+    });
     socket.on('order:updated', refreshOrdersQuick);
     socket.on('delivery:rider:assigned', (payload) => {
       setOrders((prev) =>
@@ -574,6 +605,35 @@ function SellerConsole() {
     setOrders([]);
     setProducts([]);
     setKpis({});
+    setNotifications([]);
+    setUnreadNotifs(0);
+    setNotifOpen(false);
+  };
+
+  const handleMarkNotifRead = async (id) => {
+    if (!id) return;
+    if (id === 'all') {
+      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      setUnreadNotifs(0);
+    } else {
+      let wasUnread = false;
+      setNotifications((prev) =>
+        prev.map((n) => {
+          if (String(n._id) === String(id)) {
+            if (!n.isRead) wasUnread = true;
+            return { ...n, isRead: true };
+          }
+          return n;
+        })
+      );
+      if (wasUnread) setUnreadNotifs((c) => Math.max(0, c - 1));
+    }
+    try {
+      const res = await api.patch(`/notifications/${id}/read`);
+      if (typeof res.data?.data?.unreadCount === 'number') setUnreadNotifs(res.data.data.unreadCount);
+    } catch {
+      // ignore notification sync error
+    }
   };
 
   const handleOrderStatus = async (orderId, status, rejectionReason = '') => {
@@ -1201,6 +1261,23 @@ function SellerConsole() {
           >
             Storefront ↗
           </a>
+          <PanelNotificationBell
+            open={notifOpen}
+            onToggle={() => setNotifOpen((v) => !v)}
+            onClose={() => setNotifOpen(false)}
+            notifications={notifications}
+            unreadCount={unreadNotifs}
+            onMarkRead={handleMarkNotifRead}
+            onMarkAllRead={() => handleMarkNotifRead('all')}
+            onSelectNotification={(n) => {
+              setNotifOpen(false);
+              const t = String(n?.eventType || '').toUpperCase();
+              if (t.includes('PRODUCT')) setTab('products');
+              else if (t.includes('STORE') || t.includes('APPROV')) setTab('store-settings');
+              else setTab('orders');
+            }}
+            subtitle="Live store orders & approvals"
+          />
           <ThemeSwitcher />
           <button
             onClick={handleLogout}
@@ -1212,11 +1289,7 @@ function SellerConsole() {
         </div>
       </header>
 
-      {toast && (
-        <div className="fixed top-20 right-5 z-50 px-4 py-2.5 rounded-full text-xs font-bold text-white shadow-xl" style={{ backgroundColor: 'var(--bg-noir)' }}>
-          {toast}
-        </div>
-      )}
+      <PanelToast message={toast} onDismiss={() => setToast('')} />
 
       <div className="flex-1 flex items-start">
         <aside

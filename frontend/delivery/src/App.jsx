@@ -43,6 +43,7 @@ import {
 } from './lib/gpsAcquisition.js';
 import { ThemeProvider, ThemeSwitcher } from './context/ThemeContext.jsx';
 import { ApiErrorBanner, DeliveryDashboardSkeleton, SkeletonBox, useDelayedLoading } from './components/Skeleton.jsx';
+import { PanelNotificationBell, PanelToast, formatRelativeTime, getNotificationMeta } from './components/PanelNotificationWidget.jsx';
 
 const LiveRiderMap = lazy(() => import('./components/LiveRiderMap.jsx'));
 
@@ -158,6 +159,9 @@ function DeliveryPartnerApp() {
   const [historyTotalPages, setHistoryTotalPages] = useState(1);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [notificationItems, setNotificationItems] = useState([]);
+  const [serverNotifications, setServerNotifications] = useState([]);
+  const [unreadServerNotifs, setUnreadServerNotifs] = useState(0);
+  const [notifOpen, setNotifOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(() => localStorage.getItem('waynemart_delivery_sound') === 'true');
 
   const [otpInputs, setOtpInputs] = useState({});
@@ -299,15 +303,21 @@ function DeliveryPartnerApp() {
   }, []);
 
   useEffect(() => {
+    const onDocClick = () => setNotifOpen(false);
     const onKey = (e) => {
       if (e.key === 'Escape') {
+        setNotifOpen(false);
         setRejectOfferTarget(null);
         setIssueOrderTarget(null);
         setShowLocationHelpModal(false);
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    document.addEventListener('click', onDocClick);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('click', onDocClick);
+    };
   }, []);
 
   const loadDashboard = async ({ silent = false } = {}) => {
@@ -317,7 +327,16 @@ function DeliveryPartnerApp() {
     if (!silent) setLoadingDashboard(true);
     setLoadError('');
     try {
-      const res = await api.get('/delivery/dashboard', { signal: controller.signal });
+      const [res, notifRes] = await Promise.all([
+        api.get('/delivery/dashboard', { signal: controller.signal }),
+        !silent
+          ? api.get('/notifications', { signal: controller.signal }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (notifRes?.data?.data) {
+        setServerNotifications(notifRes.data.data.notifications || []);
+        setUnreadServerNotifs(notifRes.data.data.unreadCount || 0);
+      }
       const d = res.data.data;
       if (d.runtime) {
         setRuntimeConfig(d.runtime);
@@ -600,6 +619,15 @@ function DeliveryPartnerApp() {
       loadDashboard({ silent: true });
     };
 
+    const onServerNotif = (notif) => {
+      if (!notif?._id) return;
+      setServerNotifications((prev) =>
+        prev.some((n) => String(n._id) === String(notif._id)) ? prev : [notif, ...prev].slice(0, 40)
+      );
+      if (!notif.isRead) setUnreadServerNotifs((c) => c + 1);
+      if (notif.title) notify(`${notif.title}${notif.body ? ` — ${notif.body}` : ''}`);
+    };
+
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
     socket.on('delivery:connected', onRoomJoined);
@@ -610,6 +638,7 @@ function DeliveryPartnerApp() {
     socket.on('delivery:request:accepted', closeOffer);
     socket.on('delivery:availability_changed', onAvailabilityChanged);
     socket.on('dispatch:manual_assigned', onManualAssigned);
+    socket.on('notification:new', onServerNotif);
 
     return () => {
       socket.off('connect', onConnect);
@@ -622,6 +651,7 @@ function DeliveryPartnerApp() {
       socket.off('delivery:request:accepted', closeOffer);
       socket.off('delivery:availability_changed', onAvailabilityChanged);
       socket.off('dispatch:manual_assigned', onManualAssigned);
+      socket.off('notification:new', onServerNotif);
       socket.disconnect();
       socketRef.current = null;
       socketConnectedRef.current = false;
@@ -1302,6 +1332,36 @@ function DeliveryPartnerApp() {
     setActiveOrders([]);
     setOffers([]);
     setIncomingOffer(null);
+    setServerNotifications([]);
+    setUnreadServerNotifs(0);
+    setNotificationItems([]);
+    setNotifOpen(false);
+  };
+
+  const handleMarkNotifRead = async (id) => {
+    if (!id) return;
+    if (id === 'all') {
+      setServerNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      setUnreadServerNotifs(0);
+    } else {
+      let wasUnread = false;
+      setServerNotifications((prev) =>
+        prev.map((n) => {
+          if (String(n._id) === String(id)) {
+            if (!n.isRead) wasUnread = true;
+            return { ...n, isRead: true };
+          }
+          return n;
+        })
+      );
+      if (wasUnread) setUnreadServerNotifs((c) => Math.max(0, c - 1));
+    }
+    try {
+      const res = await api.patch(`/notifications/${id}/read`);
+      if (typeof res.data?.data?.unreadCount === 'number') setUnreadServerNotifs(res.data.data.unreadCount);
+    } catch {
+      // ignore notification sync error
+    }
   };
 
   const handleRegisterPartner = async (e) => {
@@ -1805,7 +1865,7 @@ function DeliveryPartnerApp() {
     { id: 'active', label: 'Active deliveries', icon: Truck, badge: activeOrders.length },
     { id: 'history', label: 'My deliveries', icon: History },
     { id: 'earnings', label: 'Earnings & payouts', icon: Wallet },
-    { id: 'notifications', label: 'Notifications', icon: Bell, badge: notificationItems.length },
+    { id: 'notifications', label: 'Notifications', icon: Bell, badge: unreadServerNotifs + notificationItems.length },
     { id: 'kyc', label: 'KYC documents', icon: BadgeCheck },
     { id: 'vehicle', label: 'My vehicle', icon: Bike },
     { id: 'profile', label: 'Profile', icon: UserRound },
@@ -1871,10 +1931,29 @@ function DeliveryPartnerApp() {
     : partner?.isOnline ? 'ONLINE' : 'OFFLINE';
   const formatMoney = (value) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(Number(value || 0));
   const activeNavItem = navigationItems.find((item) => item.id === tab) || navigationItems[0];
+  const combinedNotifications = useMemo(() => {
+    const merged = [
+      ...serverNotifications.map((n) => ({
+        ...n,
+        category: String(n.eventType || '').toUpperCase().includes('DISPATCH') ? 'dispatch' : 'system',
+        text: n.body || n.message || n.title || '',
+      })),
+      ...notificationItems.map((item) => ({
+        ...item,
+        title: item.category === 'dispatch' ? 'Live Dispatch Alert' : 'System Update',
+        eventType: item.category === 'dispatch' ? 'DISPATCH_ALERT' : 'SYSTEM',
+        isRead: true,
+      })),
+    ];
+    return merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }, [serverNotifications, notificationItems]);
+
   const filteredNotifications =
     notificationFilter === 'DISPATCH'
-      ? notificationItems.filter((n) => n.category === 'dispatch')
-      : notificationItems;
+      ? combinedNotifications.filter((n) => n.category === 'dispatch')
+      : notificationFilter === 'UNREAD'
+      ? combinedNotifications.filter((n) => !n.isRead)
+      : combinedNotifications;
 
   const renderOfferCard = (offer) => {
     const attempt = offer.attempts?.[offer.attempts.length - 1];
@@ -2349,6 +2428,20 @@ function DeliveryPartnerApp() {
                     : 'OFFLINE · Go Online'}
                 </motion.button>
 
+                <PanelNotificationBell
+                  open={notifOpen}
+                  onToggle={() => setNotifOpen((v) => !v)}
+                  onClose={() => setNotifOpen(false)}
+                  notifications={combinedNotifications}
+                  unreadCount={unreadServerNotifs}
+                  onMarkRead={handleMarkNotifRead}
+                  onMarkAllRead={() => handleMarkNotifRead('all')}
+                  onSelectNotification={() => {
+                    setNotifOpen(false);
+                    selectTab('notifications');
+                  }}
+                />
+
                 <div className="lg:hidden flex items-center gap-1.5">
                   <ThemeSwitcher />
                   <button
@@ -2385,11 +2478,7 @@ function DeliveryPartnerApp() {
             )}
 
             <main className="flex-1 px-3 sm:px-6 lg:px-8 py-5 max-w-[1280px] w-full mx-auto space-y-5 pb-20 lg:pb-10 min-w-0">
-              {toast && (
-                <div className="px-4 py-2.5 rounded-full text-xs font-bold text-white text-center shadow" style={{ backgroundColor: 'var(--bg-noir)' }}>
-                  {toast}
-                </div>
-              )}
+              <PanelToast message={toast} onDismiss={() => setToast('')} />
 
               {(gpsStatus.state === 'DENIED' ||
                 ((gpsStatus.state === 'UNAVAILABLE' || gpsStatus.state === 'TIMEOUT') && !deviceProfile.hasDedicatedGpsHardware)) && (
@@ -2975,43 +3064,85 @@ function DeliveryPartnerApp() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="font-editorial text-2xl font-bold">Dispatch &amp; System Notifications</h3>
-                      <p className="opacity-70 mt-0.5">Shows clean dispatch requests and delivery alerts (weak GPS retries stay in telemetry, not notification spam).</p>
+                      <p className="opacity-70 mt-0.5">Combines persisted account alerts and live session dispatch requests.</p>
                     </div>
-                    <div className="flex items-center gap-2">
-                      {['ALL', 'DISPATCH'].map((f) => (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {[
+                        { id: 'ALL', label: `All (${combinedNotifications.length})` },
+                        { id: 'UNREAD', label: `Unread (${unreadServerNotifs})` },
+                        { id: 'DISPATCH', label: 'Dispatch Only' },
+                      ].map((f) => (
                         <button
-                          key={f}
+                          key={f.id}
                           type="button"
-                          onClick={() => setNotificationFilter(f)}
+                          onClick={() => setNotificationFilter(f.id)}
                           className={`px-3 py-1.5 rounded-full font-bold cursor-pointer border ${
-                            notificationFilter === f ? 'bg-orange-500 text-white border-orange-500' : ''
+                            notificationFilter === f.id ? 'bg-orange-500 text-white border-orange-500' : ''
                           }`}
                         >
-                          {f === 'ALL' ? 'All' : 'Dispatch Only'}
+                          {f.label}
                         </button>
                       ))}
+                      {unreadServerNotifs > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleMarkNotifRead('all')}
+                          className="px-3 py-1.5 rounded-full font-bold bg-emerald-100 text-emerald-800 cursor-pointer"
+                        >
+                          Mark all read
+                        </button>
+                      )}
                       {notificationItems.length > 0 && (
                         <button
                           type="button"
                           onClick={() => setNotificationItems([])}
                           className="px-3 py-1.5 rounded-full font-bold border text-red-700 cursor-pointer"
                         >
-                          Clear All
+                          Clear Session
                         </button>
                       )}
                     </div>
                   </div>
                   {filteredNotifications.length === 0 ? (
                     <div className="p-8 text-center opacity-70 rounded-2xl" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                      No dispatch or operational notifications in this session yet.
+                      {notificationFilter === 'UNREAD'
+                        ? 'No unread notifications right now.'
+                        : 'No dispatch or operational notifications yet.'}
                     </div>
                   ) : (
-                    filteredNotifications.map((n) => (
-                      <div key={n.id} className="p-3.5 rounded-xl flex justify-between gap-2" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                        <span className="font-semibold">{n.text}</span>
-                        <span className="opacity-60 shrink-0">{new Date(n.createdAt).toLocaleTimeString()}</span>
-                      </div>
-                    ))
+                    <div className="space-y-2">
+                      {filteredNotifications.map((n) => {
+                        const { Icon, badgeBg } = getNotificationMeta(n.eventType || n.category);
+                        const unread = Boolean(n._id && !n.isRead);
+                        return (
+                          <button
+                            key={n._id || n.id}
+                            type="button"
+                            onClick={() => {
+                              if (unread) handleMarkNotifRead(n._id);
+                            }}
+                            className={`w-full text-left p-3.5 rounded-2xl flex items-start justify-between gap-3 border transition-colors cursor-pointer ${
+                              unread ? 'border-orange-400/50 bg-orange-500/10' : 'border-transparent opacity-85'
+                            }`}
+                            style={{ backgroundColor: unread ? undefined : 'var(--bg-elevated)' }}
+                          >
+                            <div className="flex items-start gap-3 min-w-0">
+                              <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${badgeBg}`}>
+                                <Icon className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-extrabold truncate">{n.title || 'Update'}</span>
+                                  {unread && <span className="w-2 h-2 rounded-full bg-orange-500 shrink-0" />}
+                                </div>
+                                <p className="opacity-85 leading-snug">{n.body || n.text || ''}</p>
+                              </div>
+                            </div>
+                            <span className="opacity-60 shrink-0 text-[11px]">{formatRelativeTime(n.createdAt)}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
               )}

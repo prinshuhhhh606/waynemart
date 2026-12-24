@@ -1649,6 +1649,78 @@ assert.equal(speedApproveRes.status, 200, JSON.stringify(speedApproveRes.body));
   assert.equal(afterStockList.body.data[0].availableStock, 12);
   const afterStockDetail = await request(app).get(`/api/v1/quick-commerce/products/${prodId}`).expect(200);
   assert.equal(afterStockDetail.body.data.product.availableStock, 12);
+
+  // Customer profile & notification preferences update (prevents privilege/wallet injection & duplicate phone)
+  const regCust2 = await request(app).post('/api/v1/auth/register').send({
+    name: 'Secondary Customer',
+    email: `chk2_${uniqueTag}@waynemart.com`,
+    phone: '9988776654',
+    password: 'Password@123',
+  });
+  assert.equal(regCust2.status, 201);
+
+  const dupPhoneRes = await request(app)
+    .patch('/api/v1/customer/profile')
+    .set('Authorization', `Bearer ${cTok}`)
+    .send({ phone: '9988776654' });
+  assert.equal(dupPhoneRes.status, 409);
+  assert.equal(dupPhoneRes.body.code, 'ACCOUNT_EXISTS');
+
+  const profUpRes = await request(app)
+    .patch('/api/v1/customer/profile')
+    .set('Authorization', `Bearer ${cTok}`)
+    .send({
+      name: 'Updated Checkout Verifier',
+      phone: '9988776655',
+      role: 'ADMIN',
+      walletBalance: 999999,
+      notificationPreferences: { email: false, whatsapp: true, inApp: true, push: true, sms: false },
+    });
+  assert.equal(profUpRes.status, 200, JSON.stringify(profUpRes.body));
+  assert.equal(profUpRes.body.data.user.name, 'Updated Checkout Verifier');
+  assert.equal(profUpRes.body.data.user.phone, '9988776655');
+  assert.equal(profUpRes.body.data.user.role, 'CUSTOMER');
+  assert.equal(profUpRes.body.data.user.notificationPreferences.email, false);
+  assert.equal(profUpRes.body.data.user.notificationPreferences.whatsapp, true);
+
+  // Password change validation + re-login check
+  const badPwdRes = await request(app)
+    .patch('/api/v1/customer/password')
+    .set('Authorization', `Bearer ${cTok}`)
+    .send({ currentPassword: 'WrongPassword@1', newPassword: 'UpdatedPass@123' });
+  assert.equal(badPwdRes.status, 400);
+  assert.equal(badPwdRes.body.code, 'INVALID_CURRENT_PASSWORD');
+
+  await request(app)
+    .patch('/api/v1/customer/password')
+    .set('Authorization', `Bearer ${cTok}`)
+    .send({ currentPassword: 'Password@123', newPassword: 'UpdatedPass@123' })
+    .expect(200);
+
+  await request(app)
+    .post('/api/v1/auth/login')
+    .send({ identifier: `chk_${uniqueTag}@waynemart.com`, password: 'UpdatedPass@123', portal: 'customer' })
+    .expect(200);
+
+  // Notification read endpoint returns updated unreadCount (0 after mark-all)
+  const notifBefore = await request(app)
+    .get('/api/v1/notifications')
+    .set('Authorization', `Bearer ${cTok}`)
+    .expect(200);
+  assert.ok(Array.isArray(notifBefore.body.data.notifications));
+  assert.equal(typeof notifBefore.body.data.unreadCount, 'number');
+
+  const markAllRes = await request(app)
+    .patch('/api/v1/notifications/all/read')
+    .set('Authorization', `Bearer ${cTok}`)
+    .expect(200);
+  assert.equal(markAllRes.body.data.unreadCount, 0);
+
+  const notifAfter = await request(app)
+    .get('/api/v1/notifications')
+    .set('Authorization', `Bearer ${cTok}`)
+    .expect(200);
+  assert.equal(notifAfter.body.data.unreadCount, 0);
 });
 
 

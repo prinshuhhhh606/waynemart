@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { io } from 'socket.io-client';
 import {
@@ -27,7 +27,9 @@ import {
 import { api, SOCKET_URL, CUSTOMER_PORTAL_URL, resolveMediaUrl } from './lib/api.js';
 import { ThemeProvider, ThemeSwitcher } from './context/ThemeContext.jsx';
 import { AdminDashboardSkeleton, ApiErrorBanner, useDelayedLoading } from './components/Skeleton.jsx';
-import AdminLocationMap from './components/AdminLocationMap.jsx';
+import { PanelNotificationBell, PanelToast } from './components/PanelNotificationWidget.jsx';
+
+const AdminLocationMap = lazy(() => import('./components/AdminLocationMap.jsx'));
 
 function consumeSsoHash(tokenKey, refreshKey) {
   try {
@@ -62,6 +64,10 @@ function AdminCommandCenter() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toast, setToast] = useState('');
+  const [notifications, setNotifications] = useState([]);
+  const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const toastTimerRef = useRef(null);
   const [staffList, setStaffList] = useState([]);
   const [staffForm, setStaffForm] = useState({
     name: '',
@@ -114,18 +120,29 @@ function AdminCommandCenter() {
 
   const notify = (m) => {
     setToast(m);
-    setTimeout(() => setToast(''), 3000);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast('');
+    }, 3400);
   };
 
   useEffect(() => {
+    const onDocClick = () => setNotifOpen(false);
     const onKey = (e) => {
       if (e.key === 'Escape') {
+        setNotifOpen(false);
         setPreviewProduct(null);
         setRejectProductTarget(null);
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    document.addEventListener('click', onDocClick);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('click', onDocClick);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
   }, []);
 
   const switchPanelMode = (nextMode) => {
@@ -198,6 +215,7 @@ function AdminCommandCenter() {
         api.get('/support/tickets', sig),
         api.get('/admin/products/history', sig),
         api.get('/admin/cities', sig),
+        api.get('/notifications', sig),
       ]);
       if (controller.signal.aborted) return;
       const fulfilledCount = results.filter((r) => r.status === 'fulfilled').length;
@@ -235,6 +253,10 @@ function AdminCommandCenter() {
       setConfig(val(11, null));
       setTickets(val(12, []));
       if (results[13].status === 'fulfilled') setProductHistory(results[13].value.data.data || { auditEntries: [], recentProducts: [] });
+      if (results[15]?.status === 'fulfilled') {
+        setNotifications(results[15].value.data?.data?.notifications || []);
+        setUnreadNotifs(results[15].value.data?.data?.unreadCount || 0);
+      }
 
       if ((activeUser || user)?.role === 'SUPER_ADMIN') {
         const [audRes, staffRes] = await Promise.allSettled([
@@ -317,6 +339,14 @@ function AdminCommandCenter() {
     });
     socket.on('dispatch:monitor_update', () => {
       refreshDispatchMonitorOnly();
+    });
+    socket.on('notification:new', (notif) => {
+      if (!notif?._id) return;
+      setNotifications((prev) =>
+        prev.some((n) => String(n._id) === String(notif._id)) ? prev : [notif, ...prev].slice(0, 40)
+      );
+      if (!notif.isRead) setUnreadNotifs((c) => c + 1);
+      if (notif.title) notify(`${notif.title}${notif.body ? ` — ${notif.body}` : ''}`);
     });
     socket.on('delivery:availability_changed', (payload) => {
       if (payload?.partnerId) {
@@ -404,6 +434,35 @@ function AdminCommandCenter() {
     setUser(null);
     setOverview(null);
     setStaffList([]);
+    setNotifications([]);
+    setUnreadNotifs(0);
+    setNotifOpen(false);
+  };
+
+  const handleMarkNotifRead = async (id) => {
+    if (!id) return;
+    if (id === 'all') {
+      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      setUnreadNotifs(0);
+    } else {
+      let wasUnread = false;
+      setNotifications((prev) =>
+        prev.map((n) => {
+          if (String(n._id) === String(id)) {
+            if (!n.isRead) wasUnread = true;
+            return { ...n, isRead: true };
+          }
+          return n;
+        })
+      );
+      if (wasUnread) setUnreadNotifs((c) => Math.max(0, c - 1));
+    }
+    try {
+      const res = await api.patch(`/notifications/${id}/read`);
+      if (typeof res.data?.data?.unreadCount === 'number') setUnreadNotifs(res.data.data.unreadCount);
+    } catch {
+      // ignore notification sync error
+    }
   };
 
   const handleCreateStaff = async (e) => {
@@ -799,6 +858,24 @@ function AdminCommandCenter() {
           >
             Storefront ↗
           </a>
+          <PanelNotificationBell
+            open={notifOpen}
+            onToggle={() => setNotifOpen((v) => !v)}
+            onClose={() => setNotifOpen(false)}
+            notifications={notifications}
+            unreadCount={unreadNotifs}
+            onMarkRead={handleMarkNotifRead}
+            onMarkAllRead={() => handleMarkNotifRead('all')}
+            onSelectNotification={(n) => {
+              setNotifOpen(false);
+              const t = String(n?.eventType || '').toUpperCase();
+              if (t.includes('PRODUCT')) setTab('products');
+              else if (t.includes('SELLER') || t.includes('STORE')) setTab('sellers');
+              else if (t.includes('DISPATCH')) setTab('dispatch');
+              else if (t.includes('ORDER')) setTab('orders');
+            }}
+            subtitle="Command, approvals & escalations"
+          />
           <ThemeSwitcher />
           <button
             onClick={handleLogout}
@@ -810,11 +887,7 @@ function AdminCommandCenter() {
         </div>
       </header>
 
-      {toast && (
-        <div className="fixed top-20 right-5 z-50 px-4 py-2.5 rounded-full text-xs font-bold text-white shadow-xl" style={{ backgroundColor: 'var(--bg-noir)' }}>
-          {toast}
-        </div>
-      )}
+      <PanelToast message={toast} onDismiss={() => setToast('')} />
 
       <div className="flex-1 flex">
         <aside
@@ -1053,7 +1126,22 @@ function AdminCommandCenter() {
                   <option value="REJECTED">Rejected</option>
                 </select>
               </div>
-              {filteredSellers.some((store) => store.location?.coordinates?.length === 2) && <AdminLocationMap locations={filteredSellers.filter((store) => store.location?.coordinates?.length === 2).map((store) => ({ id: store._id, type: 'STORE', name: store.name, address: store.address, coordinates: store.location.coordinates, status: `${store.status} · ${store.addressVerified ? 'GPS VERIFIED' : 'GPS PENDING'}` }))} />}
+              {filteredSellers.some((store) => store.location?.coordinates?.length === 2) && (
+                <Suspense fallback={<div className="h-72 rounded-2xl animate-pulse" style={{ backgroundColor: 'var(--bg-elevated)' }} />}>
+                  <AdminLocationMap
+                    locations={filteredSellers
+                      .filter((store) => store.location?.coordinates?.length === 2)
+                      .map((store) => ({
+                        id: store._id,
+                        type: 'STORE',
+                        name: store.name,
+                        address: store.address,
+                        coordinates: store.location.coordinates,
+                        status: `${store.status} · ${store.addressVerified ? 'GPS VERIFIED' : 'GPS PENDING'}`,
+                      }))}
+                  />
+                </Suspense>
+              )}
               {filteredSellers.map((s) => (
                 <div key={s._id} className="themed-card rounded-[26px] p-5 flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -1379,7 +1467,9 @@ function AdminCommandCenter() {
               <h2 className="font-editorial text-3xl font-bold">Location Monitoring</h2>
               <div className="flex flex-wrap gap-3">{[['CUSTOMER','Customers'],['STORE','Stores'],['RIDER','Delivery Boys']].map(([key,label]) => <label key={key} className="flex items-center gap-2 rounded-full border px-3 py-2 text-sm"><input type="checkbox" checked={locationFilters[key]} onChange={e => setLocationFilters(v => ({...v,[key]:e.target.checked}))}/>{label}</label>)}</div>
               <div className="flex flex-wrap gap-4 text-xs"><span className="text-blue-700">● Customer</span><span className="text-green-700">● Seller / Store</span><span className="text-orange-600">● Online rider</span><span className="text-gray-500">● Offline / stale last known</span></div>
-              <AdminLocationMap locations={locationData.filter(x=>locationFilters[x.type])} />
+              <Suspense fallback={<div className="h-80 rounded-2xl animate-pulse" style={{ backgroundColor: 'var(--bg-elevated)' }} />}>
+                <AdminLocationMap locations={locationData.filter(x=>locationFilters[x.type])} />
+              </Suspense>
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{locationData.filter(x=>locationFilters[x.type]).map(x=>{const c=x.coordinates || x.lastKnownCoordinates; const colors={CUSTOMER:'#2563eb',STORE:'#16a34a',RIDER:'#f97316'}; return <article key={`${x.type}-${x.id}`} className="themed-card rounded-2xl p-4 border-l-4" style={{borderLeftColor:colors[x.type]}}><div className="font-bold">{x.name} <span className="text-xs opacity-70">{x.type}</span></div><p className="text-sm">{x.address?.line1 || x.address?.street || x.address?.city || ''}</p><p className="text-xs opacity-75">{c ? `${c[1].toFixed(5)}, ${c[0].toFixed(5)}` : 'Coordinates unavailable'} · {x.status}{x.gpsFresh === false ? ' · Stale GPS (not live)' : ''}</p>{x.type==='RIDER' && <p className="text-xs opacity-70">Accuracy: {x.accuracyMeters ?? 'unknown'} m · Updated: {x.updatedAt ? new Date(x.updatedAt).toLocaleString() : 'never'}</p>}{x.orderNumber && <p className="text-xs">Order #{x.orderNumber}</p>}</article>})}</div>
               <p className="text-xs opacity-70">Data refreshes every 15 seconds and on rider location events. Stale rider coordinates are labeled offline and are never presented as live.</p>
             </section>

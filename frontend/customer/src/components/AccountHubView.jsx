@@ -1,5 +1,24 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
-import { Wallet, Award, Crown, MapPin, MessageSquare, Trash2, Plus, Heart, Download, Edit3, Star } from 'lucide-react';
+import {
+  Wallet,
+  Award,
+  Crown,
+  MapPin,
+  MessageSquare,
+  Trash2,
+  Plus,
+  Heart,
+  Download,
+  Edit3,
+  Star,
+  User as UserIcon,
+  Camera,
+  Lock,
+  Bell,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+} from 'lucide-react';
 import { api, resolveMediaUrl } from '../lib/api.js';
 import { DEFAULT_STALE_MS, dedupedFetch, getCacheEntry, optimizeImageUrl } from '../lib/fastCache.js';
 import { AccountHubSkeleton, ApiErrorBanner, SkeletonBox, useDelayedLoading } from './Skeleton.jsx';
@@ -48,6 +67,132 @@ export function AccountHubView({
   const [hubError, setHubError] = useState('');
   const hubAbortRef = useRef(null);
   const showSkeleton = useDelayedLoading(loadingHub, Boolean(walletData), 120);
+
+  const [profileForm, setProfileForm] = useState(() => ({
+    name: user?.name || '',
+    phone: user?.phone || '',
+    avatarFile: null,
+    avatarPreview: user?.avatar ? resolveMediaUrl(user.avatar) : '',
+    removeAvatar: false,
+    notificationPreferences: {
+      inApp: user?.notificationPreferences?.inApp !== false,
+      push: user?.notificationPreferences?.push !== false,
+      email: user?.notificationPreferences?.email !== false,
+      sms: user?.notificationPreferences?.sms !== false,
+      whatsapp: Boolean(user?.notificationPreferences?.whatsapp),
+    },
+  }));
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState('');
+  const [profileSuccess, setProfileSuccess] = useState('');
+
+  const [showPasswordForm, setShowPasswordForm] = useState(false);
+  const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [showPwdFields, setShowPwdFields] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordMsg, setPasswordMsg] = useState({ error: '', success: '' });
+
+  useEffect(() => {
+    setProfileForm((prev) => ({
+      ...prev,
+      name: user?.name || '',
+      phone: user?.phone || '',
+      avatarFile: null,
+      avatarPreview: user?.avatar ? resolveMediaUrl(user.avatar) : '',
+      removeAvatar: false,
+      notificationPreferences: {
+        inApp: user?.notificationPreferences?.inApp !== false,
+        push: user?.notificationPreferences?.push !== false,
+        email: user?.notificationPreferences?.email !== false,
+        sms: user?.notificationPreferences?.sms !== false,
+        whatsapp: Boolean(user?.notificationPreferences?.whatsapp),
+      },
+    }));
+  }, [user?.id, user?.name, user?.phone, user?.avatar, user?.notificationPreferences]);
+
+  const handleAvatarFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp', 'image/jpg'].includes(file.type)) {
+      setProfileError('Please upload a JPG, PNG, or WebP profile photo.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setProfileError('Profile photo must be smaller than 5 MB.');
+      return;
+    }
+    setProfileError('');
+    setProfileForm((prev) => ({
+      ...prev,
+      avatarFile: file,
+      avatarPreview: URL.createObjectURL(file),
+      removeAvatar: false,
+    }));
+  };
+
+  const handleSaveProfile = async (e) => {
+    e.preventDefault();
+    setProfileError('');
+    setProfileSuccess('');
+    const cleanName = profileForm.name.trim();
+    if (cleanName.length < 2) {
+      setProfileError('Full name must be at least 2 characters.');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      let res;
+      if (profileForm.avatarFile) {
+        const fd = new FormData();
+        fd.append('name', cleanName);
+        fd.append('phone', profileForm.phone.trim());
+        fd.append('notificationPreferences', JSON.stringify(profileForm.notificationPreferences));
+        fd.append('avatar', profileForm.avatarFile);
+        res = await api.patch('/customer/profile', fd);
+      } else {
+        res = await api.patch('/customer/profile', {
+          name: cleanName,
+          phone: profileForm.phone.trim(),
+          ...(profileForm.removeAvatar ? { removeAvatar: true } : {}),
+          notificationPreferences: profileForm.notificationPreferences,
+        });
+      }
+      const updatedUser = res.data?.data?.user;
+      if (updatedUser) onUserUpdated(updatedUser);
+      setProfileSuccess(res.data?.message || 'Profile updated successfully!');
+      setMsg('Profile details saved');
+    } catch (err) {
+      setProfileError(err?.response?.data?.message || 'Could not update profile');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    setPasswordMsg({ error: '', success: '' });
+    if (passwordForm.newPassword.length < 6) {
+      setPasswordMsg({ error: 'New password must be at least 6 characters.', success: '' });
+      return;
+    }
+    if (passwordForm.newPassword !== passwordForm.confirmPassword) {
+      setPasswordMsg({ error: 'New password and confirmation do not match.', success: '' });
+      return;
+    }
+    setSavingPassword(true);
+    try {
+      const res = await api.patch('/customer/password', {
+        currentPassword: passwordForm.currentPassword,
+        newPassword: passwordForm.newPassword,
+      });
+      setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setPasswordMsg({ error: '', success: res.data?.message || 'Password updated successfully.' });
+    } catch (err) {
+      setPasswordMsg({ error: err?.response?.data?.message || 'Password update failed.', success: '' });
+    } finally {
+      setSavingPassword(false);
+    }
+  };
 
   const loadHub = async (forceRefresh = false) => {
     hubAbortRef.current?.abort();
@@ -265,10 +410,220 @@ export function AccountHubView({
   return (
     <div className="space-y-6">
       {msg && (
-        <div className="p-3 rounded-2xl text-xs font-bold text-white" style={{ backgroundColor: 'var(--botanical)' }}>
-          {msg}
+        <div className="p-3 rounded-2xl text-xs font-bold text-white flex items-center gap-2" style={{ backgroundColor: 'var(--botanical)' }}>
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{msg}</span>
         </div>
       )}
+
+      <section id="customer-profile-card" className="themed-card rounded-[28px] p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b pb-4" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="relative w-16 h-16 rounded-2xl overflow-hidden bg-[#FFF2EB] text-[#FF5200] flex items-center justify-center font-extrabold text-xl shrink-0 border border-[#FF5200]/20">
+              {profileForm.avatarPreview && !profileForm.removeAvatar ? (
+                <img src={profileForm.avatarPreview} alt={user?.name || 'Profile'} className="w-full h-full object-cover" />
+              ) : (
+                <span>{(user?.name || 'W').slice(0, 2).toUpperCase()}</span>
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-editorial text-2xl sm:text-3xl font-bold truncate">{user?.name}</h2>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800">
+                  {user?.loyaltyTier || 'BRONZE'} MEMBER
+                </span>
+              </div>
+              <p className="text-xs opacity-70 truncate">
+                {user?.email} {user?.phone ? `• ${user.phone}` : '• No mobile added'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowPasswordForm((v) => !v);
+              setPasswordMsg({ error: '', success: '' });
+            }}
+            className="px-4 py-2 rounded-full text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer hover:bg-black/5"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <Lock className="w-3.5 h-3.5" />
+            {showPasswordForm ? 'Hide Password Form' : 'Change Password'}
+          </button>
+        </div>
+
+        <form onSubmit={handleSaveProfile} className="space-y-4">
+          {profileError && (
+            <div className="p-3 rounded-xl bg-red-100 text-red-800 text-xs font-semibold">{profileError}</div>
+          )}
+          {profileSuccess && (
+            <div className="p-3 rounded-xl bg-emerald-100 text-emerald-900 text-xs font-semibold flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{profileSuccess}</span>
+            </div>
+          )}
+
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider opacity-70 mb-1">Full Name *</label>
+              <div className="relative">
+                <UserIcon className="w-3.5 h-3.5 opacity-50 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  required
+                  minLength={2}
+                  maxLength={80}
+                  value={profileForm.name}
+                  onChange={(e) => setProfileForm((prev) => ({ ...prev, name: e.target.value }))}
+                  placeholder="Your full name"
+                  className="w-full pl-9 pr-3 py-2.5 rounded-xl text-xs border"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider opacity-70 mb-1">Mobile Number</label>
+              <input
+                value={profileForm.phone}
+                onChange={(e) => setProfileForm((prev) => ({ ...prev, phone: e.target.value.replace(/[^\d+]/g, '').slice(0, 12) }))}
+                placeholder="10-digit mobile number"
+                className="w-full px-3.5 py-2.5 rounded-xl text-xs border"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider opacity-70 mb-1">Email Address (Verified)</label>
+              <input
+                readOnly
+                disabled
+                value={user?.email || ''}
+                className="w-full px-3.5 py-2.5 rounded-xl text-xs border opacity-65 cursor-not-allowed bg-black/5"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl border" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-bold border bg-white cursor-pointer hover:bg-black/5">
+                <Camera className="w-3.5 h-3.5 text-[#FF5200]" />
+                <span>Upload Photo</span>
+                <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleAvatarFileChange} className="hidden" />
+              </label>
+              {profileForm.avatarPreview && !profileForm.removeAvatar && (
+                <button
+                  type="button"
+                  onClick={() => setProfileForm((prev) => ({ ...prev, avatarFile: null, avatarPreview: '', removeAvatar: true }))}
+                  className="px-3 py-2 rounded-full text-xs font-bold text-rose-600 hover:bg-rose-50 cursor-pointer"
+                >
+                  Remove Photo
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold opacity-75 inline-flex items-center gap-1 mr-1">
+                <Bell className="w-3.5 h-3.5" /> Alerts:
+              </span>
+              {[
+                { key: 'inApp', label: 'In-App' },
+                { key: 'push', label: 'Push' },
+                { key: 'email', label: 'Email' },
+                { key: 'sms', label: 'SMS' },
+                { key: 'whatsapp', label: 'WhatsApp' },
+              ].map((pref) => {
+                const active = Boolean(profileForm.notificationPreferences?.[pref.key]);
+                return (
+                  <button
+                    key={pref.key}
+                    type="button"
+                    onClick={() =>
+                      setProfileForm((prev) => ({
+                        ...prev,
+                        notificationPreferences: {
+                          ...prev.notificationPreferences,
+                          [pref.key]: !active,
+                        },
+                      }))
+                    }
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer border transition-colors ${
+                      active ? 'bg-[#02060C] text-white border-[#02060C]' : 'bg-white text-[#3D4152] border-[#E2E2E7]'
+                    }`}
+                  >
+                    {pref.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={savingProfile}
+              className="px-6 py-2.5 rounded-full text-xs font-extrabold text-white cursor-pointer disabled:opacity-60"
+              style={{ backgroundColor: 'var(--bg-accent)' }}
+            >
+              {savingProfile ? 'Saving Profile...' : 'Save Profile Changes'}
+            </button>
+          </div>
+        </form>
+
+        {showPasswordForm && (
+          <form onSubmit={handleChangePassword} className="pt-4 border-t space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-extrabold uppercase tracking-wider opacity-75">Update Account Password</span>
+              <button
+                type="button"
+                onClick={() => setShowPwdFields((v) => !v)}
+                className="text-xs font-bold inline-flex items-center gap-1 opacity-70 hover:opacity-100 cursor-pointer"
+              >
+                {showPwdFields ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                {showPwdFields ? 'Hide' : 'Show'}
+              </button>
+            </div>
+            {passwordMsg.error && <div className="p-2.5 rounded-xl bg-red-100 text-red-800 text-xs font-semibold">{passwordMsg.error}</div>}
+            {passwordMsg.success && <div className="p-2.5 rounded-xl bg-emerald-100 text-emerald-900 text-xs font-semibold">{passwordMsg.success}</div>}
+            <div className="grid sm:grid-cols-3 gap-2.5">
+              <input
+                required
+                type={showPwdFields ? 'text' : 'password'}
+                placeholder="Current Password *"
+                value={passwordForm.currentPassword}
+                onChange={(e) => setPasswordForm((prev) => ({ ...prev, currentPassword: e.target.value }))}
+                className="px-3.5 py-2.5 rounded-xl text-xs border"
+              />
+              <input
+                required
+                minLength={6}
+                type={showPwdFields ? 'text' : 'password'}
+                placeholder="New Password (min 6) *"
+                value={passwordForm.newPassword}
+                onChange={(e) => setPasswordForm((prev) => ({ ...prev, newPassword: e.target.value }))}
+                className="px-3.5 py-2.5 rounded-xl text-xs border"
+              />
+              <input
+                required
+                minLength={6}
+                type={showPwdFields ? 'text' : 'password'}
+                placeholder="Confirm New Password *"
+                value={passwordForm.confirmPassword}
+                onChange={(e) => setPasswordForm((prev) => ({ ...prev, confirmPassword: e.target.value }))}
+                className="px-3.5 py-2.5 rounded-xl text-xs border"
+              />
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingPassword}
+                className="px-5 py-2 rounded-full text-xs font-extrabold text-white cursor-pointer disabled:opacity-60"
+                style={{ backgroundColor: 'var(--bg-noir)' }}
+              >
+                {savingPassword ? 'Updating...' : 'Update Password'}
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
 
       <div className="grid md:grid-cols-3 gap-4">
         <div className="themed-card rounded-[28px] p-5 space-y-3">
