@@ -110,7 +110,22 @@ export function OrdersView({ onRefreshCart, onOpenCart }) {
     const onStatus = () => fetchOrders(true);
     const onAssigned = () => fetchOrders(true);
     const onLocation = (payload) => {
-      setLiveCoords((prev) => ({ ...prev, [payload.orderId]: payload.coordinates }));
+      if (!payload?.orderId) return;
+      if (Array.isArray(payload.coordinates) && payload.coordinates.length === 2) {
+        setLiveCoords((prev) => ({ ...prev, [payload.orderId]: payload.coordinates }));
+      }
+      setOrders((prev) =>
+        prev.map((o) =>
+          String(o._id) === String(payload.orderId)
+            ? {
+                ...o,
+                status: payload.status || o.status,
+                estimatedMinutes: payload.estimatedMinutes ?? o.estimatedMinutes,
+                trackingMeta: payload.trackingMeta ? { ...(o.trackingMeta || {}), ...payload.trackingMeta } : o.trackingMeta,
+              }
+            : o
+        )
+      );
     };
     socket.on('order:status_updated', onStatus);
     socket.on('order:delivery_assigned', onAssigned);

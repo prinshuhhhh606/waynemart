@@ -226,6 +226,7 @@ export function LiveTrackingModal({ orderId, onClose }) {
                         storeLocation={data.storeLocation}
                         customerLocation={data.customerLocation}
                         riderLocation={data.riderLocation}
+                        lastLocationUpdatedAt={data.lastLocationUpdatedAt}
                         routePolyline={data.routePolyline || []}
                         heightClass="h-56 sm:h-72 lg:h-80"
                       />
@@ -233,9 +234,19 @@ export function LiveTrackingModal({ orderId, onClose }) {
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                       <div className="p-3 rounded-2xl border" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-                        <div className="opacity-70 text-[11px]">Remaining Distance</div>
+                        <div className="opacity-70 text-[11px]">
+                          {['RIDER_HEADING_TO_SELLER', 'RIDER_ARRIVED_AT_SELLER'].includes(data.trackingPhase)
+                            ? 'Rider to Store'
+                            : 'Remaining Distance'}
+                        </div>
                         <div className="font-extrabold text-sm mt-0.5">
-                          {data.riderToCustomerKm !== null ? `${data.riderToCustomerKm} km` : 'Calculating...'}
+                          {['RIDER_HEADING_TO_SELLER', 'RIDER_ARRIVED_AT_SELLER'].includes(data.trackingPhase)
+                            ? data.riderToStoreKm !== null
+                              ? `${data.riderToStoreKm} km to store`
+                              : 'Heading to store...'
+                            : data.riderToCustomerKm !== null
+                            ? `${data.riderToCustomerKm} km`
+                            : 'Calculating...'}
                         </div>
                       </div>
                       <div className="p-3 rounded-2xl border" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>

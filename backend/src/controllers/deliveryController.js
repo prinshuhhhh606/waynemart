@@ -470,7 +470,7 @@ async function getDeliveryDashboard(req, res, next) {
         status: { $in: ['READY_FOR_PICKUP', 'PICKED_UP', 'OUT_FOR_DELIVERY'] },
       })
         .select(
-          'orderNumber status estimatedMinutes priceSnapshot.grandTotal priceSnapshot.deliveryFeeEarning deliveryAddress.line1 deliveryAddress.city deliveryAddress.location deliveryAddress.phone deliveryAddress.contactlessDelivery store paymentMethod trackingMeta.trackingPhase trackingMeta.routePolyline trackingMeta.routeProvider trackingMeta.riderToStoreKm trackingMeta.riderToStoreEtaMin trackingMeta.riderToCustomerKm trackingMeta.riderToCustomerEtaMin createdAt'
+          'orderNumber status estimatedMinutes priceSnapshot.grandTotal priceSnapshot.deliveryFeeEarning deliveryAddress.line1 deliveryAddress.city deliveryAddress.location deliveryAddress.phone deliveryAddress.contactlessDelivery store paymentMethod trackingMeta.trackingPhase trackingMeta.routePolyline trackingMeta.routeProvider trackingMeta.riderToStoreKm trackingMeta.riderToStoreEtaMin trackingMeta.riderToCustomerKm trackingMeta.riderToCustomerEtaMin trackingMeta.lastLocationUpdatedAt createdAt'
         )
         .populate('store', 'name address location phone')
         .sort({ createdAt: -1 })
@@ -1158,6 +1158,7 @@ async function verifyPickup(req, res, next) {
     });
 
     if (ioInstance) {
+      const storeRoomId = order.store?._id || order.store;
       const payload = {
         orderId: order._id,
         status: order.status,
@@ -1167,8 +1168,11 @@ async function verifyPickup(req, res, next) {
       ioInstance.to(`order:${order._id}`).emit('order:status_updated', payload);
       ioInstance.to(`order:${order._id}`).emit('ORDER_PICKED_UP', payload);
       ioInstance.to(`order:${order._id}`).emit('delivery:pickup:verified', payload);
-      ioInstance.to(`store:${order.store}`).emit('order:updated', payload);
-      ioInstance.to(`store:${order.store}`).emit('delivery:pickup:verified', payload);
+      if (storeRoomId) {
+        ioInstance.to(`store:${storeRoomId}`).emit('order:updated', payload);
+        ioInstance.to(`store:${storeRoomId}`).emit('delivery:pickup:verified', payload);
+      }
+      ioInstance.to(`delivery:${req.deliveryPartner._id}`).emit('delivery:pickup:verified', payload);
     }
 
     sendNotification({
@@ -1287,11 +1291,19 @@ async function confirmDelivery(req, res, next) {
     });
 
     if (ioInstance) {
-      ioInstance.to(`order:${order._id}`).emit('order:status_updated', {
+      const storeRoomId = order.store?._id || order.store;
+      const deliveredPayload = {
         orderId: order._id,
         status: 'DELIVERED',
         deliveredAt: order.deliveredAt,
-      });
+        trackingMeta: order.trackingMeta,
+      };
+      ioInstance.to(`order:${order._id}`).emit('order:status_updated', deliveredPayload);
+      if (storeRoomId) {
+        ioInstance.to(`store:${storeRoomId}`).emit('order:updated', deliveredPayload);
+        ioInstance.to(`store:${storeRoomId}`).emit('order:status_updated', deliveredPayload);
+      }
+      ioInstance.to(`delivery:${partner._id}`).emit('order:status_updated', deliveredPayload);
     }
 
     sendNotification({

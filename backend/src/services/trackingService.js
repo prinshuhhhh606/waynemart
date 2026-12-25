@@ -240,16 +240,28 @@ async function updateOrderTrackingTelemetry({ order, riderCoords, updatedAt = ne
       trackingMeta: order.trackingMeta,
       estimatedMinutes: totalEtaMin,
     };
+    const storeRoomId = order.store?._id || order.store;
+    const riderRoomId = order.deliveryPartner?._id || order.deliveryPartner;
     ioInstance.to(`order:${order._id}`).emit('delivery:location_update', payload);
     ioInstance.to(`order:${order._id}`).emit('delivery:rider:location', payload);
     ioInstance.to(`order:${order._id}`).emit('RIDER_LOCATION_UPDATED', payload);
-    ioInstance.to(`store:${order.store?._id || order.store}`).emit('delivery:location_update', payload);
-    ioInstance.to(`store:${order.store?._id || order.store}`).emit('delivery:rider:location', payload);
-    ioInstance.to(`store:${order.store?._id || order.store}`).emit('RIDER_LOCATION_UPDATED', payload);
+    if (storeRoomId) {
+      ioInstance.to(`store:${storeRoomId}`).emit('delivery:location_update', payload);
+      ioInstance.to(`store:${storeRoomId}`).emit('delivery:rider:location', payload);
+      ioInstance.to(`store:${storeRoomId}`).emit('RIDER_LOCATION_UPDATED', payload);
+    }
+    if (riderRoomId) {
+      ioInstance.to(`delivery:${riderRoomId}`).emit('delivery:location_update', payload);
+    }
     if (trackingPhase === 'RIDER_ARRIVED_AT_SELLER' && previousTrackingPhase !== trackingPhase) {
       const arrivedPayload = { orderId: String(order._id), orderNumber: order.orderNumber, updatedAt };
       ioInstance.to(`order:${order._id}`).emit('delivery:pickup:arrived', arrivedPayload);
-      ioInstance.to(`store:${order.store?._id || order.store}`).emit('delivery:pickup:arrived', arrivedPayload);
+      if (storeRoomId) {
+        ioInstance.to(`store:${storeRoomId}`).emit('delivery:pickup:arrived', arrivedPayload);
+      }
+      if (riderRoomId) {
+        ioInstance.to(`delivery:${riderRoomId}`).emit('delivery:pickup:arrived', arrivedPayload);
+      }
     }
   }
 

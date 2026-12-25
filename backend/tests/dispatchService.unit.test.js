@@ -9,6 +9,8 @@ const {
   computeRouteStats,
   reverseGeocodeWithMapbox,
   getOrderTrackingSnapshot,
+  setTrackingSocketIo,
+  updateOrderTrackingTelemetry,
 } = require('../src/services/trackingService');
 
 test('nearby rider discovery applies the strict 10 km and live-verified eligibility filters in production', async (t) => {
@@ -394,4 +396,50 @@ test('respondToAssignment handles duplicate ACCEPT idempotently for assigned rid
     () => respondToAssignment({ assignmentId: 'assign-2', partnerId: 'partner-same', decision: 'ACCEPT' }),
     (err) => err.status === 409 && err.code === 'OFFER_EXPIRED'
   );
+});
+
+test('updateOrderTrackingTelemetry broadcasts live rider coordinates to customer, seller store, and rider rooms', async (t) => {
+  const prevFetch = global.fetch;
+  const emitted = [];
+  setTrackingSocketIo({
+    to: (room) => ({
+      emit: (event, payload) => emitted.push({ room, event, payload }),
+    }),
+  });
+  global.fetch = async () => ({ ok: false, json: async () => ({}) });
+
+  t.after(() => {
+    setTrackingSocketIo(null);
+    global.fetch = prevFetch;
+  });
+
+  const orderDoc = {
+    _id: 'ord-track-1',
+    orderNumber: 'WM-LIVE-1',
+    status: 'READY_FOR_PICKUP',
+    deliveryPartner: 'rider-track-1',
+    store: {
+      _id: 'store-track-1',
+      name: 'WayneMart Live Store',
+      location: { coordinates: [77.6408, 12.9784] },
+      prepTimeMinutes: 5,
+    },
+    deliveryAddress: {
+      location: { coordinates: [77.6508, 12.9884] },
+    },
+    trackingMeta: {},
+    save: async () => orderDoc,
+  };
+
+  const meta = await updateOrderTrackingTelemetry({
+    order: orderDoc,
+    riderCoords: [77.6412, 12.9788],
+    updatedAt: new Date('2026-12-25T06:00:00.000Z'),
+  });
+
+  assert.equal(meta.trackingPhase, 'RIDER_HEADING_TO_SELLER');
+  assert.deepEqual(meta.riderLocation.coordinates, [77.6412, 12.9788]);
+  assert.ok(emitted.some((e) => e.room === 'order:ord-track-1' && e.event === 'delivery:location_update'));
+  assert.ok(emitted.some((e) => e.room === 'store:store-track-1' && e.event === 'delivery:location_update'));
+  assert.ok(emitted.some((e) => e.room === 'delivery:rider-track-1' && e.event === 'delivery:location_update'));
 });

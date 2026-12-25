@@ -148,6 +148,7 @@ function DeliveryPartnerApp() {
   const [offers, setOffers] = useState([]);
   const [incomingOffer, setIncomingOffer] = useState(null);
   const [activeOrders, setActiveOrders] = useState([]);
+  const [selectedActiveOrderId, setSelectedActiveOrderId] = useState('');
   const [history, setHistory] = useState([]);
   const [settlements, setSettlements] = useState([]);
   const [tab, setTab] = useState(getInitialDeliveryTab);
@@ -628,6 +629,30 @@ function DeliveryPartnerApp() {
       if (notif.title) notify(`${notif.title}${notif.body ? ` — ${notif.body}` : ''}`);
     };
 
+    const onOrderTelemetryUpdate = (payload) => {
+      if (!payload?.orderId) return;
+      setActiveOrders((prev) =>
+        prev.map((ord) =>
+          String(ord._id) === String(payload.orderId)
+            ? {
+                ...ord,
+                status: payload.status || ord.status,
+                estimatedMinutes: payload.estimatedMinutes ?? ord.estimatedMinutes,
+                trackingMeta: payload.trackingMeta ? { ...(ord.trackingMeta || {}), ...payload.trackingMeta } : ord.trackingMeta,
+              }
+            : ord
+        )
+      );
+    };
+
+    const onOrderLifecycleEvent = (payload) => {
+      if (!payload?.orderId) return;
+      onOrderTelemetryUpdate(payload);
+      if (payload.status === 'DELIVERED' || payload.status === 'CANCELLED') {
+        loadDashboard({ silent: true });
+      }
+    };
+
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
     socket.on('delivery:connected', onRoomJoined);
@@ -639,6 +664,10 @@ function DeliveryPartnerApp() {
     socket.on('delivery:availability_changed', onAvailabilityChanged);
     socket.on('dispatch:manual_assigned', onManualAssigned);
     socket.on('notification:new', onServerNotif);
+    socket.on('delivery:location_update', onOrderTelemetryUpdate);
+    socket.on('delivery:pickup:arrived', onOrderLifecycleEvent);
+    socket.on('delivery:pickup:verified', onOrderLifecycleEvent);
+    socket.on('order:status_updated', onOrderLifecycleEvent);
 
     return () => {
       socket.off('connect', onConnect);
@@ -652,6 +681,10 @@ function DeliveryPartnerApp() {
       socket.off('delivery:availability_changed', onAvailabilityChanged);
       socket.off('dispatch:manual_assigned', onManualAssigned);
       socket.off('notification:new', onServerNotif);
+      socket.off('delivery:location_update', onOrderTelemetryUpdate);
+      socket.off('delivery:pickup:arrived', onOrderLifecycleEvent);
+      socket.off('delivery:pickup:verified', onOrderLifecycleEvent);
+      socket.off('order:status_updated', onOrderLifecycleEvent);
       socket.disconnect();
       socketRef.current = null;
       socketConnectedRef.current = false;
@@ -1238,10 +1271,12 @@ function DeliveryPartnerApp() {
     };
   }, [user?.id, partner?._id, needsProfileReg]);
 
-  // Maintain single continuous watchPosition & periodic backend sync ONLY while rider is ONLINE.
+  // Maintain single continuous watchPosition & periodic backend sync while ONLINE or delivering an active order.
+  const hasActiveOrders = activeOrders.length > 0;
   useEffect(() => {
-    const ctrl = gpsControllerRef.current || (partner?.isOnline ? ensureGpsController() : null);
-    if (!partner?.isOnline) {
+    const shouldStreamLiveGps = Boolean(partner?.isOnline || hasActiveOrders);
+    const ctrl = gpsControllerRef.current || (shouldStreamLiveGps ? ensureGpsController() : null);
+    if (!shouldStreamLiveGps) {
       ctrl?.setOnlineTracking?.(false);
       return undefined;
     }
@@ -1274,7 +1309,7 @@ function DeliveryPartnerApp() {
       clearInterval(intervalId);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [partner?.isOnline, partner?._id, deviceProfile]);
+  }, [partner?.isOnline, partner?._id, deviceProfile, hasActiveOrders]);
 
   const handleAuth = async (e) => {
     e.preventDefault();
@@ -1561,15 +1596,24 @@ function DeliveryPartnerApp() {
 
     if (!nextOnline) {
       manualOfflineRef.current = true;
-      stopAllGpsActivity();
+      if (activeOrders.length === 0) {
+        stopAllGpsActivity();
+      } else {
+        clearGpsTimersAndAbort();
+      }
       setTogglingAvailability(true);
       try {
         await api.patch('/delivery/availability', { isOnline: false });
         setPartner((prev) => (prev ? { ...prev, isOnline: false } : prev));
-        setGpsStatus((prev) => ({ ...prev, state: 'OFFLINE', retryScheduled: false, error: undefined }));
+        setGpsStatus((prev) => ({
+          ...prev,
+          state: activeOrders.length > 0 ? 'ACTIVE' : 'OFFLINE',
+          retryScheduled: false,
+          error: undefined,
+        }));
         notify(
           activeOrders.length > 0
-            ? 'You are OFFLINE and live GPS tracking paused (active deliveries continue cleanly).'
+            ? 'New dispatch requests paused; live GPS continues until active delivery finishes.'
             : 'You are OFFLINE and live GPS tracking has stopped.'
         );
         await loadDashboard();
@@ -1955,8 +1999,14 @@ function DeliveryPartnerApp() {
       ? combinedNotifications.filter((n) => !n.isRead)
       : combinedNotifications;
 
+  const focusedActiveOrder = useMemo(
+    () => activeOrders.find((o) => String(o._id) === String(selectedActiveOrderId)) || activeOrders[0] || null,
+    [activeOrders, selectedActiveOrderId]
+  );
+
   const renderOfferCard = (offer) => {
     const attempt = offer.attempts?.[offer.attempts.length - 1];
+    const storeCoords = offer.store?.location?.coordinates;
     return (
       <div
         key={offer._id}
@@ -1976,17 +2026,29 @@ function DeliveryPartnerApp() {
           {offer.store?.name} ({offer.store?.address?.city || 'Store'}) → {offer.order?.deliveryAddress?.city || 'Drop Area'}
         </div>
         <div className="text-xs opacity-80 space-y-1">
-          <div>
-            <strong>Pickup:</strong>{' '}
-            {[
-              offer.store?.address?.shopNumber,
-              offer.store?.address?.line1,
-              offer.store?.address?.area,
-              offer.store?.address?.city,
-              offer.store?.address?.pincode,
-            ]
-              .filter(Boolean)
-              .join(', ') || 'Store pickup address'}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Pickup:</strong>{' '}
+              {[
+                offer.store?.address?.shopNumber,
+                offer.store?.address?.line1,
+                offer.store?.address?.area,
+                offer.store?.address?.city,
+                offer.store?.address?.pincode,
+              ]
+                .filter(Boolean)
+                .join(', ') || 'Store pickup address'}
+            </span>
+            {Array.isArray(storeCoords) && storeCoords.length === 2 && (
+              <a
+                target="_blank"
+                rel="noreferrer"
+                href={`https://www.google.com/maps/search/?api=1&query=${storeCoords[1]},${storeCoords[0]}`}
+                className="text-[11px] font-extrabold underline inline-flex items-center gap-1 text-orange-700 shrink-0"
+              >
+                <MapPin className="w-3 h-3" /> Store Pin
+              </a>
+            )}
           </div>
           <div>
             <strong>Customer:</strong>{' '}
@@ -2048,16 +2110,42 @@ function DeliveryPartnerApp() {
     );
   };
 
-  const renderActiveOrderCard = (ord) => (
-    <div key={ord._id} className="themed-card rounded-[28px] p-5 space-y-3.5">
-      <div className="flex items-center justify-between gap-2">
-        <div>
+  const renderActiveOrderCard = (ord) => {
+    const meta = ord.trackingMeta || {};
+    const isPrePickup = ord.status === 'READY_FOR_PICKUP';
+    const isMapFocused = focusedActiveOrder && String(focusedActiveOrder._id) === String(ord._id);
+    return (
+    <div
+      key={ord._id}
+      className="themed-card rounded-[28px] p-5 space-y-3.5"
+      style={isMapFocused && activeOrders.length > 1 ? { borderWidth: '2px', borderColor: 'var(--bg-accent)' } : undefined}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="font-extrabold text-base">#{ord.orderNumber}</span>
-          <span className="ml-2 px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white" style={{ backgroundColor: 'var(--bg-accent)' }}>
+          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white" style={{ backgroundColor: 'var(--bg-accent)' }}>
             {ord.status.replace(/_/g, ' ')}
           </span>
+          {meta.trackingPhase && (
+            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-900">
+              {meta.trackingPhase.replace(/_/g, ' ')}
+            </span>
+          )}
         </div>
-        <span className="font-extrabold text-sm text-emerald-700">+₹{ord.priceSnapshot?.deliveryFeeEarning || 35}</span>
+        <div className="flex items-center gap-2">
+          {activeOrders.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setSelectedActiveOrderId(ord._id)}
+              className={`px-2.5 py-1 rounded-full text-[10px] font-bold cursor-pointer border ${
+                isMapFocused ? 'bg-orange-500 text-white border-orange-500' : ''
+              }`}
+            >
+              {isMapFocused ? 'On Map' : 'Show on Map'}
+            </button>
+          )}
+          <span className="font-extrabold text-sm text-emerald-700">+₹{ord.priceSnapshot?.deliveryFeeEarning || 35}</span>
+        </div>
       </div>
 
       {cardErrorMap[ord._id] && (
@@ -2066,19 +2154,54 @@ function DeliveryPartnerApp() {
         </div>
       )}
 
+      {(Number.isFinite(meta.riderToStoreKm) || Number.isFinite(meta.riderToCustomerKm)) && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+          {isPrePickup && Number.isFinite(meta.riderToStoreKm) && (
+            <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-950">
+              Pickup Distance: {meta.riderToStoreKm} km
+              {meta.riderToStoreEtaMin != null ? ` (~${meta.riderToStoreEtaMin} min)` : ''}
+            </span>
+          )}
+          {!isPrePickup && Number.isFinite(meta.riderToCustomerKm) && (
+            <span className="px-2.5 py-1 rounded-full bg-sky-100 text-sky-950">
+              Drop Distance: {meta.riderToCustomerKm} km
+              {meta.riderToCustomerEtaMin != null ? ` (~${meta.riderToCustomerEtaMin} min)` : ''}
+            </span>
+          )}
+          {meta.lastLocationUpdatedAt && (
+            <span className="opacity-65 font-semibold">
+              Live GPS sync: {new Date(meta.lastLocationUpdatedAt).toLocaleTimeString()}
+            </span>
+          )}
+        </div>
+      )}
+
       <div className="p-3 rounded-2xl text-xs space-y-1.5" style={{ backgroundColor: 'var(--bg-elevated)' }}>
         <div className="flex justify-between items-center gap-2">
-          <span><strong>Pickup:</strong> {ord.store?.name} ({ord.store?.address?.line1})</span>
-          {ord.store?.location?.coordinates && (
-            <a
-              target="_blank"
-              rel="noreferrer"
-              href={`https://www.google.com/maps/search/?api=1&query=${ord.store.location.coordinates[1]},${ord.store.location.coordinates[0]}`}
-              className="text-[11px] font-bold underline flex items-center gap-1 shrink-0"
-            >
-              <MapPin className="w-3 h-3" /> Maps
-            </a>
-          )}
+          <span>
+            <strong>Pickup:</strong> {ord.store?.name} (
+            {[ord.store?.address?.shopNumber, ord.store?.address?.line1, ord.store?.address?.area, ord.store?.address?.city]
+              .filter(Boolean)
+              .join(', ')}
+            )
+          </span>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {ord.store?.phone && (
+              <a href={`tel:${ord.store.phone}`} className="text-[11px] font-bold underline flex items-center gap-1">
+                <Phone className="w-3 h-3" /> Store
+              </a>
+            )}
+            {ord.store?.location?.coordinates && (
+              <a
+                target="_blank"
+                rel="noreferrer"
+                href={`https://www.google.com/maps/search/?api=1&query=${ord.store.location.coordinates[1]},${ord.store.location.coordinates[0]}`}
+                className="text-[11px] font-bold underline flex items-center gap-1 text-orange-700"
+              >
+                <MapPin className="w-3 h-3" /> Maps
+              </a>
+            )}
+          </div>
         </div>
         <div className="flex justify-between items-center gap-2">
           <span><strong>Drop:</strong> {ord.deliveryAddress?.line1}, {ord.deliveryAddress?.city}</span>
@@ -2175,6 +2298,7 @@ function DeliveryPartnerApp() {
       )}
     </div>
   );
+  };
 
   const renderManualFallbackForm = () => (
     <form onSubmit={handleSaveManualFallback} className="grid sm:grid-cols-3 gap-2 items-center">
@@ -2731,7 +2855,7 @@ function DeliveryPartnerApp() {
                         resolvedAddress={locationTelemetry.resolvedAddress}
                         mapboxToken={runtimeConfig.mapboxPublicToken}
                         isOnline={Boolean(partner?.isOnline)}
-                        activeOrder={activeOrders[0]}
+                        activeOrder={focusedActiveOrder}
                         onPickFallbackLocation={
                           !partner?.isOnline
                             ? async (pickedLat, pickedLng) => {
@@ -2874,8 +2998,20 @@ function DeliveryPartnerApp() {
 
                   {activeOrders.length > 0 && (
                     <div className="themed-card rounded-[24px] p-4 space-y-2">
-                      <div className="text-xs font-bold flex items-center gap-1.5">
-                        <MapPin className="w-4 h-4 text-orange-600" /> Active Order Route Map (#{activeOrders[0].orderNumber})
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="font-bold flex items-center gap-1.5">
+                          <MapPin className="w-4 h-4 text-orange-600" /> Active Order Route Map (#{focusedActiveOrder?.orderNumber})
+                        </div>
+                        {focusedActiveOrder?.store?.location?.coordinates && (
+                          <a
+                            target="_blank"
+                            rel="noreferrer"
+                            href={`https://www.google.com/maps/search/?api=1&query=${focusedActiveOrder.store.location.coordinates[1]},${focusedActiveOrder.store.location.coordinates[0]}`}
+                            className="text-[11px] font-extrabold underline text-orange-700 flex items-center gap-1"
+                          >
+                            <MapPin className="w-3 h-3" /> Open Store in Maps
+                          </a>
+                        )}
                       </div>
                       <Suspense fallback={<SkeletonBox className="h-56 w-full rounded-2xl" />}>
                         <LiveRiderMap
@@ -2891,7 +3027,7 @@ function DeliveryPartnerApp() {
                           resolvedAddress={locationTelemetry.resolvedAddress}
                           mapboxToken={runtimeConfig.mapboxPublicToken}
                           isOnline={Boolean(partner?.isOnline)}
-                          activeOrder={activeOrders[0]}
+                          activeOrder={focusedActiveOrder}
                         />
                       </Suspense>
                     </div>
@@ -3391,7 +3527,20 @@ function DeliveryPartnerApp() {
 
               <div className="grid gap-3 text-xs">
                 <div>
-                  <div className="font-bold">Pickup · {incomingOffer.store?.name || 'Store'}</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-bold">Pickup · {incomingOffer.store?.name || 'Store'}</div>
+                    {Array.isArray(incomingOffer.store?.location?.coordinates) &&
+                      incomingOffer.store.location.coordinates.length === 2 && (
+                        <a
+                          target="_blank"
+                          rel="noreferrer"
+                          href={`https://www.google.com/maps/search/?api=1&query=${incomingOffer.store.location.coordinates[1]},${incomingOffer.store.location.coordinates[0]}`}
+                          className="text-[11px] font-extrabold underline text-orange-700 flex items-center gap-1 shrink-0"
+                        >
+                          <MapPin className="w-3 h-3" /> Store Maps Pin
+                        </a>
+                      )}
+                  </div>
                   <div className="opacity-75">{incomingPickupAddress}</div>
                 </div>
                 <div>

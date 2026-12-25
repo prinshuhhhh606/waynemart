@@ -1147,12 +1147,42 @@ async function manualAssignPartner({ orderId, partnerId, adminUserId }) {
     actorId: adminUserId,
   });
   await order.save();
+  await order.populate('store', 'location name address prepTimeMinutes');
 
   if (ioInstance) {
-    ioInstance.to(`delivery:${partner._id}`).emit('dispatch:manual_assigned', { orderId: order._id, orderNumber: order.orderNumber });
-    ioInstance.to(`order:${order._id}`).emit('order:delivery_assigned', {
+    const storeRoomId = order.store?._id || order.store;
+    const assignedPayload = {
       orderId: order._id,
-      partner: { id: partner._id, fullName: partner.fullName, vehicleNumber: partner.vehicleNumber },
+      orderNumber: order.orderNumber,
+      partner: {
+        id: partner._id,
+        fullName: partner.fullName,
+        phone: partner.phone,
+        vehicleType: partner.vehicleType,
+        vehicleNumber: partner.vehicleNumber,
+        currentLocation: partner.currentLocation,
+      },
+      trackingMeta: order.trackingMeta,
+    };
+    ioInstance.to(`delivery:${partner._id}`).emit('dispatch:manual_assigned', { orderId: order._id, orderNumber: order.orderNumber });
+    ioInstance.to(`order:${order._id}`).emit('order:delivery_assigned', assignedPayload);
+    if (storeRoomId) {
+      ioInstance.to(`store:${storeRoomId}`).emit('order:updated', {
+        orderId: order._id,
+        dispatchStatus: 'ASSIGNED',
+        trackingMeta: order.trackingMeta,
+      });
+      ioInstance.to(`store:${storeRoomId}`).emit('delivery:rider:assigned', assignedPayload);
+    }
+  }
+
+  if (partner.currentLocation?.coordinates) {
+    updateOrderTrackingTelemetry({
+      order,
+      riderCoords: partner.currentLocation.coordinates,
+      updatedAt: partner.locationUpdatedAt || new Date(),
+    }).catch((err) => {
+      console.error('[Dispatch] Manual assignment tracking update failed:', err.message);
     });
   }
 

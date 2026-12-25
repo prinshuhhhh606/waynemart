@@ -1700,9 +1700,18 @@ function SellerConsole() {
                                 : `Status: ${activeLiveDelivery.trackingPhase.replace(/_/g, ' ')}`}
                             </p>
                           </div>
-                          <div className="flex items-center gap-2 text-xs">
-                            {activeLiveDelivery.staleGps && (
-                              <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 font-bold">Stale GPS</span>
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            {activeLiveDelivery.riderLocation && activeLiveDelivery.status !== 'DELIVERED' && (
+                              <span
+                                className={`px-2.5 py-1 rounded-full font-bold ${
+                                  activeLiveDelivery.staleGps ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-900'
+                                }`}
+                              >
+                                {activeLiveDelivery.staleGps ? 'Stale GPS' : '● Live GPS'}
+                                {activeLiveDelivery.lastLocationUpdatedAt
+                                  ? ` · ${new Date(activeLiveDelivery.lastLocationUpdatedAt).toLocaleTimeString()}`
+                                  : ''}
+                              </span>
                             )}
                             {activeLiveDelivery.estimatedMinutes != null && (
                               <span className="px-3 py-1 rounded-full text-white font-bold" style={{ backgroundColor: 'var(--bg-noir)' }}>
@@ -1717,6 +1726,7 @@ function SellerConsole() {
                             storeLocation={activeLiveDelivery.storeLocation}
                             customerLocation={activeLiveDelivery.customerLocation}
                             riderLocation={activeLiveDelivery.riderLocation}
+                            lastLocationUpdatedAt={activeLiveDelivery.lastLocationUpdatedAt}
                             routePolyline={activeLiveDelivery.routePolyline}
                             heightClass="h-80"
                           />

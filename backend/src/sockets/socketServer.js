@@ -288,25 +288,28 @@ function initSocketServer(httpServer) {
           lastVerifiedLocation: partner.lastVerifiedLocation,
           locationUpdatedAt: partner.locationUpdatedAt,
         });
-        if (partner.activeOrderIds?.length) {
+        const verifiedCoords = hasDispatchAccuracy ? coords : partner.currentLocation?.coordinates;
+        if (isValidCoordinates(verifiedCoords)) {
           const activeOrders = await QuickOrder.find({
-            _id: { $in: partner.activeOrderIds },
-            status: { $nin: ['DELIVERED', 'CANCELLED', 'REJECTED'] },
+            $or: [{ _id: { $in: partner.activeOrderIds || [] } }, { deliveryPartner: partner._id }],
+            status: { $nin: ['DELIVERED', 'CANCELLED', 'REJECTED', 'REFUNDED'] },
           })
-            .select('store deliveryAddress status trackingMeta estimatedMinutes estimatedDeliveryAt orderNumber')
+            .select('store deliveryAddress deliveryPartner status trackingMeta estimatedMinutes estimatedDeliveryAt orderNumber')
             .populate('store', 'location name address prepTimeMinutes');
 
-          Promise.all(
-            activeOrders.map((activeOrder) =>
-              updateOrderTrackingTelemetry({
-                order: activeOrder,
-                riderCoords: coords,
-                updatedAt,
-              })
-            )
-          ).catch((err) => {
-            console.error('[Socket.IO] Delivery tracking update failed:', err.message);
-          });
+          if (activeOrders.length) {
+            Promise.all(
+              activeOrders.map((activeOrder) =>
+                updateOrderTrackingTelemetry({
+                  order: activeOrder,
+                  riderCoords: verifiedCoords,
+                  updatedAt: hasDispatchAccuracy ? updatedAt : partner.locationUpdatedAt || updatedAt,
+                })
+              )
+            ).catch((err) => {
+              console.error('[Socket.IO] Delivery tracking update failed:', err.message);
+            });
+          }
         }
       } catch (err) {
         console.error('[Socket.IO] Delivery location update failed:', err.message);

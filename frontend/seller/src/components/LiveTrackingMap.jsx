@@ -15,12 +15,15 @@ export function LiveTrackingMap({
   storeLocation,
   customerLocation,
   riderLocation,
+  lastLocationUpdatedAt,
   routePolyline,
   heightClass = 'h-72',
 }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const layerRef = useRef(null);
+  const fittedScopeRef = useRef('');
+  const latestBoundsRef = useRef(null);
   const hasMapCoordinates =
     Number.isFinite(storeLocation?.lat) &&
     Number.isFinite(storeLocation?.lng) &&
@@ -45,6 +48,8 @@ export function LiveTrackingMap({
       map.remove();
       mapRef.current = null;
       layerRef.current = null;
+      fittedScopeRef.current = '';
+      latestBoundsRef.current = null;
     };
   }, [hasMapCoordinates]);
 
@@ -58,20 +63,23 @@ export function LiveTrackingMap({
 
     const storePos = [storeLocation.lat, storeLocation.lng];
     L.marker(storePos, { icon: createPinIcon('🏪', '#3a2218') })
-      .bindPopup(`<strong>Pickup Store:</strong><br/>${storeLocation.label || 'Store Hub'}`)
+      .bindPopup(`<strong>Pickup Store:</strong><br/>${storeLocation.label || storeLocation.name || 'Store Hub'}`)
       .addTo(group);
     boundsPoints.push(storePos);
 
     const custPos = [customerLocation.lat, customerLocation.lng];
     L.marker(custPos, { icon: createPinIcon('🏠', '#15803d') })
-      .bindPopup(`<strong>Customer Drop:</strong><br/>${customerLocation.label || 'Customer Address'}`)
+      .bindPopup(`<strong>Customer Drop:</strong><br/>${customerLocation.label || customerLocation.city || 'Customer Address'}`)
       .addTo(group);
     boundsPoints.push(custPos);
 
     if (riderLocation) {
       const rPos = [riderLocation.lat, riderLocation.lng];
+      const updatedLabel = lastLocationUpdatedAt
+        ? `<br/><span style="font-size:11px;opacity:0.75;">Updated: ${new Date(lastLocationUpdatedAt).toLocaleTimeString()}</span>`
+        : '';
       L.marker(rPos, { icon: createPinIcon('🛵', '#ea580c') })
-        .bindPopup('<strong>Assigned Rider (Live GPS)</strong>')
+        .bindPopup(`<strong>Assigned Rider (Live GPS)</strong><br/>${Number(rPos[0]).toFixed(5)}, ${Number(rPos[1]).toFixed(5)}${updatedLabel}`)
         .addTo(group);
       boundsPoints.push(rPos);
     }
@@ -82,9 +90,25 @@ export function LiveTrackingMap({
     }
 
     if (boundsPoints.length >= 2) {
-      map.fitBounds(L.latLngBounds(boundsPoints), { padding: [36, 36], maxZoom: 16 });
+      const bounds = L.latLngBounds(boundsPoints);
+      latestBoundsRef.current = bounds;
+      const scopeKey = `${storeLocation.lat.toFixed(4)},${storeLocation.lng.toFixed(4)}:${customerLocation.lat.toFixed(4)},${customerLocation.lng.toFixed(4)}`;
+      if (fittedScopeRef.current !== scopeKey) {
+        fittedScopeRef.current = scopeKey;
+        map.fitBounds(bounds, { padding: [36, 36], maxZoom: 16 });
+      }
     }
-  }, [hasMapCoordinates, storeLocation?.lat, storeLocation?.lng, customerLocation?.lat, customerLocation?.lng, riderLocation?.lat, riderLocation?.lng, routePolyline]);
+  }, [
+    hasMapCoordinates,
+    storeLocation?.lat,
+    storeLocation?.lng,
+    customerLocation?.lat,
+    customerLocation?.lng,
+    riderLocation?.lat,
+    riderLocation?.lng,
+    lastLocationUpdatedAt,
+    routePolyline,
+  ]);
 
   if (!hasMapCoordinates) {
     return (
@@ -98,10 +122,19 @@ export function LiveTrackingMap({
   }
 
   return (
-    <div
-      ref={containerRef}
-      className={`w-full ${heightClass} rounded-[24px] overflow-hidden border z-10`}
-      style={{ borderColor: 'var(--border-subtle)' }}
-    />
+    <div className={`relative w-full ${heightClass} rounded-[24px] overflow-hidden border z-10`} style={{ borderColor: 'var(--border-subtle)' }}>
+      <div ref={containerRef} className="w-full h-full" />
+      <button
+        type="button"
+        onClick={() => {
+          if (mapRef.current && latestBoundsRef.current) {
+            mapRef.current.fitBounds(latestBoundsRef.current, { padding: [36, 36], maxZoom: 16 });
+          }
+        }}
+        className="absolute top-2.5 right-2.5 z-[450] px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-black/75 text-white hover:bg-black cursor-pointer"
+      >
+        Center Map
+      </button>
+    </div>
   );
 }
