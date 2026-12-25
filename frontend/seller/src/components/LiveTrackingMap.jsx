@@ -24,16 +24,34 @@ export function LiveTrackingMap({
   const layerRef = useRef(null);
   const fittedScopeRef = useRef('');
   const latestBoundsRef = useRef(null);
-  const hasMapCoordinates =
-    Number.isFinite(storeLocation?.lat) &&
-    Number.isFinite(storeLocation?.lng) &&
-    Number.isFinite(customerLocation?.lat) &&
-    Number.isFinite(customerLocation?.lng);
+
+  const hasStore =
+    storeLocation?.lat != null &&
+    storeLocation?.lng != null &&
+    Number.isFinite(Number(storeLocation.lat)) &&
+    Number.isFinite(Number(storeLocation.lng));
+  const hasCustomer =
+    customerLocation?.lat != null &&
+    customerLocation?.lng != null &&
+    Number.isFinite(Number(customerLocation.lat)) &&
+    Number.isFinite(Number(customerLocation.lng));
+  const hasRider =
+    riderLocation?.lat != null &&
+    riderLocation?.lng != null &&
+    Number.isFinite(Number(riderLocation.lat)) &&
+    Number.isFinite(Number(riderLocation.lng));
+  const hasMapCoordinates = hasStore || hasCustomer || hasRider;
 
   useEffect(() => {
     if (!hasMapCoordinates || !containerRef.current || mapRef.current) return;
+    const initialCenter = hasRider
+      ? [Number(riderLocation.lat), Number(riderLocation.lng)]
+      : hasStore
+      ? [Number(storeLocation.lat), Number(storeLocation.lng)]
+      : [Number(customerLocation.lat), Number(customerLocation.lng)];
+
     const map = L.map(containerRef.current, {
-      center: [storeLocation.lat, storeLocation.lng],
+      center: initialCenter,
       zoom: 14,
       zoomControl: true,
     });
@@ -61,20 +79,24 @@ export function LiveTrackingMap({
     group.clearLayers();
     const boundsPoints = [];
 
-    const storePos = [storeLocation.lat, storeLocation.lng];
-    L.marker(storePos, { icon: createPinIcon('🏪', '#3a2218') })
-      .bindPopup(`<strong>Pickup Store:</strong><br/>${storeLocation.label || storeLocation.name || 'Store Hub'}`)
-      .addTo(group);
-    boundsPoints.push(storePos);
+    if (hasStore) {
+      const storePos = [Number(storeLocation.lat), Number(storeLocation.lng)];
+      L.marker(storePos, { icon: createPinIcon('🏪', '#3a2218') })
+        .bindPopup(`<strong>Pickup Store:</strong><br/>${storeLocation.label || storeLocation.name || 'Store Hub'}`)
+        .addTo(group);
+      boundsPoints.push(storePos);
+    }
 
-    const custPos = [customerLocation.lat, customerLocation.lng];
-    L.marker(custPos, { icon: createPinIcon('🏠', '#15803d') })
-      .bindPopup(`<strong>Customer Drop:</strong><br/>${customerLocation.label || customerLocation.city || 'Customer Address'}`)
-      .addTo(group);
-    boundsPoints.push(custPos);
+    if (hasCustomer) {
+      const custPos = [Number(customerLocation.lat), Number(customerLocation.lng)];
+      L.marker(custPos, { icon: createPinIcon('🏠', '#15803d') })
+        .bindPopup(`<strong>Customer Drop:</strong><br/>${customerLocation.label || customerLocation.city || 'Customer Address'}`)
+        .addTo(group);
+      boundsPoints.push(custPos);
+    }
 
-    if (riderLocation) {
-      const rPos = [riderLocation.lat, riderLocation.lng];
+    if (hasRider) {
+      const rPos = [Number(riderLocation.lat), Number(riderLocation.lng)];
       const updatedLabel = lastLocationUpdatedAt
         ? `<br/><span style="font-size:11px;opacity:0.75;">Updated: ${new Date(lastLocationUpdatedAt).toLocaleTimeString()}</span>`
         : '';
@@ -92,14 +114,20 @@ export function LiveTrackingMap({
     if (boundsPoints.length >= 2) {
       const bounds = L.latLngBounds(boundsPoints);
       latestBoundsRef.current = bounds;
-      const scopeKey = `${storeLocation.lat.toFixed(4)},${storeLocation.lng.toFixed(4)}:${customerLocation.lat.toFixed(4)},${customerLocation.lng.toFixed(4)}`;
+      const scopeKey = `${hasStore ? `${Number(storeLocation.lat).toFixed(4)},${Number(storeLocation.lng).toFixed(4)}` : 'no-store'}:${hasCustomer ? `${Number(customerLocation.lat).toFixed(4)},${Number(customerLocation.lng).toFixed(4)}` : 'no-cust'}:${hasRider ? 'rider' : 'no-rider'}`;
       if (fittedScopeRef.current !== scopeKey) {
         fittedScopeRef.current = scopeKey;
         map.fitBounds(bounds, { padding: [36, 36], maxZoom: 16 });
       }
+    } else if (boundsPoints.length === 1) {
+      latestBoundsRef.current = L.latLngBounds([boundsPoints[0], boundsPoints[0]]);
+      map.setView(boundsPoints[0], 15);
     }
   }, [
     hasMapCoordinates,
+    hasStore,
+    hasCustomer,
+    hasRider,
     storeLocation?.lat,
     storeLocation?.lng,
     customerLocation?.lat,
@@ -116,7 +144,7 @@ export function LiveTrackingMap({
         className={`w-full ${heightClass} rounded-[24px] overflow-hidden border flex items-center justify-center p-6 text-center text-sm`}
         style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
       >
-        Store and customer GPS coordinates are required to show the live map.
+        GPS coordinates are not saved for this order yet (customer address pin or rider assignment pending).
       </div>
     );
   }
@@ -124,6 +152,11 @@ export function LiveTrackingMap({
   return (
     <div className={`relative w-full ${heightClass} rounded-[24px] overflow-hidden border z-10`} style={{ borderColor: 'var(--border-subtle)' }}>
       <div ref={containerRef} className="w-full h-full" />
+      {(!hasCustomer || !hasStore) && (
+        <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-[450] px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-950/85 text-amber-100">
+          {!hasCustomer ? 'Customer address has no GPS pin (showing available pins)' : 'Store GPS pin missing (showing available pins)'}
+        </div>
+      )}
       <button
         type="button"
         onClick={() => {
