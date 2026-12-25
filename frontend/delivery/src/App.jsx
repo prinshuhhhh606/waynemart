@@ -1814,6 +1814,28 @@ function DeliveryPartnerApp() {
     }
   };
 
+  const combinedNotifications = useMemo(() => {
+    const merged = [
+      ...serverNotifications.map((n) => ({
+        ...n,
+        category: String(n.eventType || '').toUpperCase().includes('DISPATCH') ? 'dispatch' : 'system',
+        text: n.body || n.message || n.title || '',
+      })),
+      ...notificationItems.map((item) => ({
+        ...item,
+        title: item.category === 'dispatch' ? 'Live Dispatch Alert' : 'System Update',
+        eventType: item.category === 'dispatch' ? 'DISPATCH_ALERT' : 'SYSTEM',
+        isRead: true,
+      })),
+    ];
+    return merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }, [serverNotifications, notificationItems]);
+
+  const focusedActiveOrder = useMemo(
+    () => activeOrders.find((o) => String(o._id) === String(selectedActiveOrderId)) || activeOrders[0] || null,
+    [activeOrders, selectedActiveOrderId]
+  );
+
   const showDashboardSkeleton = useDelayedLoading(loadingDashboard, Boolean(partner) || needsProfileReg, 120);
 
   if (checkingSession && !user) {
@@ -1975,34 +1997,12 @@ function DeliveryPartnerApp() {
     : partner?.isOnline ? 'ONLINE' : 'OFFLINE';
   const formatMoney = (value) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(Number(value || 0));
   const activeNavItem = navigationItems.find((item) => item.id === tab) || navigationItems[0];
-  const combinedNotifications = useMemo(() => {
-    const merged = [
-      ...serverNotifications.map((n) => ({
-        ...n,
-        category: String(n.eventType || '').toUpperCase().includes('DISPATCH') ? 'dispatch' : 'system',
-        text: n.body || n.message || n.title || '',
-      })),
-      ...notificationItems.map((item) => ({
-        ...item,
-        title: item.category === 'dispatch' ? 'Live Dispatch Alert' : 'System Update',
-        eventType: item.category === 'dispatch' ? 'DISPATCH_ALERT' : 'SYSTEM',
-        isRead: true,
-      })),
-    ];
-    return merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [serverNotifications, notificationItems]);
-
   const filteredNotifications =
     notificationFilter === 'DISPATCH'
       ? combinedNotifications.filter((n) => n.category === 'dispatch')
       : notificationFilter === 'UNREAD'
       ? combinedNotifications.filter((n) => !n.isRead)
       : combinedNotifications;
-
-  const focusedActiveOrder = useMemo(
-    () => activeOrders.find((o) => String(o._id) === String(selectedActiveOrderId)) || activeOrders[0] || null,
-    [activeOrders, selectedActiveOrderId]
-  );
 
   const renderOfferCard = (offer) => {
     const attempt = offer.attempts?.[offer.attempts.length - 1];
