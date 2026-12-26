@@ -3,7 +3,9 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Trash2, Plus, Minus, Tag, ShieldCheck, Clock, Sparkles, CreditCard, Banknote, Wallet, Bike, MapPin, Check, Edit3, Star } from 'lucide-react';
 import { api, resolveMediaUrl } from '../lib/api.js';
 import { optimizeImageUrl } from '../lib/fastCache.js';
+import { openRazorpayCheckout } from '../lib/razorpay.js';
 import { CartDrawerSkeleton, SkeletonBox } from './Skeleton.jsx';
+import { RazorpayTestModal } from './RazorpayTestModal.jsx';
 const AddressMapPicker = lazy(() =>
   import('./AddressMapPicker.jsx').then((m) => ({ default: m.AddressMapPicker }))
 );
@@ -68,6 +70,7 @@ export function CartDrawer({
   const [addrForm, setAddrForm] = useState(EMPTY_ADDR_FORM);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [pendingTestPayment, setPendingTestPayment] = useState(null);
   const checkoutAttemptRef = useRef({ fingerprint: '', key: '' });
 
   const hasBuckets = Boolean(cart && cart.storeBuckets?.length > 0);
@@ -291,19 +294,56 @@ export function CartDrawer({
         preferredVehicleType,
       });
 
-      const { checkoutGroupId, payment } = res.data.data;
+      const { checkoutGroupId, orders = [], payment, razorpay } = res.data.data;
 
       if (paymentMethod !== 'COD' && payment && payment.amount > 0 && payment.status !== 'CAPTURED') {
-        await api.post('/payments/verify', {
-          gatewayOrderId: payment.gatewayOrderId,
-          gatewayPaymentId: `pay_swy_${Date.now()}`,
-          signature: 'DEV_VERIFIED_SIGNATURE',
+        if (razorpay?.enabled && razorpay?.keyId) {
+          const rzpResult = await openRazorpayCheckout({
+            keyId: razorpay.keyId,
+            amountRupees: payment.amount,
+            gatewayOrderId: payment.gatewayOrderId,
+            checkoutGroupId,
+            user,
+            paymentMethod,
+          });
+          const verifyRes = await api.post('/payments/verify', rzpResult);
+          const verifiedPayment = verifyRes.data?.data || { ...payment, ...rzpResult, status: 'CAPTURED' };
+          checkoutAttemptRef.current = { fingerprint: '', key: '' };
+          await onRefreshCart();
+          onCheckoutComplete({
+            checkoutGroupId,
+            orders,
+            payment: verifiedPayment,
+            paymentMethod,
+            selectedAddress,
+            paidAt: new Date().toISOString(),
+          });
+          onClose();
+          return;
+        }
+
+        checkoutAttemptRef.current = { fingerprint: '', key: '' };
+        await onRefreshCart();
+        setPendingTestPayment({
+          checkoutGroupId,
+          orders,
+          payment,
+          paymentMethod,
+          selectedAddress,
         });
+        return;
       }
 
       checkoutAttemptRef.current = { fingerprint: '', key: '' };
       await onRefreshCart();
-      onCheckoutComplete(checkoutGroupId);
+      onCheckoutComplete({
+        checkoutGroupId,
+        orders,
+        payment,
+        paymentMethod,
+        selectedAddress,
+        paidAt: new Date().toISOString(),
+      });
       onClose();
     } catch (err) {
       const details = err?.response?.data?.details;
@@ -966,6 +1006,43 @@ export function CartDrawer({
           </motion.div>
         </motion.div>
       )}
+
+      <RazorpayTestModal
+        open={Boolean(pendingTestPayment)}
+        payment={pendingTestPayment?.payment}
+        checkoutGroupId={pendingTestPayment?.checkoutGroupId}
+        preferredMethod={pendingTestPayment?.paymentMethod}
+        user={user}
+        onConfirmTestSuccess={async ({ gatewayOrderId, gatewayPaymentId, signature }) => {
+          const verifyRes = await api.post('/payments/verify', {
+            gatewayOrderId,
+            gatewayPaymentId,
+            signature,
+          });
+          const verifiedPayment = verifyRes.data?.data || {
+            ...(pendingTestPayment?.payment || {}),
+            gatewayOrderId,
+            gatewayPaymentId,
+            status: 'CAPTURED',
+          };
+          const receipt = {
+            checkoutGroupId: pendingTestPayment.checkoutGroupId,
+            orders: pendingTestPayment.orders,
+            payment: verifiedPayment,
+            paymentMethod: pendingTestPayment.paymentMethod,
+            selectedAddress: pendingTestPayment.selectedAddress,
+            paidAt: new Date().toISOString(),
+          };
+          setPendingTestPayment(null);
+          await onRefreshCart();
+          onCheckoutComplete(receipt);
+          onClose();
+        }}
+        onCancel={() => {
+          setPendingTestPayment(null);
+          setError('Payment cancelled before completion. Your order is saved in Orders with pending payment.');
+        }}
+      />
     </AnimatePresence>
   );
 }

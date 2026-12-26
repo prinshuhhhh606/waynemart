@@ -90,6 +90,9 @@ const ProductDetailModal = lazy(() =>
 );
 const CartDrawer = lazy(() => import('./components/CartDrawer.jsx').then((m) => ({ default: m.CartDrawer })));
 const OrdersView = lazy(() => import('./components/OrdersView.jsx').then((m) => ({ default: m.OrdersView })));
+const PaymentSuccessView = lazy(() =>
+  import('./components/PaymentSuccessView.jsx').then((m) => ({ default: m.PaymentSuccessView }))
+);
 const AccountHubView = lazy(() => import('./components/AccountHubView.jsx').then((m) => ({ default: m.AccountHubView })));
 const EditorialFooter = lazy(() =>
   import('./components/EditorialFooter.jsx').then((m) => ({ default: m.EditorialFooter }))
@@ -109,7 +112,7 @@ const AUTH_ROUTE_CONFIG = {
   '/delivery/register': { role: 'DELIVERY_PARTNER', mode: 'register' },
   '/admin/login': { role: 'ADMIN', mode: 'login' },
 };
-const PROTECTED_TABS = ['orders', 'account', 'wishlist'];
+const PROTECTED_TABS = ['orders', 'account', 'wishlist', 'payment-success'];
 
 const CATEGORY_VISUAL_MAP = {
   'Fruits & Vegetables': { bg: '#FADBD8', fg: '#DC2626', Icon: Apple },
@@ -161,6 +164,7 @@ function getCustomerTabFromPath(pathname) {
   if (AUTH_ROUTE_CONFIG[clean]) return 'auth';
   if (clean === '/' || clean === '/cart') return 'shop';
   if (clean === '/orders') return 'orders';
+  if (clean === '/payment-success') return 'payment-success';
   if (clean === '/account') return 'account';
   if (clean === '/wishlist') return 'wishlist';
   return 'notfound';
@@ -463,6 +467,7 @@ function CustomerExperience({ onSwitchPortal }) {
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
 
   const [cartOpen, setCartOpen] = useState(() => window.location.pathname.replace(/\/+$/, '') === '/cart');
+  const [paymentReceipt, setPaymentReceipt] = useState(null);
   const [detailProductId, setDetailProductId] = useState(() => {
     const p = new URLSearchParams(window.location.search).get('product');
     return p || null;
@@ -541,6 +546,7 @@ function CustomerExperience({ onSwitchPortal }) {
     const pathMap = {
       shop: '/',
       orders: '/orders',
+      'payment-success': '/payment-success',
       account: '/account',
       wishlist: '/wishlist',
       notfound: '/404',
@@ -1913,6 +1919,14 @@ function CustomerExperience({ onSwitchPortal }) {
                 </div>
               )}
             </div>
+          ) : tab === 'payment-success' && user && paymentReceipt ? (
+            <Suspense fallback={<OrdersListSkeleton />}>
+              <PaymentSuccessView
+                receipt={paymentReceipt}
+                onTrackOrders={() => navigateTab('orders')}
+                onContinueShopping={() => navigateTab('shop')}
+              />
+            </Suspense>
           ) : tab === 'orders' && user ? (
             <Suspense fallback={<OrdersListSkeleton />}>
               <OrdersView onRefreshCart={fetchCart} onOpenCart={() => setCartOpen(true)} />
@@ -2643,9 +2657,14 @@ function CustomerExperience({ onSwitchPortal }) {
             }}
             onUserUpdated={syncUserAndAddressState}
             onRefreshCart={fetchCart}
-            onCheckoutComplete={() => {
-              navigateTab('orders');
-              showToast('Order placed successfully! Switching to live tracking.');
+            onCheckoutComplete={(receipt) => {
+              setPaymentReceipt(receipt || null);
+              navigateTab(receipt ? 'payment-success' : 'orders');
+              showToast(
+                receipt?.paymentMethod === 'COD'
+                  ? 'Order placed successfully!'
+                  : 'Payment verified & order confirmed!'
+              );
             }}
             onRequireAuth={() => openAuthPage('login', { type: 'cart' })}
           />

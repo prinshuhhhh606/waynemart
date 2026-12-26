@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const QuickOrder = require('../models/QuickOrder');
 const Cart = require('../models/Cart');
 const Store = require('../models/Store');
@@ -31,6 +32,11 @@ async function checkout(req, res, next) {
         checkoutGroupId: result.checkoutGroupId,
         orders: populated.map((o) => presentOrderForRole(o, 'CUSTOMER')),
         payment: result.payment,
+        razorpay: {
+          enabled: Boolean(env.razorpayKeyId && env.razorpayKeySecret),
+          keyId: env.razorpayKeyId || null,
+          mode: env.razorpayKeyId && env.razorpayKeySecret ? 'RAZORPAY_CHECKOUT' : 'TEST_SANDBOX',
+        },
       },
     });
   } catch (err) {
